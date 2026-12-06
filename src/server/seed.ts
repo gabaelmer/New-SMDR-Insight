@@ -21,6 +21,17 @@ export function seedInitialData(): void {
     );
   }
 
+  // Always sync complete Philippine NTC area codes (for fresh and existing databases)
+  const syncAreaCode = db.prepare(
+    `INSERT OR IGNORE INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status)
+     VALUES ('Philippines', ?, ?, ?, ?, ?, 1, 'NTC Numbering Plan', ?)`
+  );
+  db.transaction(() => {
+    for (const a of DEFAULT_PH_AREA_CODES) {
+      syncAreaCode.run(a.countryCode, a.areaCode, a.areaName, a.region ?? a.areaName, a.subscriberLength, a.status);
+    }
+  })();
+
   const enterpriseCount = (db.prepare('SELECT COUNT(*) as c FROM enterprises').get() as { c: number }).c;
   if (enterpriseCount > 0) return;
 
@@ -153,12 +164,12 @@ export function seedInitialData(): void {
     db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('2001', 'Cloud Migration Project', ?, 1)").run(ccIT);
     db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('3001', 'Audit & Tax Compliance', ?, 1)").run(ccFin);
 
-    // Philippine NTC Area Codes
+    // Philippine NTC Area Codes (synced above)
     const insertArea = db.prepare(
-      "INSERT INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status) VALUES ('Philippines', ?, ?, ?, ?, ?, 1, 'NTC Numbering Plan', ?)"
+      "INSERT OR IGNORE INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status) VALUES ('Philippines', ?, ?, ?, ?, ?, 1, 'NTC Numbering Plan', ?)"
     );
     for (const a of DEFAULT_PH_AREA_CODES) {
-      insertArea.run(a.countryCode, a.areaCode, a.areaName, a.areaName, a.subscriberLength, a.status);
+      insertArea.run(a.countryCode, a.areaCode, a.areaName, a.region ?? a.areaName, a.subscriberLength, a.status);
     }
 
     // Billing Periods

@@ -1,7 +1,7 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
-import { initSchema } from './src/server/db.ts';
+import { db, initSchema } from './src/server/db.ts';
 import { apiRouter } from './src/server/routes.ts';
 import { seedInitialData } from './src/server/seed.ts';
 import { smdrCollector } from './src/server/smdr/collector.ts';
@@ -11,23 +11,56 @@ async function bootstrapServer() {
   initSchema();
   seedInitialData();
 
-  // Start the built-in MiVoice Business SMDR TCP Simulator & connect enabled TCP collectors
-  await startSmdrSimulator();
+  // Start the built-in MiVoice Business SMDR TCP Simulator (unless disabled) & connect enabled TCP collectors
+  if (process.env.SMDR_ENABLE_SIMULATOR !== 'false') {
+    await startSmdrSimulator();
+  }
   smdrCollector.startAll();
 
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   const port = Number(process.env.PORT || 3000);
 
+  // Security headers compatible with embedded iframes (never set X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
   app.use(express.json({ limit: '4mb' }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.use('/api/v1', apiRouter);
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    const assetsDir = path.join(distDir, 'assets');
+    const indexHtmlPath = path.join(distDir, 'index.html');
+
+    if (fs.existsSync(assetsDir)) {
+      app.use('/assets', express.static(assetsDir, { maxAge: '1y', immutable: true }));
+    }
+    app.use(express.static(distDir, { index: false }));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        res.status(503).json({
+          error: 'Production frontend build is missing. Run "npm run build" before starting in production mode.',
+        });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.sendFile(indexHtmlPath);
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
@@ -54,14 +87,57 @@ async function bootstrapServer() {
     app.use(vite.middlewares);
   }
 
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (err instanceof SyntaxError && 'body' in err) {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      const errObj = err as { name?: string; code?: string; message?: string; status?: number };
+      if (errObj?.name === 'MulterError') {
+        const message =
+          errObj.code === 'LIMIT_FILE_SIZE'
+            ? 'Uploaded file exceeds the 5 MiB size limit.'
+            : errObj.message || 'File upload failed.';
+        res.status(400).json({ error: message });
+        return;
+      }
+      const status = typeof errObj?.status === 'number' && errObj.status >= 400 ? errObj.status : 500;
+      console.error('Unhandled server error on', req.method, req.originalUrl, err);
+      res.status(status).json({
+        error: status >= 500 ? 'Internal server error' : errObj?.message || 'Request failed',
+      });
+    }
+  );
+
   const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`SMDR Insight server listening on http://0.0.0.0:${port}`);
   });
 
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     smdrCollector.stopAll();
     stopSmdrSimulator();
-    httpServer.close(() => process.exit(0));
+    httpServer.close(() => {
+      try {
+        db.close();
+      } catch {
+        // Ignore if already closed
+      }
+      process.exit(0);
+    });
+    httpServer.closeAllConnections?.();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

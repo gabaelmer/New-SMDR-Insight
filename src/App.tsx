@@ -13,10 +13,11 @@ import {
   Sun,
   Terminal,
   Users,
+  X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AuthGate } from './components/AuthGate.tsx';
-import { apiFetch, setAuthToken } from './lib/api.ts';
+import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { applyUiThemeToDocument, DEFAULT_CLIENT_UI_THEME, normalizeUiTheme } from './lib/theme.ts';
 import type { SessionUser, UiThemeSettings } from './types/smdr.ts';
 import { AccountingTariffsView } from './views/AccountingTariffsView.tsx';
@@ -60,16 +61,38 @@ export default function App() {
     envPasscodeActive: boolean;
     enterpriseName: string;
     pbxLocation?: string;
+    pbxHomeAreaCode?: string;
     pbxIpAddress?: string;
     pbxSmdrPort?: number;
+    areaCodes?: Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
     uiTheme?: UiThemeSettings;
   } | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
+  const [sessionNotice, setSessionNotice] = useState('');
   const [activeTab, setActiveTab] = useState<NavModuleId>('dashboard');
   const [siteFilter, setSiteFilter] = useState('all');
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [uiTheme, setUiTheme] = useState<UiThemeSettings>(FALLBACK_UI_THEME);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setUser(null);
+      setActiveTab('dashboard');
+      setSessionNotice('Your session expired or was revoked. Please sign in again.');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const isAdminTabAllowed =
+      user.role === 'Super Administrator' || user.role === 'System Administrator' || user.role === 'Auditor';
+    if (activeTab === 'admin' && !isAdminTabAllowed) {
+      setActiveTab('dashboard');
+    }
+  }, [user, activeTab]);
 
   function updateThemeState(next: unknown) {
     setUiTheme((prev) => normalizeUiTheme(next, prev ?? FALLBACK_UI_THEME));
@@ -80,13 +103,21 @@ export default function App() {
   }, [uiTheme]);
 
   useEffect(() => {
+    if (authStatus?.enterpriseName) {
+      document.title = `${authStatus.enterpriseName} — SMDR Insight`;
+    }
+  }, [authStatus?.enterpriseName]);
+
+  useEffect(() => {
     apiFetch<{
       needsBootstrap: boolean;
       envPasscodeActive: boolean;
       enterpriseName: string;
       pbxLocation?: string;
+      pbxHomeAreaCode?: string;
       pbxIpAddress?: string;
       pbxSmdrPort?: number;
+      areaCodes?: Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
       uiTheme?: UiThemeSettings;
     }>('/api/v1/auth/status')
       .then((res) => {
@@ -98,12 +129,21 @@ export default function App() {
       .catch(() => setAuthStatus({ needsBootstrap: false, envPasscodeActive: false, enterpriseName: 'SMDR Insight' }));
   }, []);
 
-  useEffect(() => {
+  const loadSites = useCallback(() => {
     if (!user) return;
     apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization')
-      .then((res) => setSites(res.sites))
+      .then((res) => {
+        setSites(res.sites);
+        setSiteFilter((prev) =>
+          prev === 'all' || res.sites.some((s) => String(s.id) === prev) ? prev : 'all'
+        );
+      })
       .catch(() => {});
   }, [user]);
+
+  useEffect(() => {
+    loadSites();
+  }, [loadSites]);
 
   async function toggleColorMode() {
     const current = uiTheme ?? FALLBACK_UI_THEME;
@@ -111,7 +151,9 @@ export default function App() {
     const optimistic: UiThemeSettings = { ...current, colorMode: nextColorMode };
     updateThemeState(optimistic);
 
-    if (user) {
+    const canPersistTheme =
+      user?.role === 'Super Administrator' || user?.role === 'System Administrator';
+    if (canPersistTheme) {
       try {
         const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>('/api/v1/system/theme', {
           method: 'PUT',
@@ -125,7 +167,7 @@ export default function App() {
         });
         updateThemeState(res);
       } catch {
-        // Keep local preference if non-admin or transient error
+        // Keep local preference if transient error
       }
     }
   }
@@ -147,9 +189,13 @@ export default function App() {
         envPasscodeActive={authStatus.envPasscodeActive}
         enterpriseName={authStatus.enterpriseName}
         defaultPbxLocation={authStatus.pbxLocation}
+        defaultPbxHomeAreaCode={authStatus.pbxHomeAreaCode}
         defaultPbxIpAddress={authStatus.pbxIpAddress}
         defaultPbxSmdrPort={authStatus.pbxSmdrPort}
+        areaCodes={authStatus.areaCodes}
+        sessionNotice={sessionNotice}
         onAuthenticated={(u, updatedCompanyName) => {
+          setSessionNotice('');
           if (updatedCompanyName) {
             setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: updatedCompanyName, needsBootstrap: false } : prev));
           }
@@ -159,19 +205,21 @@ export default function App() {
     );
   }
 
-  const activeNav = NAV_ITEMS.find((n) => n.id === activeTab)!;
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (item.id === 'admin') {
+      return user.role === 'Super Administrator' || user.role === 'System Administrator' || user.role === 'Auditor';
+    }
+    return true;
+  });
+  const activeNav = visibleNavItems.find((n) => n.id === activeTab) ?? visibleNavItems[0];
   const darkMode = uiTheme.colorMode === 'dark';
 
-  return (
-    <div className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex">
-      {/* Collapsible Glass Sidebar */}
-      <aside
-        className={`${
-          sidebarCollapsed ? 'w-16' : 'w-60'
-        } shrink-0 glass-sidebar flex flex-col transition-all duration-150 sticky top-0 h-screen`}
-      >
-        <div className="h-14 px-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-          {!sidebarCollapsed && (
+  function renderSidebarContent(isMobileDrawer: boolean, currentUser: SessionUser) {
+    const collapsed = isMobileDrawer ? false : sidebarCollapsed;
+    return (
+      <>
+        <div className="h-14 px-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between shrink-0">
+          {!collapsed && (
             <div className="flex items-center gap-2.5 min-w-0">
               <img
                 src="/src/assets/images/smdr_app_logo_1796549504432.jpg"
@@ -185,22 +233,25 @@ export default function App() {
             </div>
           )}
           <button
-            onClick={() => setSidebarCollapsed((c) => !c)}
+            onClick={() => (isMobileDrawer ? setMobileNavOpen(false) : setSidebarCollapsed((c) => !c))}
             className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10 transition-colors"
-            aria-label="Toggle sidebar"
+            aria-label={isMobileDrawer ? 'Close navigation' : 'Toggle sidebar'}
           >
-            <Menu className="w-4 h-4" />
+            {isMobileDrawer ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
 
         <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  setActiveTab(item.id);
+                  if (isMobileDrawer) setMobileNavOpen(false);
+                }}
                 title={item.label}
                 style={
                   active
@@ -217,36 +268,92 @@ export default function App() {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                {!collapsed && <span className="truncate">{item.label}</span>}
               </button>
             );
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-200/60 dark:border-white/10">
-          {!sidebarCollapsed && (
-            <div className="mb-2 px-1">
-              <div className="text-xs font-semibold truncate text-slate-900 dark:text-slate-100">{user.fullName}</div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">{user.role}</div>
+        <div className="p-3 border-t border-slate-200/60 dark:border-white/10 shrink-0 space-y-2">
+          {!collapsed && (
+            <div className="px-1">
+              <div className="text-xs font-semibold truncate text-slate-900 dark:text-slate-100">{currentUser.fullName}</div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">{currentUser.role}</div>
             </div>
           )}
           <button
             onClick={() => {
               setAuthToken(null);
+              setSessionNotice('');
+              setActiveTab('dashboard');
               setUser(null);
             }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-white/60 dark:hover:bg-white/10 transition-colors"
+            title="Sign Out"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-white/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" />
-            {!sidebarCollapsed && <span>Sign Out</span>}
+            {!collapsed && <span>Sign Out</span>}
           </button>
+          <div className="pt-2 border-t border-slate-200/50 dark:border-white/10 px-1">
+            {collapsed ? (
+              <div
+                title="Develop by: elmertech.work"
+                className="text-[10px] font-medium text-center text-slate-500 dark:text-slate-400 truncate"
+              >
+                et.w
+              </div>
+            ) : (
+              <a
+                href="https://elmertech.work"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors truncate"
+              >
+                Develop by: elmertech.work
+              </a>
+            )}
+          </div>
         </div>
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex">
+      {/* Desktop Collapsible Glass Sidebar */}
+      <aside
+        className={`hidden md:flex ${
+          sidebarCollapsed ? 'w-16' : 'w-60'
+        } shrink-0 glass-sidebar flex-col transition-all duration-150 sticky top-0 h-screen`}
+      >
+        {renderSidebarContent(false, user)}
       </aside>
+
+      {/* Mobile Glass Sidebar Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 w-64 max-w-[80vw] glass-sidebar flex flex-col h-full">
+            {renderSidebarContent(true, user)}
+          </aside>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 px-6 glass-header sticky top-0 z-20 flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 truncate">
+        <header className="h-14 px-4 md:px-6 glass-header sticky top-0 z-20 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="md:hidden p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-white/10 shrink-0"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
             <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
               {authStatus.enterpriseName}
             </span>
@@ -254,7 +361,7 @@ export default function App() {
             <span className="truncate font-medium">{activeNav.label}</span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <select
               value={siteFilter}
               onChange={(e) => setSiteFilter(e.target.value)}
@@ -271,7 +378,7 @@ export default function App() {
 
             <button
               onClick={toggleColorMode}
-              className="glass-btn-secondary p-2 rounded-xl"
+              className="glass-btn-secondary p-2 rounded-xl shrink-0"
               aria-label="Toggle color theme"
               title={darkMode ? 'Switch to Light Glass' : 'Switch to Dark Glass'}
             >
@@ -280,19 +387,46 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 md:p-6 max-w-[1600px] w-full mx-auto">
           {activeTab === 'dashboard' && (
-            <DashboardView siteFilter={siteFilter} darkMode={darkMode} onNavigate={(t) => setActiveTab(t as NavModuleId)} />
+            <DashboardView
+              siteFilter={siteFilter}
+              darkMode={darkMode}
+              accentHue={uiTheme.accentHue}
+              userRole={user.role}
+              onNavigate={(t) => setActiveTab(t as NavModuleId)}
+            />
           )}
           {activeTab === 'calls' && <CallRecordsView siteFilter={siteFilter} />}
-          {activeTab === 'accounting' && <AccountingTariffsView mode="accounting" />}
-          {activeTab === 'tariffs' && <AccountingTariffsView mode="tariffs" />}
-          {activeTab === 'pbx' && <PbxOrganizationView mode="pbx" />}
-          {activeTab === 'organization' && <PbxOrganizationView mode="organization" />}
-          {activeTab === 'reports' && <ReportsAlertsView mode="reports" />}
-          {activeTab === 'alerts' && <ReportsAlertsView mode="alerts" />}
-          {activeTab === 'inspector' && <SmdrInspectorView />}
-          {activeTab === 'admin' && <AdminLinuxView uiTheme={uiTheme ?? FALLBACK_UI_THEME} onThemeChange={updateThemeState} />}
+          {activeTab === 'accounting' && <AccountingTariffsView mode="accounting" userRole={user.role} />}
+          {activeTab === 'tariffs' && <AccountingTariffsView mode="tariffs" userRole={user.role} />}
+          {activeTab === 'pbx' && (
+            <PbxOrganizationView
+              mode="pbx"
+              userRole={user.role}
+              onSitesChanged={loadSites}
+            />
+          )}
+          {activeTab === 'organization' && (
+            <PbxOrganizationView
+              mode="organization"
+              userRole={user.role}
+              onSitesChanged={loadSites}
+              onEnterpriseUpdated={(name) =>
+                setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: name } : prev))
+              }
+            />
+          )}
+          {activeTab === 'reports' && <ReportsAlertsView mode="reports" siteFilter={siteFilter} userRole={user.role} />}
+          {activeTab === 'alerts' && <ReportsAlertsView mode="alerts" siteFilter={siteFilter} userRole={user.role} />}
+          {activeTab === 'inspector' && <SmdrInspectorView userRole={user.role} />}
+          {activeTab === 'admin' && (
+            <AdminLinuxView
+              uiTheme={uiTheme ?? FALLBACK_UI_THEME}
+              userRole={user.role}
+              onThemeChange={updateThemeState}
+            />
+          )}
         </main>
       </div>
     </div>

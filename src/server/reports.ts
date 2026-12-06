@@ -321,6 +321,14 @@ export function buildReportDataset(
   };
 }
 
+export function escapeCsvCell(val: string | number): string {
+  let s = String(val);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
 export async function writeReportExportFile(params: {
   reportType: string;
   format: 'csv' | 'xlsx' | 'pdf';
@@ -328,6 +336,10 @@ export async function writeReportExportFile(params: {
   generatedBy: string;
 }): Promise<{ jobId: number; fileName: string; rowCount: number }> {
   const dataset = buildReportDataset(params.reportType, params.filters);
+  const enterprise = db.prepare('SELECT name FROM enterprises ORDER BY id LIMIT 1').get() as
+    | { name: string }
+    | undefined;
+  const companyName = enterprise?.name?.trim() || 'SMDR Insight';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const safeBase = params.reportType.replace(/[^a-z0-9_-]/gi, '_');
   const fileName = `${safeBase}_${stamp}.${params.format}`;
@@ -337,20 +349,16 @@ export async function writeReportExportFile(params: {
   }
 
   if (params.format === 'csv') {
-    const escapeCsv = (val: string | number) => {
-      const s = String(val);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
     const lines = [
-      dataset.columns.map(escapeCsv).join(','),
-      ...dataset.rows.map((r) => r.map(escapeCsv).join(',')),
+      dataset.columns.map(escapeCsvCell).join(','),
+      ...dataset.rows.map((r) => r.map(escapeCsvCell).join(',')),
     ];
     fs.writeFileSync(fullPath, lines.join('\n'), 'utf8');
   } else if (params.format === 'xlsx') {
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'SMDR Insight';
+    workbook.creator = companyName;
     const sheet = workbook.addWorksheet(dataset.title.slice(0, 31));
-    sheet.addRow([dataset.title]);
+    sheet.addRow([`${companyName} — ${dataset.title}`]);
     sheet.addRow([`Generated: ${new Date().toISOString()} by ${params.generatedBy}`]);
     sheet.addRow([]);
     const headerRow = sheet.addRow(dataset.columns);
@@ -364,38 +372,109 @@ export async function writeReportExportFile(params: {
     await workbook.xlsx.writeFile(fullPath);
   } else {
     await new Promise<void>((resolve, reject) => {
-      const doc = new PDFDocument({ margin: 36, size: 'A4', layout: 'landscape' });
+      const doc = new PDFDocument({ margin: 32, size: 'A4', layout: 'landscape', bufferPages: true });
       const stream = fs.createWriteStream(fullPath);
       const theme = getUiThemeSettings();
       const accentHex = ACCENT_HEX_MAP[theme.accentHue]?.primary ?? '#0f766e';
       doc.pipe(stream);
-      doc.fontSize(15).fillColor(accentHex).text(`SMDR Insight — ${dataset.title}`, { align: 'left' });
-      doc.fontSize(9).fillColor('#475569').text(`Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Rows: ${dataset.rows.length}`);
-      doc.moveDown(1);
 
-      const colCount = Math.min(dataset.columns.length, 8);
-      const colWidth = (doc.page.width - 72) / colCount;
-      const startY = doc.y;
+      const margin = 32;
+      const usableWidth = doc.page.width - margin * 2;
+      const colCount = Math.max(1, dataset.columns.length);
 
-      doc.fontSize(8).fillColor('#0f172a');
-      dataset.columns.slice(0, colCount).forEach((col, i) => {
-        doc.text(col, 36 + i * colWidth, startY, { width: colWidth - 4, ellipsis: true });
-      });
-      doc.moveDown(0.8);
-
-      let y = doc.y;
-      for (const row of dataset.rows.slice(0, 120)) {
-        if (y > doc.page.height - 50) {
-          doc.addPage();
-          y = 36;
+      // Compute proportional column widths based on header + sample cells
+      const weights = dataset.columns.map((col, idx) => {
+        let maxLen = col.length;
+        for (let r = 0; r < Math.min(dataset.rows.length, 40); r++) {
+          const valLen = String(dataset.rows[r]?.[idx] ?? '').length;
+          if (valLen > maxLen) maxLen = valLen;
         }
-        row.slice(0, colCount).forEach((cell, i) => {
-          doc.fontSize(7.5).fillColor('#334155').text(String(cell), 36 + i * colWidth, y, {
-            width: colWidth - 4,
+        return Math.min(28, Math.max(7, maxLen));
+      });
+      const weightSum = weights.reduce((a, b) => a + b, 0) || colCount;
+      const colWidths = weights.map((w) => (w / weightSum) * usableWidth);
+      const colOffsets: number[] = [];
+      let cursorX = margin;
+      for (const w of colWidths) {
+        colOffsets.push(cursorX);
+        cursorX += w;
+      }
+
+      doc.font('Helvetica-Bold').fontSize(14).fillColor(accentHex).text(`${companyName} — ${dataset.title}`, margin, margin);
+      doc
+        .font('Helvetica')
+        .fontSize(8.5)
+        .fillColor('#475569')
+        .text(`Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Rows: ${dataset.rows.length}`);
+      doc.moveDown(0.75);
+
+      const headerHeight = 18;
+      const rowHeight = 14;
+      const fontSize = colCount > 9 ? 6.8 : 7.5;
+      const bottomLimit = doc.page.height - 42;
+
+      const drawHeaderRow = (yPos: number): number => {
+        doc.save();
+        doc.rect(margin, yPos, usableWidth, headerHeight).fill('#f1f5f9');
+        doc.restore();
+        doc.font('Helvetica-Bold').fontSize(fontSize).fillColor('#0f172a');
+        dataset.columns.forEach((col, i) => {
+          doc.text(col, colOffsets[i] + 3, yPos + 5, {
+            width: Math.max(20, colWidths[i] - 6),
+            height: headerHeight - 4,
             ellipsis: true,
+            lineBreak: false,
           });
         });
-        y += 14;
+        doc
+          .moveTo(margin, yPos + headerHeight)
+          .lineTo(margin + usableWidth, yPos + headerHeight)
+          .strokeColor('#cbd5e1')
+          .lineWidth(0.6)
+          .stroke();
+        return yPos + headerHeight + 3;
+      };
+
+      let y = drawHeaderRow(doc.y);
+      if (dataset.rows.length === 0) {
+        doc.font('Helvetica').fontSize(9).fillColor('#64748b').text('No matching call records for the selected filters.', margin, y + 6);
+      } else {
+        dataset.rows.forEach((row, rowIdx) => {
+          if (y + rowHeight > bottomLimit) {
+            doc.addPage();
+            y = drawHeaderRow(margin);
+          }
+          if (rowIdx % 2 === 1) {
+            doc.save();
+            doc.rect(margin, y - 1, usableWidth, rowHeight).fill('#f8fafc');
+            doc.restore();
+          }
+          doc.font('Helvetica').fontSize(fontSize).fillColor('#334155');
+          row.slice(0, colCount).forEach((cell, i) => {
+            doc.text(String(cell), colOffsets[i] + 3, y + 2, {
+              width: Math.max(20, colWidths[i] - 6),
+              height: rowHeight - 2,
+              ellipsis: true,
+              lineBreak: false,
+            });
+          });
+          y += rowHeight;
+        });
+      }
+
+      const range = doc.bufferedPageRange();
+      for (let i = range.start; i < range.start + range.count; i++) {
+        doc.switchToPage(i);
+        doc
+          .font('Helvetica')
+          .fontSize(7.5)
+          .fillColor('#64748b')
+          .text(
+            `${companyName} · ${dataset.title} · Page ${i - range.start + 1} of ${range.count}`,
+            margin,
+            doc.page.height - 26,
+            { width: usableWidth, align: 'right', lineBreak: false }
+          );
       }
 
       doc.end();

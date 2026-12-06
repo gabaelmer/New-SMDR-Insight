@@ -1,6 +1,7 @@
 import { RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
+import type { UserRole } from '../types/smdr.ts';
 
 interface QuarantineError {
   id: number;
@@ -43,7 +44,8 @@ interface ControllerOption {
   parser_profile: string;
 }
 
-export function SmdrInspectorView() {
+export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
+  const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const [errors, setErrors] = useState<QuarantineError[]>([]);
   const [rawRecords, setRawRecords] = useState<RawRecord[]>([]);
   const [profiles, setProfiles] = useState<ProfileSpec[]>([]);
@@ -51,20 +53,30 @@ export function SmdrInspectorView() {
   const [selectedProfile, setSelectedProfile] = useState('level2_207');
   const [pasteContent, setPasteContent] = useState('');
   const [importPbxId, setImportPbxId] = useState('1');
+  const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
   async function loadData() {
-    const [errRes, profRes, pbxRes] = await Promise.all([
-      apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[] }>('/api/v1/smdr/errors'),
-      apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
-      apiFetch<{ controllers: ControllerOption[] }>('/api/v1/pbx'),
-    ]);
-    setErrors(errRes.errors);
-    setRawRecords(errRes.rawRecords);
-    setProfiles(profRes.profiles);
-    setControllers(pbxRes.controllers);
-    if (pbxRes.controllers.length > 0 && !pbxRes.controllers.some((c) => String(c.id) === importPbxId)) {
-      setImportPbxId(String(pbxRes.controllers[0].id));
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [errRes, profRes, pbxRes] = await Promise.all([
+        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[] }>('/api/v1/smdr/errors'),
+        apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
+        apiFetch<{ controllers: ControllerOption[] }>('/api/v1/pbx'),
+      ]);
+      setErrors(errRes.errors);
+      setRawRecords(errRes.rawRecords);
+      setProfiles(profRes.profiles);
+      setControllers(pbxRes.controllers);
+      if (pbxRes.controllers.length > 0 && !pbxRes.controllers.some((c) => String(c.id) === importPbxId)) {
+        setImportPbxId(String(pbxRes.controllers[0].id));
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load SMDR inspector records');
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -75,58 +87,104 @@ export function SmdrInspectorView() {
   async function handleImportPaste(e: FormEvent) {
     e.preventDefault();
     setNotice('');
-    const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
-      '/api/v1/smdr/import',
-      {
-        method: 'POST',
-        body: JSON.stringify({ pbxId: Number(importPbxId), content: pasteContent }),
-      }
-    );
-    setNotice(
-      res.skippedDuplicateFile
-        ? 'Duplicate import skipped (checksum already processed).'
-        : `Import complete: ${res.imported} parsed, ${res.quarantined} quarantined.`
-    );
-    setPasteContent('');
-    loadData();
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
+        '/api/v1/smdr/import',
+        {
+          method: 'POST',
+          body: JSON.stringify({ pbxId: Number(importPbxId), content: pasteContent }),
+        }
+      );
+      setNotice(
+        res.skippedDuplicateFile
+          ? 'Duplicate import skipped (checksum already processed).'
+          : `Import complete: ${res.imported} parsed, ${res.quarantined} quarantined.`
+      );
+      setPasteContent('');
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'SMDR import failed');
+    }
   }
 
   async function handleFileUpload(file: File) {
-    const fd = new FormData();
-    fd.append('pbxId', importPbxId);
-    fd.append('file', file);
-    const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
-      '/api/v1/smdr/import',
-      { method: 'POST', body: fd }
-    );
-    setNotice(
-      res.skippedDuplicateFile
-        ? `File ${file.name} already imported (checksum match).`
-        : `Uploaded ${file.name}: ${res.imported} parsed, ${res.quarantined} quarantined.`
-    );
-    loadData();
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const fd = new FormData();
+      fd.append('pbxId', importPbxId);
+      fd.append('file', file);
+      const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
+        '/api/v1/smdr/import',
+        { method: 'POST', body: fd }
+      );
+      setNotice(
+        res.skippedDuplicateFile
+          ? `File ${file.name} already imported (checksum match).`
+          : `Uploaded ${file.name}: ${res.imported} parsed, ${res.quarantined} quarantined.`
+      );
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'File upload failed');
+    }
   }
 
   async function handleReprocess(errId: number) {
-    const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
-      method: 'POST',
-      body: JSON.stringify({ errorIds: [errId], overrideProfileCode: selectedProfile }),
-    });
-    setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
-    loadData();
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
+        method: 'POST',
+        body: JSON.stringify({ errorIds: [errId], overrideProfileCode: selectedProfile }),
+      });
+      setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Reprocessing failed');
+    }
   }
 
   const activeSpec = profiles.find((p) => p.code === selectedProfile);
 
+  if (loading && profiles.length === 0) {
+    return <div className="text-xs text-slate-600 dark:text-slate-400">Loading SMDR inspector & parser diagnostics...</div>;
+  }
+
+  if (errorMsg && profiles.length === 0) {
+    return (
+      <div className="glass-panel rounded-2xl p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+        <span>{errorMsg}</span>
+        <button
+          type="button"
+          onClick={loadData}
+          className="glass-btn-secondary px-3 py-1.5 rounded-xl font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-          SMDR Inspector & Parser Diagnostics
-        </h1>
-        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-          Immutable raw fixed-width captures, quarantined record recovery, historical imports, and documented MiVB field layouts
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            SMDR Inspector &amp; Parser Diagnostics
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+            Immutable raw fixed-width captures, quarantined record recovery, historical imports, and documented MiVB field layouts
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={loadData}
+          className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh Stream</span>
+        </button>
       </div>
 
       {notice && (
@@ -135,7 +193,14 @@ export function SmdrInspectorView() {
         </div>
       )}
 
+      {errorMsg && (
+        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          {errorMsg}
+        </div>
+      )}
+
       {/* Historical SMDR File Import */}
+      {canManageSmdr && (
       <div className="glass-panel rounded-2xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -185,13 +250,16 @@ export function SmdrInspectorView() {
           </button>
         </form>
       </div>
+      )}
 
       {/* Quarantined Records */}
       <div className="glass-panel rounded-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">Quarantined SMDR Records</h2>
           <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-600 dark:text-slate-400">Reprocess Profile:</span>
+            <span className="text-slate-600 dark:text-slate-400">
+              {canManageSmdr ? 'Reprocess Profile:' : 'Profile Spec:'}
+            </span>
             <select
               value={selectedProfile}
               onChange={(e) => setSelectedProfile(e.target.value)}
@@ -217,7 +285,7 @@ export function SmdrInspectorView() {
                   </div>
                   {err.resolved ? (
                     <span className="text-emerald-700 dark:text-emerald-400 font-medium">Resolved</span>
-                  ) : (
+                  ) : canManageSmdr ? (
                     <button
                       onClick={() => handleReprocess(err.id)}
                       className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium"
@@ -225,6 +293,8 @@ export function SmdrInspectorView() {
                       <RefreshCw className="w-3 h-3" />
                       <span>Reprocess</span>
                     </button>
+                  ) : (
+                    <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
                   )}
                 </div>
                 <div className="text-slate-600 dark:text-slate-400">{err.error_message}</div>
@@ -243,19 +313,25 @@ export function SmdrInspectorView() {
           <h2 className="text-sm font-semibold">Recent Immutable Raw SMDR Captures</h2>
         </div>
         <div className="max-h-72 overflow-y-auto divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
-          {rawRecords.map((r) => (
-            <div key={r.id} className="px-4 py-2.5 space-y-1">
-              <div className="flex items-center justify-between text-slate-600 dark:text-slate-400 font-mono">
-                <span>
-                  #{r.id} · {r.pbx_name} · {r.source_type} · {r.detected_profile || 'unmatched'} ({r.record_length} chars)
-                </span>
-                <span>{formatTimestamp(r.received_at)}</span>
-              </div>
-              <pre className="text-[11px] font-mono text-slate-800 dark:text-slate-200 overflow-x-auto whitespace-pre">
-                {r.raw_text}
-              </pre>
+          {rawRecords.length === 0 ? (
+            <div className="p-6 text-center text-slate-500 dark:text-slate-400">
+              No raw SMDR records captured yet. Live MiVB TCP packets and historical imports will appear here.
             </div>
-          ))}
+          ) : (
+            rawRecords.map((r) => (
+              <div key={r.id} className="px-4 py-2.5 space-y-1">
+                <div className="flex items-center justify-between text-slate-600 dark:text-slate-400 font-mono">
+                  <span>
+                    #{r.id} · {r.pbx_name} · {r.source_type} · {r.detected_profile || 'unmatched'} ({r.record_length} chars)
+                  </span>
+                  <span>{formatTimestamp(r.received_at)}</span>
+                </div>
+                <pre className="text-[11px] font-mono text-slate-800 dark:text-slate-200 overflow-x-auto whitespace-pre">
+                  {r.raw_text}
+                </pre>
+              </div>
+            ))
+          )}
         </div>
       </div>
 

@@ -264,10 +264,10 @@ export function processAndCorrelateParsedLeg(params: {
         `SELECT id, total_duration_sec, billable_duration_sec, leg_count, has_transfer, has_conference,
                 started_at, ended_at, direction, destination_type, base_cost_centavos, billing_period_id
          FROM logical_calls
-         WHERE call_identifier = ? OR associated_call_id = ?
+         WHERE pbx_id = ? AND (call_identifier = ? OR associated_call_id = ?)
          ORDER BY id DESC LIMIT 1`
       )
-      .get(linkId, linkId) as typeof logicalCall;
+      .get(params.pbxId, linkId, linkId) as typeof logicalCall;
   }
 
   const primaryExt =
@@ -314,7 +314,11 @@ export function processAndCorrelateParsedLeg(params: {
              direction = ?, destination_type = ?, billing_status = ?,
              base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
              normalized_number = ?, classification_reason = ?, trunk_identifier = COALESCE(trunk_identifier, ?),
-             trunk_group_id = COALESCE(trunk_group_id, ?)
+             trunk_group_id = COALESCE(trunk_group_id, ?),
+             extension_number = COALESCE(extension_number, ?),
+             employee_id = COALESCE(employee_id, ?),
+             department_id = COALESCE(department_id, ?),
+             cost_center_id = COALESCE(cost_center_id, ?)
          WHERE id = ?`
       ).run(
         minStart,
@@ -334,7 +338,35 @@ export function processAndCorrelateParsedLeg(params: {
         classification.reason,
         parsed.trunkNumber ?? null,
         ratingCtx.trunkGroupId,
+        primaryExt || null,
+        owner.employeeId,
+        owner.departmentId,
+        owner.costCenterId,
         logicalCallId
+      );
+
+      db.prepare(
+        `INSERT INTO call_charges (
+          logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+          base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        logicalCallId,
+        ratingCtx.tariffPlanId,
+        ratingCtx.rateVersionId,
+        rateResult.matchedPatternId,
+        rateResult.baseSubtotalCentavos,
+        rateResult.subscriberChargeCentavos,
+        rateResult.taxCentavos,
+        JSON.stringify(rateResult)
+      );
+
+      evaluateAlertsForCall(
+        logicalCallId,
+        params.pbxId,
+        classification.destinationType,
+        newTotalDuration,
+        rateResult.subscriberChargeCentavos
       );
     } else {
       db.prepare(
@@ -489,6 +521,11 @@ function evaluateAlertsForCall(
   }>;
 
   for (const r of rules) {
+    const existingAlert = db
+      .prepare('SELECT id FROM alert_events WHERE alert_rule_id = ? AND logical_call_id = ? LIMIT 1')
+      .get(r.id, logicalCallId);
+    if (existingAlert) continue;
+
     if (r.rule_type === 'high_cost_centavos' && chargeCentavos >= r.threshold_value) {
       db.prepare(
         'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'

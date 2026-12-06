@@ -11,8 +11,14 @@ interface AdminOverview {
     full_name: string;
     email: string;
     role: UserRole;
+    department_id?: number | null;
     active: number;
     last_login_at: string | null;
+  }>;
+  departments?: Array<{
+    id: number;
+    name: string;
+    division: string;
   }>;
   auditLogs: Array<{
     id: number;
@@ -28,7 +34,7 @@ interface AdminOverview {
 }
 
 const SYSTEMD_UNIT_SNIPPET = `[Unit]
-Description=SMDR Insight Call Accounting Service
+Description=SMDR Insight Enterprise Call Accounting Service
 Wants=network-online.target
 After=network-online.target
 
@@ -37,7 +43,10 @@ Type=simple
 User=smdr-insight
 Group=smdr-insight
 WorkingDirectory=/opt/smdr-insight/app
-EnvironmentFile=/etc/smdr-insight/secrets.env
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=SMDR_DATA_DIR=/var/lib/smdr-insight
+EnvironmentFile=-/etc/smdr-insight/secrets.env
 ExecStart=/usr/bin/node /opt/smdr-insight/app/node_modules/.bin/tsx server.ts
 Restart=always
 RestartSec=5
@@ -45,6 +54,7 @@ TimeoutStopSec=30
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+ProtectHome=true
 ReadWritePaths=/var/lib/smdr-insight /var/log/smdr-insight
 
 [Install]
@@ -59,12 +69,16 @@ const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; s
 
 interface AdminLinuxViewProps {
   uiTheme: UiThemeSettings;
+  userRole?: UserRole;
   onThemeChange: (next: UiThemeSettings) => void;
 }
 
-export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) {
+export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxViewProps) {
+  const isAuditor = userRole === 'Auditor';
+  const isSuperAdmin = !userRole || userRole === 'Super Administrator';
   const [data, setData] = useState<AdminOverview | null>(null);
   const [notice, setNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
   const [themeSaving, setThemeSaving] = useState(false);
 
   // Storage estimator
@@ -77,6 +91,7 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>('Billing Administrator');
+  const [departmentId, setDepartmentId] = useState('');
   const [password, setPassword] = useState('');
 
   // GitHub one-command CLI installer generator
@@ -85,10 +100,17 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   async function loadOverview() {
-    const res = await apiFetch<AdminOverview>('/api/v1/admin/overview');
-    setData(res);
-    if (res.uiTheme) {
-      onThemeChange(normalizeUiTheme(res.uiTheme, uiTheme));
+    try {
+      const res = await apiFetch<AdminOverview>('/api/v1/admin/overview');
+      setData(res);
+      if (res.departments && res.departments.length > 0) {
+        setDepartmentId((prev) => prev || String(res.departments![0].id));
+      }
+      if (res.uiTheme) {
+        onThemeChange(normalizeUiTheme(res.uiTheme, uiTheme));
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load administration panel');
     }
   }
 
@@ -97,7 +119,9 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
   }, []);
 
   async function persistTheme(next: UiThemeSettings, notifyUser = true) {
+    const previousTheme = uiTheme;
     setThemeSaving(true);
+    setErrorMsg('');
     onThemeChange(next);
     try {
       const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>('/api/v1/system/theme', {
@@ -119,30 +143,63 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
       }
       await loadOverview();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to persist theme settings');
+      onThemeChange(data?.uiTheme ? normalizeUiTheme(data.uiTheme, previousTheme) : previousTheme);
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to persist theme settings');
     } finally {
       setThemeSaving(false);
     }
   }
 
   async function handleBackup() {
-    const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
-    setNotice(`Database backup snapshot created: ${res.fileName}`);
-    loadOverview();
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
+      setNotice(`Database backup snapshot created: ${res.fileName}`);
+      loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
+    }
   }
 
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
-    await apiFetch('/api/v1/admin/users', {
-      method: 'POST',
-      body: JSON.stringify({ username, fullName, email, role, password }),
-    });
-    setUsername('');
-    setFullName('');
-    setEmail('');
-    setPassword('');
-    setNotice('Operator account created.');
-    loadOverview();
+    setNotice('');
+    setErrorMsg('');
+    const requiresDepartment = role === 'Department Manager' || role === 'Employee';
+    try {
+      await apiFetch('/api/v1/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          username,
+          fullName,
+          email,
+          role,
+          departmentId: requiresDepartment && departmentId ? Number(departmentId) : null,
+          password,
+        }),
+      });
+      setUsername('');
+      setFullName('');
+      setEmail('');
+      setPassword('');
+      setNotice('Operator account created.');
+      loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
+    }
+  }
+
+  async function handleToggleUser(id: number, targetUsername: string) {
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, { method: 'PATCH' });
+      setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
+      loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
+    }
   }
 
   const estimatedGiB = ((dailyRecords * 30 * retentionMonths * kbPerRecord * 1024) / 1073741824).toFixed(1);
@@ -168,6 +225,21 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
     }
   }
 
+  if (!data && errorMsg) {
+    return (
+      <div className="glass-panel rounded-2xl p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+        <span>{errorMsg}</span>
+        <button
+          type="button"
+          onClick={loadOverview}
+          className="glass-btn-secondary px-3 py-1.5 rounded-xl font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading administration panel...</div>;
 
   return (
@@ -182,18 +254,26 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
           </p>
         </div>
 
-        <button
-          onClick={handleBackup}
-          className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap"
-        >
-          <Database className="w-3.5 h-3.5" />
-          <span>Create Database Snapshot</span>
-        </button>
+        {!isAuditor && (
+          <button
+            onClick={handleBackup}
+            className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap"
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Create Database Snapshot</span>
+          </button>
+        )}
       </div>
 
       {notice && (
         <div className="glass-notice px-4 py-2.5 text-xs rounded-xl text-slate-900 dark:text-slate-100">
           {notice}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          {errorMsg}
         </div>
       )}
 
@@ -212,15 +292,17 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={themeSaving}
-            onClick={() => persistTheme(uiTheme, true)}
-            className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap disabled:opacity-60"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
-          </button>
+          {!isAuditor && (
+            <button
+              type="button"
+              disabled={themeSaving}
+              onClick={() => persistTheme(uiTheme, true)}
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap disabled:opacity-60"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
@@ -236,8 +318,9 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
                 <button
                   key={id}
                   type="button"
+                  disabled={isAuditor || themeSaving}
                   onClick={() => persistTheme({ ...uiTheme, designStyle: id }, true)}
-                  className={`flex-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  className={`flex-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed ${
                     uiTheme.designStyle === id
                       ? 'glass-btn-primary'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -261,8 +344,9 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
                 <button
                   key={id}
                   type="button"
+                  disabled={isAuditor || themeSaving}
                   onClick={() => persistTheme({ ...uiTheme, colorMode: id }, true)}
-                  className={`flex-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  className={`flex-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed ${
                     uiTheme.colorMode === id
                       ? 'glass-btn-primary'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -283,6 +367,7 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
                   <button
                     key={opt.id}
                     type="button"
+                    disabled={isAuditor || themeSaving}
                     onClick={() => persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
                     style={
                       selected
@@ -292,7 +377,7 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
                           }
                         : undefined
                     }
-                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed ${
                       selected
                         ? 'text-slate-950 dark:text-white font-semibold'
                         : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
@@ -321,9 +406,12 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
               min={8}
               max={32}
               step={1}
+              disabled={isAuditor}
               value={uiTheme.glassBlurPx}
               onChange={(e) => onThemeChange({ ...uiTheme, glassBlurPx: Number(e.target.value) })}
-              className="w-full accent-teal-700"
+              onPointerUp={() => !isAuditor && persistTheme(uiTheme, false)}
+              onKeyUp={() => !isAuditor && persistTheme(uiTheme, false)}
+              className="w-full accent-teal-700 disabled:opacity-60"
             />
           </div>
 
@@ -337,9 +425,12 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
               min={45}
               max={92}
               step={1}
+              disabled={isAuditor}
               value={uiTheme.glassTintPct}
               onChange={(e) => onThemeChange({ ...uiTheme, glassTintPct: Number(e.target.value) })}
-              className="w-full accent-teal-700"
+              onPointerUp={() => !isAuditor && persistTheme(uiTheme, false)}
+              onKeyUp={() => !isAuditor && persistTheme(uiTheme, false)}
+              className="w-full accent-teal-700 disabled:opacity-60"
             />
           </div>
         </div>
@@ -359,6 +450,7 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
                   <th className="text-left px-4 py-2 font-medium">Name</th>
                   <th className="text-left px-4 py-2 font-medium">Role</th>
                   <th className="text-left px-4 py-2 font-medium">Last Login</th>
+                  <th className="text-right px-4 py-2 font-medium">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
@@ -367,66 +459,109 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
                     <td className="px-4 py-2 font-mono font-semibold">{u.username}</td>
                     <td className="px-4 py-2">{u.full_name}</td>
                     <td className="px-4 py-2">{u.role}</td>
-                    <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400">{formatTimestamp(u.last_login_at)}</td>
+                    <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                      {formatTimestamp(u.last_login_at)}
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      {isSuperAdmin ? (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleUser(u.id, u.username)}
+                          className={`text-xs font-medium hover:underline ${
+                            u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {u.active ? 'Active' : 'Inactive'}
+                        </button>
+                      ) : (
+                        <span
+                          className={`text-xs font-medium ${
+                            u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {u.active ? 'Active' : 'Inactive'}
+                        </span>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
 
-          <form onSubmit={handleCreateUser} className="p-4 border-t border-slate-200/60 dark:border-white/10 glass-subsurface grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
-            <input
-              type="text"
-              required
-              placeholder="Username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              className="glass-input px-2.5 py-1.5 rounded-lg"
-            />
-            <input
-              type="text"
-              required
-              placeholder="Full Name"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              className="glass-input px-2.5 py-1.5 rounded-lg"
-            />
-            <input
-              type="email"
-              required
-              placeholder="Email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="glass-input px-2.5 py-1.5 rounded-lg"
-            />
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value as UserRole)}
-              className="glass-input px-2.5 py-1.5 rounded-lg"
-            >
-              <option value="System Administrator">System Administrator</option>
-              <option value="Billing Administrator">Billing Administrator</option>
-              <option value="Department Manager">Department Manager</option>
-              <option value="Auditor">Auditor</option>
-              <option value="Report Viewer">Report Viewer</option>
-            </select>
-            <input
-              type="password"
-              required
-              minLength={8}
-              placeholder="Password (8+ chars)"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="glass-input px-2.5 py-1.5 rounded-lg"
-            />
-            <button
-              type="submit"
-              className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg font-semibold"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Create User</span>
-            </button>
-          </form>
+          {isSuperAdmin && (
+            <form onSubmit={handleCreateUser} className="p-4 border-t border-slate-200/60 dark:border-white/10 glass-subsurface grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+              <input
+                type="text"
+                required
+                placeholder="Username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-lg"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Full Name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-lg"
+              />
+              <input
+                type="email"
+                required
+                placeholder="Email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-lg"
+              />
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value as UserRole)}
+                className="glass-input px-2.5 py-1.5 rounded-lg"
+              >
+                <option value="System Administrator">System Administrator</option>
+                <option value="Billing Administrator">Billing Administrator</option>
+                <option value="Department Manager">Department Manager</option>
+                <option value="Supervisor">Supervisor</option>
+                <option value="Auditor">Auditor</option>
+                <option value="Report Viewer">Report Viewer</option>
+                <option value="Employee">Employee</option>
+              </select>
+              {(role === 'Department Manager' || role === 'Employee') && (
+                <select
+                  required
+                  value={departmentId}
+                  onChange={(e) => setDepartmentId(e.target.value)}
+                  aria-label="Assigned Department"
+                  className="glass-input px-2.5 py-1.5 rounded-lg"
+                >
+                  <option value="">Select department</option>
+                  {(data.departments ?? []).map((dept) => (
+                    <option key={dept.id} value={String(dept.id)}>
+                      {dept.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                type="password"
+                required
+                minLength={8}
+                placeholder="Password (8+ chars)"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-lg"
+              />
+              <button
+                type="submit"
+                className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg font-semibold"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Create User</span>
+              </button>
+            </form>
+          )}
         </div>
 
         {/* Backups & Storage Sizing Estimator */}
@@ -500,13 +635,19 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
                       <div className="font-mono font-medium">{b.fileName}</div>
                       <div className="text-slate-600 dark:text-slate-400 tabular-nums">{(b.sizeBytes / 1024).toFixed(1)} KiB</div>
                     </div>
-                    <button
-                      onClick={() => apiDownload(`/api/v1/admin/backups/${encodeURIComponent(b.fileName)}`, b.fileName)}
-                      className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Download</span>
-                    </button>
+                    {!isAuditor && (
+                      <button
+                        onClick={() =>
+                          apiDownload(`/api/v1/admin/backups/${encodeURIComponent(b.fileName)}`, b.fileName).catch((err) =>
+                            setErrorMsg(err instanceof Error ? err.message : 'Backup download failed')
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download</span>
+                      </button>
+                    )}
                   </div>
                 ))
               )}

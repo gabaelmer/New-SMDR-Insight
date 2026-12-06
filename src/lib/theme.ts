@@ -34,6 +34,10 @@ const ACCENT_PALETTE: Record<
   },
 };
 
+export function getAccentHex(accentHue?: UiThemeSettings['accentHue']): string {
+  return (accentHue && ACCENT_PALETTE[accentHue]?.primary) || ACCENT_PALETTE.teal.primary;
+}
+
 export const DEFAULT_CLIENT_UI_THEME: UiThemeSettings = {
   designStyle: 'glass',
   colorMode: 'light',

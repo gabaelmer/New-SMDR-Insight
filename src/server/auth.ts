@@ -29,10 +29,66 @@ declare global {
   }
 }
 
-const SESSION_SECRET =
-  process.env.SMDR_SESSION_SECRET && process.env.SMDR_SESSION_SECRET.length >= 16
-    ? process.env.SMDR_SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const hasConfiguredSecret =
+  Boolean(process.env.SMDR_SESSION_SECRET && process.env.SMDR_SESSION_SECRET.length >= 16);
+
+if (process.env.NODE_ENV === 'production' && !hasConfiguredSecret) {
+  console.warn(
+    '[SMDR Insight] SMDR_SESSION_SECRET is missing or shorter than 16 chars; using an ephemeral in-memory secret (sessions will reset on restart).'
+  );
+}
+
+const SESSION_SECRET = hasConfiguredSecret
+  ? (process.env.SMDR_SESSION_SECRET as string)
+  : crypto.randomBytes(32).toString('hex');
+
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+const loginFailures = new Map<string, number[]>();
+
+function pruneLoginWindow(timestamps: number[], now: number): number[] {
+  return timestamps.filter((ts) => now - ts < LOGIN_WINDOW_MS);
+}
+
+export function checkLoginRateLimit(
+  clientIp: string,
+  username: string,
+  now = Date.now()
+): { allowed: boolean; retryAfterSec: number } {
+  const key = `${clientIp}|${username.trim().toLowerCase()}`;
+  const recent = pruneLoginWindow(loginFailures.get(key) ?? [], now);
+  if (recent.length === 0) {
+    loginFailures.delete(key);
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  loginFailures.set(key, recent);
+  if (recent.length >= LOGIN_MAX_FAILURES) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + LOGIN_WINDOW_MS - now) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+export function recordLoginFailure(clientIp: string, username: string, now = Date.now()): void {
+  const key = `${clientIp}|${username.trim().toLowerCase()}`;
+  const recent = pruneLoginWindow(loginFailures.get(key) ?? [], now);
+  recent.push(now);
+  loginFailures.set(key, recent);
+
+  // Prevent unbounded growth on distributed probes
+  if (loginFailures.size > 2000) {
+    for (const [k, tsList] of loginFailures.entries()) {
+      if (pruneLoginWindow(tsList, now).length === 0) {
+        loginFailures.delete(k);
+      }
+    }
+  }
+}
+
+export function clearLoginFailures(clientIp: string, username: string): void {
+  loginFailures.delete(`${clientIp}|${username.trim().toLowerCase()}`);
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -41,12 +97,16 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
-  const [salt, expectedHex] = storedHash.split(':');
-  if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expected = Buffer.from(expectedHex, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+  try {
+    const [salt, expectedHex] = storedHash.split(':');
+    if (!salt || !expectedHex || !/^[0-9a-f]+$/i.test(expectedHex)) return false;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 
 export function signToken(user: SessionUser): string {

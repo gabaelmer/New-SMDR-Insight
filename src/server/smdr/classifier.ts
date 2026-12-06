@@ -23,6 +23,7 @@ export interface AreaCodeRule {
   countryCode: string;
   areaCode: string;
   areaName: string;
+  region?: string;
   subscriberLength: number;
   status: string;
 }
@@ -53,17 +54,56 @@ export interface FullCallClassification {
 }
 
 export const DEFAULT_PH_AREA_CODES: AreaCodeRule[] = [
-  { countryCode: '63', areaCode: '02', areaName: 'Greater Metro Manila', subscriberLength: 8, status: 'active' },
-  { countryCode: '63', areaCode: '032', areaName: 'Cebu', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '036', areaName: 'Capiz / Aklan / Antique', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '033', areaName: 'Iloilo / Guimaras', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '034', areaName: 'Negros Occidental', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '042', areaName: 'Quezon / Aurora / Marinduque', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '045', areaName: 'Pampanga / Tarlac', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '046', areaName: 'Cavite', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '074', areaName: 'Benguet / Baguio', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '082', areaName: 'Davao del Sur / Davao City', subscriberLength: 7, status: 'active' },
-  { countryCode: '63', areaCode: '088', areaName: 'Misamis Oriental / Cagayan de Oro', subscriberLength: 7, status: 'active' },
+  // Area 2: National Capital Region & Greater Metro Manila
+  { countryCode: '63', areaCode: '02', areaName: 'Metro Manila / NCR, Rizal, Bacoor, San Pedro', region: 'NCR / Greater Metro Manila', subscriberLength: 8, status: 'active' },
+
+  // Area 3: Western & Central Visayas
+  { countryCode: '63', areaCode: '032', areaName: 'Cebu (Cebu City, Mandaue, Lapu-Lapu)', region: 'Central Visayas', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '033', areaName: 'Iloilo & Guimaras', region: 'Western Visayas', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '034', areaName: 'Negros Occidental (Bacolod)', region: 'Western Visayas', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '035', areaName: 'Negros Oriental (Dumaguete) & Siquijor', region: 'Central Visayas', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '036', areaName: 'Aklan, Antique & Capiz', region: 'Western Visayas', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '038', areaName: 'Bohol (Tagbilaran)', region: 'Central Visayas', subscriberLength: 7, status: 'active' },
+
+  // Area 4: Central Luzon & Southern Tagalog (CALABARZON & MIMAROPA)
+  { countryCode: '63', areaCode: '042', areaName: 'Aurora, Marinduque, Quezon & Romblon', region: 'Southern Tagalog / Central Luzon', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '043', areaName: 'Batangas, Occidental Mindoro & Oriental Mindoro', region: 'CALABARZON / MIMAROPA', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '044', areaName: 'Bulacan & Nueva Ecija', region: 'Central Luzon', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '045', areaName: 'Pampanga (Angeles, Clark, San Fernando) & Tarlac', region: 'Central Luzon', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '046', areaName: 'Cavite (excl. Bacoor)', region: 'CALABARZON', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '047', areaName: 'Bataan & Zambales (Subic, Olongapo)', region: 'Central Luzon', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '048', areaName: 'Palawan (Puerto Princesa)', region: 'MIMAROPA', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '049', areaName: 'Laguna (excl. San Pedro)', region: 'CALABARZON', subscriberLength: 7, status: 'active' },
+
+  // Area 5: Bicol Region & Eastern Visayas
+  { countryCode: '63', areaCode: '052', areaName: 'Albay (Legazpi) & Catanduanes', region: 'Bicol Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '053', areaName: 'Leyte (Tacloban), Southern Leyte & Biliran', region: 'Eastern Visayas', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '054', areaName: 'Camarines Norte & Camarines Sur (Naga)', region: 'Bicol Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '055', areaName: 'Samar, Northern Samar & Eastern Samar', region: 'Eastern Visayas', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '056', areaName: 'Masbate & Sorsogon', region: 'Bicol Region', subscriberLength: 7, status: 'active' },
+
+  // Area 6: Western & Central Mindanao
+  { countryCode: '63', areaCode: '062', areaName: 'Zamboanga del Sur, Zamboanga Sibugay, Basilan & Zamboanga City', region: 'Zamboanga Peninsula', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '063', areaName: 'Lanao del Norte (Iligan) & Lanao del Sur', region: 'Northern Mindanao / BARMM', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '064', areaName: 'Cotabato, Maguindanao & Sultan Kudarat', region: 'SOCCSKSARGEN / BARMM', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '065', areaName: 'Zamboanga del Norte (Dipolog)', region: 'Zamboanga Peninsula', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '068', areaName: 'Sulu & Tawi-Tawi', region: 'BARMM', subscriberLength: 7, status: 'active' },
+
+  // Area 7: Northern Luzon (Ilocos, Cordillera & Cagayan Valley)
+  { countryCode: '63', areaCode: '072', areaName: 'La Union (San Fernando)', region: 'Ilocos Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '074', areaName: 'Benguet (Baguio), Abra, Apayao, Ifugao, Kalinga & Mt. Province', region: 'Cordillera (CAR)', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '075', areaName: 'Pangasinan (Dagupan)', region: 'Ilocos Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '077', areaName: 'Ilocos Norte (Laoag) & Ilocos Sur (Vigan)', region: 'Ilocos Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '078', areaName: 'Cagayan, Isabela, Batanes, Nueva Vizcaya & Quirino', region: 'Cagayan Valley', subscriberLength: 7, status: 'active' },
+
+  // Area 8: Northern, Eastern & Southern Mindanao
+  { countryCode: '63', areaCode: '082', areaName: 'Davao del Sur (Davao City) & Davao Occidental', region: 'Davao Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '083', areaName: 'South Cotabato (General Santos) & Sarangani', region: 'SOCCSKSARGEN', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '084', areaName: 'Davao del Norte (Tagum) & Davao de Oro', region: 'Davao Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '085', areaName: 'Agusan del Norte (Butuan) & Agusan del Sur', region: 'Caraga', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '086', areaName: 'Surigao del Norte, Surigao del Sur & Dinagat Islands', region: 'Caraga', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '087', areaName: 'Davao Oriental (Mati)', region: 'Davao Region', subscriberLength: 7, status: 'active' },
+  { countryCode: '63', areaCode: '088', areaName: 'Misamis Oriental (Cagayan de Oro), Misamis Occ., Bukidnon & Camiguin', region: 'Northern Mindanao', subscriberLength: 7, status: 'active' },
 ];
 
 export function classifyPhilippineNumber(input: DialingClassificationInput): NumberClassificationResult {

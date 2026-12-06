@@ -1,13 +1,16 @@
-import express from 'express';
+import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { z } from 'zod';
 import {
+  checkLoginRateLimit,
+  clearLoginFailures,
   envPasscodeConfigured,
   hasAdminUser,
   hashPassword,
   logAudit,
+  recordLoginFailure,
   requireAuth,
   requireRole,
   signToken,
@@ -33,6 +36,66 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
 });
 
+const REPORT_ID_SET = new Set(REPORT_CATALOG.map((r) => r.id));
+const PROFILE_CODE_SET = new Set(Object.keys(SMDR_PROFILES));
+
+function asyncHandler(
+  fn: (req: Request, res: Response, next: NextFunction) => Promise<void> | void
+): RequestHandler {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
+export function parsePositiveInt(val: unknown): number | null {
+  if (typeof val === 'number') {
+    return Number.isSafeInteger(val) && val > 0 ? val : null;
+  }
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const parsed = Number(val.trim());
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+export function isValidIsoDate(val: unknown): val is string {
+  if (typeof val !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+    return false;
+  }
+  const dt = new Date(`${val}T00:00:00Z`);
+  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === val;
+}
+
+function getDepartmentScope(user?: { role: UserRole; departmentId: number | null }): {
+  scoped: boolean;
+  departmentId: number | null;
+} {
+  if (user?.role === 'Department Manager' || user?.role === 'Employee') {
+    return { scoped: true, departmentId: user.departmentId ?? null };
+  }
+  return { scoped: false, departmentId: null };
+}
+
+export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: string } {
+  const trimmed = pattern.trim();
+  if (!trimmed || trimmed.length > 60) {
+    return { ok: false, error: 'Digit pattern must be 1 to 60 characters.' };
+  }
+  if (trimmed === '*') return { ok: true };
+  // Reject nested quantifiers / catastrophic backtracking constructs like (a+)+ or ([0-9]*)*
+  if (/(\+|\*|\{\d+,?\d*\})\s*\)*\s*(\+|\*|\?|\{\d+,?\d*\})/.test(trimmed) || /\([^)]*(\+|\*)[^)]*\)\s*(\+|\*|\{)/.test(trimmed)) {
+    return { ok: false, error: 'Digit pattern contains unsafe nested quantifiers.' };
+  }
+  try {
+    new RegExp(trimmed);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Invalid digit pattern syntax. Use "*" or a valid regular expression (e.g. ^09).' };
+  }
+}
+
+class BootstrapAlreadyConfiguredError extends Error {}
+
 export const apiRouter = express.Router();
 
 apiRouter.get('/health', (_req, res) => {
@@ -49,18 +112,25 @@ apiRouter.get('/auth/status', (_req, res) => {
   const adminExists = hasAdminUser();
   const envConfigured = envPasscodeConfigured();
   const enterprise = db.prepare('SELECT name FROM enterprises ORDER BY id LIMIT 1').get() as { name: string } | undefined;
-  const primarySite = db.prepare('SELECT name FROM sites ORDER BY id LIMIT 1').get() as { name: string } | undefined;
-  const primaryPbx = db.prepare('SELECT ip_address, smdr_port FROM pbx_systems ORDER BY id LIMIT 1').get() as
-    | { ip_address: string; smdr_port: number }
+  const primarySite = db.prepare('SELECT name, home_area_code FROM sites ORDER BY id LIMIT 1').get() as
+    | { name: string; home_area_code: string }
     | undefined;
+  const primaryPbx = db.prepare('SELECT ip_address, smdr_port, home_area_code FROM pbx_systems ORDER BY id LIMIT 1').get() as
+    | { ip_address: string; smdr_port: number; home_area_code: string }
+    | undefined;
+  const areaCodes = db
+    .prepare("SELECT area_code, area_name, region, subscriber_length FROM area_codes WHERE status = 'active' ORDER BY area_code")
+    .all() as Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
 
   res.json({
     needsBootstrap: !adminExists && !envConfigured,
     envPasscodeActive: envConfigured,
     enterpriseName: enterprise?.name ?? 'SMDR Insight',
     pbxLocation: primarySite?.name ?? 'Manila HQ',
+    pbxHomeAreaCode: primaryPbx?.home_area_code ?? primarySite?.home_area_code ?? '02',
     pbxIpAddress: primaryPbx?.ip_address ?? '127.0.0.1',
     pbxSmdrPort: primaryPbx?.smdr_port ?? 11752,
+    areaCodes,
     uiTheme: getUiThemeSettings(),
   });
 });
@@ -69,7 +139,7 @@ apiRouter.get('/system/theme', (_req, res) => {
   res.json(getUiThemeSettings());
 });
 
-apiRouter.put('/system/theme', requireAuth, (req, res) => {
+apiRouter.put('/system/theme', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
     designStyle: z.enum(['glass', 'solid']).optional(),
     colorMode: z.enum(['light', 'dark']).optional(),
@@ -99,14 +169,17 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     return;
   }
   const schema = z.object({
-    username: z.string().min(3).max(40),
-    fullName: z.string().min(2).max(80),
-    email: z.string().email(),
+    username: z.string().trim().min(3).max(40),
+    fullName: z.string().trim().min(2).max(80),
+    email: z.string().trim().email(),
     password: z.string().min(8).max(128),
     enterpriseName: z.string().trim().min(2).max(120).optional(),
     pbxLocation: z.string().trim().min(2).max(120).optional(),
+    pbxHomeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).optional(),
+    pbxName: z.string().trim().min(2).max(80).optional(),
     pbxIpAddress: z.string().trim().min(3).max(120).optional(),
     pbxSmdrPort: z.number().int().min(1).max(65535).optional(),
+    clearSampleCalls: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -121,8 +194,11 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     password,
     enterpriseName,
     pbxLocation,
+    pbxHomeAreaCode,
+    pbxName,
     pbxIpAddress,
     pbxSmdrPort,
+    clearSampleCalls,
   } = parsed.data;
   const passwordHash = hashPassword(password);
 
@@ -130,44 +206,84 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
   let updatedPbxId: number | null = null;
   let shouldReconnectPbx = false;
 
-  db.transaction(() => {
-    const info = db
-      .prepare(
-        "INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, ?, ?, 'Super Administrator', ?, 1)"
-      )
-      .run(username.trim(), fullName.trim(), email.trim(), passwordHash);
-    createdUserId = Number(info.lastInsertRowid);
-
-    if (enterpriseName) {
-      db.prepare('UPDATE enterprises SET name = ?, commissioned = 1').run(enterpriseName.trim());
-    } else {
-      db.prepare('UPDATE enterprises SET commissioned = 1').run();
-    }
-
-    const primarySite = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number } | undefined;
-    if (primarySite && pbxLocation) {
-      db.prepare('UPDATE sites SET name = ? WHERE id = ?').run(pbxLocation.trim(), primarySite.id);
-    }
-
-    const primaryPbx = db
-      .prepare('SELECT id, ip_address, smdr_port, collection_enabled FROM pbx_systems ORDER BY id LIMIT 1')
-      .get() as
-      | { id: number; ip_address: string; smdr_port: number; collection_enabled: number }
-      | undefined;
-    if (primaryPbx && (pbxIpAddress || pbxSmdrPort)) {
-      const nextIp = pbxIpAddress ? pbxIpAddress.trim() : primaryPbx.ip_address;
-      const nextPort = pbxSmdrPort ?? primaryPbx.smdr_port;
-      db.prepare('UPDATE pbx_systems SET ip_address = ?, smdr_port = ? WHERE id = ?').run(
-        nextIp,
-        nextPort,
-        primaryPbx.id
-      );
-      if (primaryPbx.collection_enabled && (nextIp !== primaryPbx.ip_address || nextPort !== primaryPbx.smdr_port)) {
-        updatedPbxId = primaryPbx.id;
-        shouldReconnectPbx = true;
+  try {
+    db.transaction(() => {
+      if (hasAdminUser() || envPasscodeConfigured()) {
+        throw new BootstrapAlreadyConfiguredError('Administrator account already configured.');
       }
+
+      const info = db
+        .prepare(
+          "INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, ?, ?, 'Super Administrator', ?, 1)"
+        )
+        .run(username.trim(), fullName.trim(), email.trim(), passwordHash);
+      createdUserId = Number(info.lastInsertRowid);
+
+      if (enterpriseName) {
+        db.prepare('UPDATE enterprises SET name = ?, commissioned = 1').run(enterpriseName.trim());
+      } else {
+        db.prepare('UPDATE enterprises SET commissioned = 1').run();
+      }
+
+      const primarySite = db.prepare('SELECT id, name, home_area_code FROM sites ORDER BY id LIMIT 1').get() as
+        | { id: number; name: string; home_area_code: string }
+        | undefined;
+      if (primarySite && (pbxLocation || pbxHomeAreaCode)) {
+        db.prepare('UPDATE sites SET name = ?, home_area_code = ? WHERE id = ?').run(
+          pbxLocation ? pbxLocation.trim() : primarySite.name,
+          pbxHomeAreaCode ?? primarySite.home_area_code,
+          primarySite.id
+        );
+      }
+
+      const primaryPbx = db
+        .prepare('SELECT id, name, ip_address, smdr_port, home_area_code, collection_enabled FROM pbx_systems ORDER BY id LIMIT 1')
+        .get() as
+        | { id: number; name: string; ip_address: string; smdr_port: number; home_area_code: string; collection_enabled: number }
+        | undefined;
+      if (primaryPbx && (pbxName || pbxIpAddress || pbxSmdrPort || pbxLocation || pbxHomeAreaCode)) {
+        const nextIp = pbxIpAddress ? pbxIpAddress.trim() : primaryPbx.ip_address;
+        const nextPort = pbxSmdrPort ?? primaryPbx.smdr_port;
+        const nextAreaCode = pbxHomeAreaCode ?? primaryPbx.home_area_code;
+        const isLoopback = nextIp === '127.0.0.1' || nextIp === 'localhost' || nextIp === '::1';
+        let nextPbxName = primaryPbx.name;
+        if (pbxName) {
+          nextPbxName = pbxName.trim();
+        } else if (primaryPbx.name.includes('Simulator') && !isLoopback) {
+          const locationLabel = (pbxLocation?.trim() || primarySite?.name || 'Main').slice(0, 50);
+          nextPbxName = `${locationLabel} MiVB`;
+        }
+        db.prepare('UPDATE pbx_systems SET name = ?, ip_address = ?, smdr_port = ?, home_area_code = ? WHERE id = ?').run(
+          nextPbxName,
+          nextIp,
+          nextPort,
+          nextAreaCode,
+          primaryPbx.id
+        );
+        if (primaryPbx.collection_enabled && (nextIp !== primaryPbx.ip_address || nextPort !== primaryPbx.smdr_port)) {
+          updatedPbxId = primaryPbx.id;
+          shouldReconnectPbx = true;
+        }
+      }
+
+      if (clearSampleCalls) {
+        db.prepare('DELETE FROM alert_events').run();
+        db.prepare('DELETE FROM call_charges').run();
+        db.prepare('DELETE FROM call_legs').run();
+        db.prepare('DELETE FROM logical_calls').run();
+        db.prepare('DELETE FROM smdr_parse_errors').run();
+        db.prepare('DELETE FROM raw_smdr_records').run();
+        db.prepare('DELETE FROM pbx_connection_events').run();
+        db.prepare("UPDATE pbx_systems SET records_received = 0, error_count = 0, last_record_at = NULL").run();
+      }
+    })();
+  } catch (err) {
+    if (err instanceof BootstrapAlreadyConfiguredError) {
+      res.status(409).json({ error: err.message });
+      return;
     }
-  })();
+    throw err;
+  }
 
   if (shouldReconnectPbx && updatedPbxId !== null) {
     smdrCollector.connectController(updatedPbxId);
@@ -189,7 +305,9 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     'First-run Super Administrator claimed.',
     enterpriseName ? `Company=${enterpriseName.trim()}` : null,
     pbxLocation ? `Location=${pbxLocation.trim()}` : null,
+    pbxHomeAreaCode ? `Area=${pbxHomeAreaCode}` : null,
     pbxIpAddress ? `MiVB_IP=${pbxIpAddress.trim()}${pbxSmdrPort ? `:${pbxSmdrPort}` : ''}` : null,
+    clearSampleCalls ? 'Sample demo calls cleared for production.' : null,
   ].filter(Boolean);
   logAudit(user.username, 'ADMIN_BOOTSTRAP', 'user', user.id, detailParts.join(' '));
   const token = signToken(user);
@@ -198,8 +316,8 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
 
 apiRouter.post('/auth/login', (req, res) => {
   const schema = z.object({
-    username: z.string().min(1),
-    password: z.string().min(1),
+    username: z.string().min(1).max(60),
+    password: z.string().min(1).max(256),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -208,9 +326,19 @@ apiRouter.post('/auth/login', (req, res) => {
   }
 
   const { username, password } = parsed.data;
+  const clientIp = req.ip || 'unknown';
+  const rateStatus = checkLoginRateLimit(clientIp, username);
+  if (!rateStatus.allowed) {
+    res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
+    res.status(429).json({
+      error: `Too many failed sign-in attempts. Please try again in ${Math.ceil(rateStatus.retryAfterSec / 60)} minute(s).`,
+    });
+    return;
+  }
 
   // Support ADMIN_PASSCODE environment override when configured
   if (envPasscodeConfigured() && username.trim().toLowerCase() === 'admin' && password === process.env.ADMIN_PASSCODE) {
+    clearLoginFailures(clientIp, username);
     let adminRow = db
       .prepare("SELECT id, username, full_name, email, role, department_id FROM users WHERE username = 'admin'")
       .get() as
@@ -261,10 +389,12 @@ apiRouter.post('/auth/login', (req, res) => {
     | undefined;
 
   if (!row || !row.active || !verifyPassword(password, row.password_hash)) {
+    recordLoginFailure(clientIp, username);
     res.status(401).json({ error: 'Invalid credentials or inactive account.' });
     return;
   }
 
+  clearLoginFailures(clientIp, username);
   db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(row.id);
   const sessionUser = {
     id: row.id,
@@ -284,9 +414,30 @@ apiRouter.get('/auth/me', requireAuth, (req, res) => {
 
 // Dashboard Summary
 apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
-  const siteId = req.query.siteId ? Number(req.query.siteId) : null;
-  const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : null;
-  const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : null;
+  let siteId: number | null = null;
+  if (req.query.siteId !== undefined && req.query.siteId !== '') {
+    siteId = parsePositiveInt(req.query.siteId);
+    if (!siteId) {
+      res.status(400).json({ error: 'Invalid siteId query parameter' });
+      return;
+    }
+  }
+  let startDate: string | null = null;
+  if (req.query.startDate !== undefined && req.query.startDate !== '') {
+    if (!isValidIsoDate(req.query.startDate)) {
+      res.status(400).json({ error: 'Invalid startDate query parameter (expected YYYY-MM-DD)' });
+      return;
+    }
+    startDate = req.query.startDate;
+  }
+  let endDate: string | null = null;
+  if (req.query.endDate !== undefined && req.query.endDate !== '') {
+    if (!isValidIsoDate(req.query.endDate)) {
+      res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
+      return;
+    }
+    endDate = req.query.endDate;
+  }
 
   const where: string[] = ['1=1'];
   const params: unknown[] = [];
@@ -302,9 +453,14 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     where.push('started_at <= ?');
     params.push(endDate + 'T23:59:59Z');
   }
-  if (req.user?.role === 'Department Manager' && req.user.departmentId) {
-    where.push('department_id = ?');
-    params.push(req.user.departmentId);
+  const deptScope = getDepartmentScope(req.user);
+  if (deptScope.scoped) {
+    if (deptScope.departmentId) {
+      where.push('department_id = ?');
+      params.push(deptScope.departmentId);
+    } else {
+      where.push('1 = 0');
+    }
   }
   const whereSql = where.join(' AND ');
 
@@ -407,8 +563,24 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
 
 // Call Records & SMDR Inspector
 apiRouter.get('/calls', requireAuth, (req, res) => {
-  const page = Math.max(1, Number(req.query.page || 1));
-  const limit = Math.min(100, Math.max(10, Number(req.query.limit || 25)));
+  let page = 1;
+  if (req.query.page !== undefined && req.query.page !== '') {
+    const parsedPage = parsePositiveInt(req.query.page);
+    if (!parsedPage) {
+      res.status(400).json({ error: 'Invalid page query parameter' });
+      return;
+    }
+    page = parsedPage;
+  }
+  let limit = 25;
+  if (req.query.limit !== undefined && req.query.limit !== '') {
+    const parsedLimit = parsePositiveInt(req.query.limit);
+    if (!parsedLimit) {
+      res.status(400).json({ error: 'Invalid limit query parameter' });
+      return;
+    }
+    limit = Math.min(100, Math.max(10, parsedLimit));
+  }
   const offset = (page - 1) * limit;
 
   const where: string[] = ['1=1'];
@@ -426,13 +598,23 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     where.push('lc.billing_status = ?');
     params.push(req.query.billingStatus);
   }
-  if (req.query.pbxId) {
+  if (req.query.pbxId !== undefined && req.query.pbxId !== '') {
+    const pbxId = parsePositiveInt(req.query.pbxId);
+    if (!pbxId) {
+      res.status(400).json({ error: 'Invalid pbxId query parameter' });
+      return;
+    }
     where.push('lc.pbx_id = ?');
-    params.push(Number(req.query.pbxId));
+    params.push(pbxId);
   }
-  if (req.query.siteId) {
+  if (req.query.siteId !== undefined && req.query.siteId !== '') {
+    const siteId = parsePositiveInt(req.query.siteId);
+    if (!siteId) {
+      res.status(400).json({ error: 'Invalid siteId query parameter' });
+      return;
+    }
     where.push('lc.site_id = ?');
-    params.push(Number(req.query.siteId));
+    params.push(siteId);
   }
   if (typeof req.query.search === 'string' && req.query.search.trim()) {
     const q = `%${req.query.search.trim()}%`;
@@ -441,9 +623,14 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     );
     params.push(q, q, q, q, q, q);
   }
-  if (req.user?.role === 'Department Manager' && req.user.departmentId) {
-    where.push('lc.department_id = ?');
-    params.push(req.user.departmentId);
+  const deptScope = getDepartmentScope(req.user);
+  if (deptScope.scoped) {
+    if (deptScope.departmentId) {
+      where.push('lc.department_id = ?');
+      params.push(deptScope.departmentId);
+    } else {
+      where.push('1 = 0');
+    }
   }
 
   const whereSql = where.join(' AND ');
@@ -475,7 +662,11 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
 });
 
 apiRouter.get('/calls/:id', requireAuth, (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid call record ID.' });
+    return;
+  }
   const call = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, p.parser_profile, s.name as site_name,
@@ -492,6 +683,14 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
 
   if (!call) {
     res.status(404).json({ error: 'Call record not found.' });
+    return;
+  }
+  const deptScope = getDepartmentScope(req.user);
+  if (
+    deptScope.scoped &&
+    (!deptScope.departmentId || (call as { department_id: number | null }).department_id !== deptScope.departmentId)
+  ) {
+    res.status(403).json({ error: 'Insufficient permissions for this call record.' });
     return;
   }
 
@@ -583,7 +782,7 @@ apiRouter.post('/rating/preview', requireAuth, (req, res) => {
 
 apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator', 'System Administrator'), (req, res) => {
   const schema = z.object({
-    callIds: z.array(z.number().int()).optional(),
+    callIds: z.array(z.number().int().positive()).max(500).optional(),
     onlyUnrated: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
@@ -639,8 +838,9 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
         const defPlan = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1').get() as
           | { id: number }
           | undefined;
-        planId = defPlan?.id ?? 1;
+        planId = defPlan?.id ?? null;
       }
+      if (!planId) continue;
 
       const planRow = db
         .prepare('SELECT local_calls_free FROM tariff_plans WHERE id = ?')
@@ -704,10 +904,13 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
 apiRouter.get('/pbx', requireAuth, (_req, res) => {
   const controllers = db
     .prepare(
-      `SELECT p.*, s.name as site_name, tp.name as tariff_plan_name
+      `SELECT p.*, s.name as site_name, s.home_area_code as site_home_area_code,
+              tp.name as tariff_plan_name,
+              ac.area_name as home_area_name, ac.region as home_area_region
        FROM pbx_systems p
        JOIN sites s ON s.id = p.site_id
-       LEFT JOIN tariff_plans tp ON tp.id = p.default_tariff_plan_id`
+       LEFT JOIN tariff_plans tp ON tp.id = p.default_tariff_plan_id
+       LEFT JOIN area_codes ac ON ac.area_code = p.home_area_code`
     )
     .all();
   const events = db
@@ -731,12 +934,28 @@ apiRouter.get('/pbx', requireAuth, (_req, res) => {
 });
 
 apiRouter.put('/pbx/:id/tariff-plan', requireAuth, requireRole('Billing Administrator', 'System Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid PBX controller ID.' });
+    return;
+  }
   const schema = z.object({ tariffPlanId: z.number().int().nullable() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid tariff plan selection' });
     return;
+  }
+  const pbx = db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(id);
+  if (!pbx) {
+    res.status(404).json({ error: 'PBX controller not found' });
+    return;
+  }
+  if (parsed.data.tariffPlanId !== null) {
+    const plan = db.prepare('SELECT id FROM tariff_plans WHERE id = ?').get(parsed.data.tariffPlanId);
+    if (!plan) {
+      res.status(404).json({ error: 'Selected tariff plan not found' });
+      return;
+    }
   }
   db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = ? WHERE id = ?').run(parsed.data.tariffPlanId, id);
   logAudit(req.user!.username, 'UPDATE_PBX_TARIFF_PLAN', 'pbx_system', id, `Assigned tariff plan #${parsed.data.tariffPlanId}`);
@@ -745,17 +964,17 @@ apiRouter.put('/pbx/:id/tariff-plan', requireAuth, requireRole('Billing Administ
 
 apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    siteId: z.number().int(),
+    siteId: z.number().int().positive(),
     name: z.string().min(2).max(80),
     ipAddress: z.string().trim().min(3).max(120),
     smdrPort: z.number().int().min(1).max(65535).default(1752),
     systemId: z.string().trim().min(1).max(10),
     softwareVersion: z.string().trim().min(1).max(20).default('10.6'),
     parserProfile: z.string().default('level2_207'),
-    homeAreaCode: z.string().trim().min(2).max(5).default('02'),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).optional(),
     trunkAccessCode: z.string().trim().max(4).default('9'),
     digitInputMode: z.enum(['user', 'smdr']).default('smdr'),
-    defaultTariffPlanId: z.number().int().nullable().optional(),
+    defaultTariffPlanId: z.number().int().positive().nullable().optional(),
     collectionEnabled: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
@@ -764,6 +983,25 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
     return;
   }
   const d = parsed.data;
+  if (!PROFILE_CODE_SET.has(d.parserProfile)) {
+    res.status(400).json({ error: `Unsupported SMDR parser profile "${d.parserProfile}".` });
+    return;
+  }
+  const site = db.prepare('SELECT id, home_area_code FROM sites WHERE id = ?').get(d.siteId) as
+    | { id: number; home_area_code: string }
+    | undefined;
+  if (!site) {
+    res.status(404).json({ error: 'Selected enterprise site not found.' });
+    return;
+  }
+  if (d.defaultTariffPlanId !== undefined && d.defaultTariffPlanId !== null) {
+    if (!db.prepare('SELECT id FROM tariff_plans WHERE id = ?').get(d.defaultTariffPlanId)) {
+      res.status(404).json({ error: 'Selected tariff plan not found.' });
+      return;
+    }
+  }
+  const resolvedHomeAreaCode = d.homeAreaCode || site.home_area_code || '02';
+
   const info = db
     .prepare(
       `INSERT INTO pbx_systems (
@@ -781,7 +1019,7 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
       d.softwareVersion.trim(),
       d.parserProfile,
       d.collectionEnabled ? 1 : 0,
-      d.homeAreaCode.trim(),
+      resolvedHomeAreaCode,
       d.trunkAccessCode.trim(),
       d.digitInputMode,
       d.defaultTariffPlanId ?? null,
@@ -790,12 +1028,16 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
     );
   const newId = Number(info.lastInsertRowid);
   if (d.collectionEnabled) smdrCollector.connectController(newId);
-  logAudit(req.user!.username, 'CREATE_PBX', 'pbx_system', newId, `Added controller ${d.name} (${d.ipAddress}:${d.smdrPort})`);
+  logAudit(req.user!.username, 'CREATE_PBX', 'pbx_system', newId, `Added controller ${d.name} (${d.ipAddress}:${d.smdrPort}, Area ${resolvedHomeAreaCode})`);
   res.status(201).json({ id: newId });
 });
 
 apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid PBX controller ID.' });
+    return;
+  }
   const existing = db.prepare('SELECT * FROM pbx_systems WHERE id = ?').get(id) as
     | {
         id: number;
@@ -819,17 +1061,17 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
   }
 
   const schema = z.object({
-    siteId: z.number().int().optional(),
+    siteId: z.number().int().positive().optional(),
     name: z.string().trim().min(2).max(80).optional(),
     ipAddress: z.string().trim().min(3).max(120).optional(),
     smdrPort: z.number().int().min(1).max(65535).optional(),
     systemId: z.string().trim().min(1).max(10).optional(),
     softwareVersion: z.string().trim().min(1).max(20).optional(),
     parserProfile: z.string().min(2).max(40).optional(),
-    homeAreaCode: z.string().trim().min(2).max(5).optional(),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).optional(),
     trunkAccessCode: z.string().trim().max(4).optional(),
     digitInputMode: z.enum(['user', 'smdr']).optional(),
-    defaultTariffPlanId: z.number().int().nullable().optional(),
+    defaultTariffPlanId: z.number().int().positive().nullable().optional(),
     collectionEnabled: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -839,6 +1081,28 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
   }
 
   const d = parsed.data;
+  if (d.parserProfile !== undefined && !PROFILE_CODE_SET.has(d.parserProfile)) {
+    res.status(400).json({ error: `Unsupported SMDR parser profile "${d.parserProfile}".` });
+    return;
+  }
+  let targetSiteArea: string | null = null;
+  if (d.siteId !== undefined) {
+    const site = db.prepare('SELECT id, home_area_code FROM sites WHERE id = ?').get(d.siteId) as
+      | { id: number; home_area_code: string }
+      | undefined;
+    if (!site) {
+      res.status(404).json({ error: 'Selected enterprise site not found.' });
+      return;
+    }
+    targetSiteArea = site.home_area_code;
+  }
+  if (d.defaultTariffPlanId !== undefined && d.defaultTariffPlanId !== null) {
+    if (!db.prepare('SELECT id FROM tariff_plans WHERE id = ?').get(d.defaultTariffPlanId)) {
+      res.status(404).json({ error: 'Selected tariff plan not found.' });
+      return;
+    }
+  }
+
   const nextSiteId = d.siteId ?? existing.site_id;
   const nextName = d.name ?? existing.name;
   const nextIp = d.ipAddress ?? existing.ip_address;
@@ -846,7 +1110,7 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
   const nextSysId = d.systemId ?? existing.system_id;
   const nextSw = d.softwareVersion ?? existing.software_version;
   const nextProfile = d.parserProfile ?? existing.parser_profile;
-  const nextHomeArea = d.homeAreaCode ?? existing.home_area_code;
+  const nextHomeArea = d.homeAreaCode ?? (d.siteId !== undefined && d.siteId !== existing.site_id && targetSiteArea ? targetSiteArea : existing.home_area_code);
   const nextTrunkAccess = d.trunkAccessCode ?? existing.trunk_access_code;
   const nextDigitMode = d.digitInputMode ?? existing.digit_input_mode;
   const nextPlanId = d.defaultTariffPlanId !== undefined ? d.defaultTariffPlanId : existing.default_tariff_plan_id;
@@ -881,12 +1145,16 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
     db.prepare("UPDATE pbx_systems SET status = 'disabled' WHERE id = ?").run(id);
   }
 
-  logAudit(req.user!.username, 'UPDATE_PBX', 'pbx_system', id, `Updated ${nextName} endpoint to ${nextIp}:${nextPort}`);
+  logAudit(req.user!.username, 'UPDATE_PBX', 'pbx_system', id, `Updated ${nextName} endpoint to ${nextIp}:${nextPort} (Area ${nextHomeArea})`);
   res.json({ ok: true });
 });
 
 apiRouter.delete('/pbx/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid PBX controller ID.' });
+    return;
+  }
   const pbx = db.prepare('SELECT id, name FROM pbx_systems WHERE id = ?').get(id) as
     | { id: number; name: string }
     | undefined;
@@ -912,8 +1180,12 @@ apiRouter.delete('/pbx/:id', requireAuth, requireRole('System Administrator'), (
   res.json({ deleted: true });
 });
 
-apiRouter.post('/pbx/:id/test', requireAuth, async (req, res) => {
-  const id = Number(req.params.id);
+apiRouter.post('/pbx/:id/test', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid PBX controller ID.' });
+    return;
+  }
   const pbx = db.prepare('SELECT ip_address, smdr_port FROM pbx_systems WHERE id = ?').get(id) as
     | { ip_address: string; smdr_port: number }
     | undefined;
@@ -923,10 +1195,14 @@ apiRouter.post('/pbx/:id/test', requireAuth, async (req, res) => {
   }
   const result = await testTcpConnectivity(pbx.ip_address, pbx.smdr_port);
   res.json(result);
-});
+}));
 
 apiRouter.post('/pbx/:id/toggle', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid PBX controller ID.' });
+    return;
+  }
   const pbx = db.prepare('SELECT id, name, collection_enabled FROM pbx_systems WHERE id = ?').get(id) as
     | { id: number; name: string; collection_enabled: number }
     | undefined;
@@ -942,7 +1218,7 @@ apiRouter.post('/pbx/:id/toggle', requireAuth, requireRole('System Administrator
   res.json({ collectionEnabled: Boolean(nextState) });
 });
 
-apiRouter.post('/simulator/burst', requireAuth, (req, res) => {
+apiRouter.post('/simulator/burst', requireAuth, requireRole('System Administrator'), (req, res) => {
   const fragmented = Boolean(req.body?.fragmented);
   const result = emitSimulatedBurst(fragmented);
   logAudit(req.user!.username, 'SIMULATOR_BURST', 'simulator', null, `Emitted ${result.sentCount} SMDR records (fragmented=${fragmented})`);
@@ -974,39 +1250,63 @@ apiRouter.get('/smdr/errors', requireAuth, (_req, res) => {
 });
 
 apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'), upload.single('file'), (req, res) => {
-  const pbxId = Number(req.body?.pbxId || 1);
+  const rawPbxId = req.body?.pbxId;
+  const pbxId = rawPbxId !== undefined && rawPbxId !== '' ? parsePositiveInt(rawPbxId) : 1;
   let fileName = 'pasted_smdr.log';
   let content = typeof req.body?.content === 'string' ? req.body.content : '';
+  let resolvedUpload: string | null = null;
 
-  if (req.file) {
-    const resolvedUpload = path.resolve(req.file.path);
-    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
-      res.status(400).json({ error: 'Invalid upload path' });
+  try {
+    if (req.file) {
+      resolvedUpload = path.resolve(req.file.path);
+      if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid upload path' });
+        return;
+      }
+      fileName = req.file.originalname;
+      content = fs.readFileSync(resolvedUpload, 'utf8');
+    }
+
+    if (!pbxId) {
+      res.status(400).json({ error: 'Invalid PBX controller ID.' });
       return;
     }
-    fileName = req.file.originalname;
-    content = fs.readFileSync(resolvedUpload, 'utf8');
-    fs.unlinkSync(resolvedUpload);
-  }
+    if (!db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(pbxId)) {
+      res.status(404).json({ error: 'Target PBX controller not found.' });
+      return;
+    }
 
-  if (!content.trim()) {
-    res.status(400).json({ error: 'No SMDR content provided.' });
-    return;
-  }
+    if (!content.trim()) {
+      res.status(400).json({ error: 'No SMDR content provided.' });
+      return;
+    }
 
-  const summary = importHistoricalSmdrContent(pbxId, fileName, content);
-  logAudit(req.user!.username, 'IMPORT_SMDR', 'pbx_system', pbxId, `Imported ${fileName}: ${summary.imported} parsed, ${summary.quarantined} quarantined`);
-  res.json(summary);
+    const summary = importHistoricalSmdrContent(pbxId, fileName, content);
+    logAudit(req.user!.username, 'IMPORT_SMDR', 'pbx_system', pbxId, `Imported ${fileName}: ${summary.imported} parsed, ${summary.quarantined} quarantined`);
+    res.json(summary);
+  } finally {
+    if (resolvedUpload && fs.existsSync(resolvedUpload)) {
+      try {
+        fs.unlinkSync(resolvedUpload);
+      } catch {
+        // Ignore cleanup failure on temporary upload
+      }
+    }
+  }
 });
 
 apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    errorIds: z.array(z.number().int()).min(1),
+    errorIds: z.array(z.number().int().positive()).min(1),
     overrideProfileCode: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid reprocess payload' });
+    return;
+  }
+  if (parsed.data.overrideProfileCode && !PROFILE_CODE_SET.has(parsed.data.overrideProfileCode)) {
+    res.status(400).json({ error: `Unsupported override profile "${parsed.data.overrideProfileCode}".` });
     return;
   }
   const result = reprocessQuarantinedRecords(parsed.data.errorIds, parsed.data.overrideProfileCode);
@@ -1047,6 +1347,11 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
     return;
   }
   const d = parsed.data;
+  const dupPlan = db.prepare('SELECT id FROM tariff_plans WHERE name = ?').get(d.name.trim());
+  if (dupPlan) {
+    res.status(409).json({ error: `Tariff plan "${d.name.trim()}" already exists.` });
+    return;
+  }
   const planId = db.transaction(() => {
     if (d.isDefault) {
       db.prepare('UPDATE tariff_plans SET is_default = 0').run();
@@ -1084,7 +1389,11 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
 });
 
 apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid tariff plan ID' });
+    return;
+  }
   const schema = z.object({
     name: z.string().min(2).max(80).optional(),
     description: z.string().max(240).optional(),
@@ -1105,6 +1414,14 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
     return;
   }
   const d = parsed.data;
+  const trimmedName = d.name?.trim();
+  if (trimmedName) {
+    const duplicate = db.prepare('SELECT id FROM tariff_plans WHERE name = ? AND id != ?').get(trimmedName, id);
+    if (duplicate) {
+      res.status(409).json({ error: `Tariff plan "${trimmedName}" already exists.` });
+      return;
+    }
+  }
   db.transaction(() => {
     if (d.isDefault) {
       db.prepare('UPDATE tariff_plans SET is_default = 0').run();
@@ -1127,7 +1444,11 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
 });
 
 apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid tariff plan ID' });
+    return;
+  }
   const plan = db.prepare('SELECT id, name, is_default FROM tariff_plans WHERE id = ?').get(id) as
     | { id: number; name: string; is_default: number }
     | undefined;
@@ -1151,7 +1472,7 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
 
 apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    rateVersionId: z.number().int(),
+    rateVersionId: z.number().int().positive(),
     rateName: z.string().min(2).max(80),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']),
     pattern: z.string().min(1).max(60),
@@ -1173,6 +1494,16 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
     return;
   }
   const d = parsed.data;
+  if (!db.prepare('SELECT id FROM rate_versions WHERE id = ?').get(d.rateVersionId)) {
+    res.status(404).json({ error: 'Rate version not found' });
+    return;
+  }
+  const cleanPattern = d.pattern.trim();
+  const regexCheck = isSafeRegexPattern(cleanPattern);
+  if (!regexCheck.ok) {
+    res.status(400).json({ error: regexCheck.error || 'Invalid digit pattern' });
+    return;
+  }
   const info = db
     .prepare(
       `INSERT INTO digit_patterns (
@@ -1185,7 +1516,7 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
       d.rateVersionId,
       d.rateName.trim(),
       d.callType,
-      d.pattern.trim(),
+      cleanPattern,
       d.priority,
       Math.round(d.initialChargePhp * 100),
       d.initialIntervalSec,
@@ -1203,7 +1534,11 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
 });
 
 apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid tariff rule ID' });
+    return;
+  }
   const schema = z.object({
     rateName: z.string().min(2).max(80).optional(),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']).optional(),
@@ -1249,6 +1584,13 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
     return;
   }
   const d = parsed.data;
+  if (d.pattern !== undefined) {
+    const regexCheck = isSafeRegexPattern(d.pattern);
+    if (!regexCheck.ok) {
+      res.status(400).json({ error: regexCheck.error || 'Invalid digit pattern syntax.' });
+      return;
+    }
+  }
   db.prepare(
     `UPDATE digit_patterns
      SET rate_name = ?, call_type = ?, pattern = ?, priority = ?,
@@ -1279,29 +1621,82 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
 });
 
 apiRouter.delete('/tariffs/patterns/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
-  const id = Number(req.params.id);
-  db.prepare('UPDATE call_charges SET digit_pattern_id = NULL WHERE digit_pattern_id = ?').run(id);
-  db.prepare('DELETE FROM digit_patterns WHERE id = ?').run(id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid tariff rule ID' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM digit_patterns WHERE id = ?').get(id)) {
+    res.status(404).json({ error: 'Tariff rule not found' });
+    return;
+  }
+  db.transaction(() => {
+    db.prepare('UPDATE call_charges SET digit_pattern_id = NULL WHERE digit_pattern_id = ?').run(id);
+    db.prepare('DELETE FROM digit_patterns WHERE id = ?').run(id);
+  })();
   logAudit(req.user!.username, 'DELETE_TARIFF_PATTERN', 'digit_patterns', id, `Deleted tariff rule #${id}`);
   res.json({ deleted: true });
 });
 
+apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administrator'), (req, res) => {
+  const schema = z.object({
+    periodCode: z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Period code must match YYYY-MM (e.g. 2027-01)'),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Period code must match YYYY-MM (e.g. 2027-01).' });
+    return;
+  }
+  const { periodCode } = parsed.data;
+  if (db.prepare('SELECT id FROM billing_periods WHERE period_code = ?').get(periodCode)) {
+    res.status(409).json({ error: `Billing period ${periodCode} already exists.` });
+    return;
+  }
+  const [yearStr, monthStr] = periodCode.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const startDate = `${periodCode}-01`;
+  const endDate = `${periodCode}-${String(lastDay).padStart(2, '0')}`;
+  const info = db
+    .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')")
+    .run(periodCode, startDate, endDate);
+  const id = Number(info.lastInsertRowid);
+  logAudit(req.user!.username, 'CREATE_BILLING_PERIOD', 'billing_periods', id, `Opened billing period ${periodCode} (${startDate} to ${endDate})`);
+  res.status(201).json({ id, periodCode, startDate, endDate, status: 'open' });
+});
+
 apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid billing period ID' });
+    return;
+  }
+  const period = db.prepare('SELECT id, period_code, status FROM billing_periods WHERE id = ?').get(id) as
+    | { id: number; period_code: string; status: string }
+    | undefined;
+  if (!period) {
+    res.status(404).json({ error: 'Billing period not found' });
+    return;
+  }
+  if (period.status === 'locked') {
+    res.status(409).json({ error: `Billing period ${period.period_code} is already locked.` });
+    return;
+  }
   db.prepare("UPDATE billing_periods SET status = 'locked', locked_at = datetime('now'), locked_by = ? WHERE id = ?").run(
     req.user!.username,
     id
   );
-  logAudit(req.user!.username, 'LOCK_BILLING_PERIOD', 'billing_periods', id, 'Finalized and locked billing period against rate edits');
+  logAudit(req.user!.username, 'LOCK_BILLING_PERIOD', 'billing_periods', id, `Finalized and locked billing period ${period.period_code}`);
   res.json({ locked: true });
 });
 
 apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    billingPeriodId: z.number().int(),
-    departmentId: z.number().int().nullable().optional(),
-    amountPhp: z.number(),
-    reason: z.string().min(3).max(200),
+    billingPeriodId: z.number().int().positive(),
+    departmentId: z.number().int().positive().nullable().optional(),
+    amountPhp: z.number().finite().min(-1000000).max(1000000),
+    reason: z.string().trim().min(3).max(200),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1311,9 +1706,19 @@ apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Admi
   const period = db.prepare('SELECT status FROM billing_periods WHERE id = ?').get(parsed.data.billingPeriodId) as
     | { status: string }
     | undefined;
-  if (!period || period.status === 'locked') {
+  if (!period) {
+    res.status(404).json({ error: 'Billing period not found.' });
+    return;
+  }
+  if (period.status === 'locked') {
     res.status(409).json({ error: 'Cannot add adjustment to a locked billing period.' });
     return;
+  }
+  if (parsed.data.departmentId !== undefined && parsed.data.departmentId !== null) {
+    if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(parsed.data.departmentId)) {
+      res.status(404).json({ error: 'Selected department not found.' });
+      return;
+    }
   }
   const info = db
     .prepare(
@@ -1370,11 +1775,42 @@ apiRouter.get('/organization', requireAuth, (_req, res) => {
   res.json({ enterprise, sites, departments, costCenters, employees, extensions, trunkGroups, areaCodes, accountCodes });
 });
 
+apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const schema = z.object({
+    name: z.string().trim().min(2).max(120),
+    currency: z.string().trim().min(3).max(6).optional(),
+    timezone: z.string().trim().min(2).max(60).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid enterprise profile details', issues: parsed.error.issues });
+    return;
+  }
+  const existing = db.prepare('SELECT id, currency, timezone FROM enterprises ORDER BY id LIMIT 1').get() as
+    | { id: number; currency: string; timezone: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Enterprise record not found' });
+    return;
+  }
+  const d = parsed.data;
+  const nextCurrency = (d.currency ?? existing.currency).toUpperCase();
+  const nextTimezone = d.timezone ?? existing.timezone;
+  db.prepare('UPDATE enterprises SET name = ?, currency = ?, timezone = ? WHERE id = ?').run(
+    d.name,
+    nextCurrency,
+    nextTimezone,
+    existing.id
+  );
+  logAudit(req.user!.username, 'UPDATE_ENTERPRISE', 'enterprises', existing.id, `Updated company profile to ${d.name} (${nextCurrency}, ${nextTimezone})`);
+  res.json({ enterprise: { id: existing.id, name: d.name, currency: nextCurrency, timezone: nextTimezone } });
+});
+
 apiRouter.post('/organization/sites', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
     name: z.string().trim().min(2).max(80),
     siteCode: z.string().trim().min(2).max(20),
-    homeAreaCode: z.string().trim().min(2).max(5).default('02'),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).default('02'),
     timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
   });
   const parsed = schema.safeParse(req.body);
@@ -1402,11 +1838,79 @@ apiRouter.post('/organization/sites', requireAuth, requireRole('System Administr
   res.status(201).json({ id: siteId });
 });
 
+apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid site ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id, name, site_code, home_area_code, timezone FROM sites WHERE id = ?').get(id) as
+    | { id: number; name: string; site_code: string; home_area_code: string; timezone: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Site not found.' });
+    return;
+  }
+
+  const schema = z.object({
+    name: z.string().trim().min(2).max(80),
+    siteCode: z.string().trim().min(2).max(20),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/),
+    timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
+    syncControllers: z.boolean().default(true),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid site update details', issues: parsed.error.issues });
+    return;
+  }
+
+  const d = parsed.data;
+  const cleanCode = d.siteCode.toUpperCase();
+  const duplicate = db.prepare('SELECT id FROM sites WHERE site_code = ? AND id != ?').get(cleanCode, id);
+  if (duplicate) {
+    res.status(409).json({ error: `Site code ${cleanCode} is already assigned to another site.` });
+    return;
+  }
+
+  let syncedControllers = 0;
+  db.transaction(() => {
+    db.prepare('UPDATE sites SET name = ?, site_code = ?, home_area_code = ?, timezone = ? WHERE id = ?').run(
+      d.name,
+      cleanCode,
+      d.homeAreaCode,
+      d.timezone,
+      id
+    );
+    if (d.syncControllers) {
+      const info = db.prepare('UPDATE pbx_systems SET home_area_code = ? WHERE site_id = ?').run(d.homeAreaCode, id);
+      syncedControllers = info.changes;
+    }
+  })();
+
+  logAudit(
+    req.user!.username,
+    'UPDATE_SITE',
+    'sites',
+    id,
+    `Updated site ${d.name} (${cleanCode}, Area=${d.homeAreaCode}${d.syncControllers ? `, synced ${syncedControllers} MiVB controller(s)` : ''})`
+  );
+  res.json({ ok: true, syncedControllers });
+});
+
 apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid site ID.' });
+    return;
+  }
   const totalSites = (db.prepare('SELECT COUNT(*) as c FROM sites').get() as { c: number }).c;
   if (totalSites <= 1) {
     res.status(409).json({ error: 'Cannot delete the last remaining enterprise site.' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(id)) {
+    res.status(404).json({ error: 'Site not found.' });
     return;
   }
   const hasPbx = (db.prepare('SELECT COUNT(*) as c FROM pbx_systems WHERE site_id = ?').get(id) as { c: number }).c;
@@ -1415,19 +1919,33 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     res.status(409).json({ error: 'Remove or reassign PBX controllers and call history on this site before deleting it.' });
     return;
   }
-  db.prepare('DELETE FROM departments WHERE site_id = ?').run(id);
-  db.prepare('DELETE FROM employees WHERE site_id = ?').run(id);
-  db.prepare('DELETE FROM sites WHERE id = ?').run(id);
+  db.transaction(() => {
+    db.prepare('DELETE FROM departments WHERE site_id = ?').run(id);
+    db.prepare('DELETE FROM employees WHERE site_id = ?').run(id);
+    db.prepare('DELETE FROM sites WHERE id = ?').run(id);
+  })();
   logAudit(req.user!.username, 'DELETE_SITE', 'sites', id, `Deleted site #${id}`);
   res.json({ deleted: true });
 });
 
 apiRouter.put('/organization/trunk-groups/:id/tariff-plan', requireAuth, requireRole('Billing Administrator', 'System Administrator'), (req, res) => {
-  const id = Number(req.params.id);
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid trunk group ID' });
+    return;
+  }
   const schema = z.object({ tariffPlanId: z.number().int().nullable() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid tariff plan selection' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM trunk_groups WHERE id = ?').get(id)) {
+    res.status(404).json({ error: 'Trunk group not found' });
+    return;
+  }
+  if (parsed.data.tariffPlanId !== null && !db.prepare('SELECT id FROM tariff_plans WHERE id = ?').get(parsed.data.tariffPlanId)) {
+    res.status(404).json({ error: 'Selected tariff plan not found' });
     return;
   }
   db.prepare('UPDATE trunk_groups SET tariff_plan_id = ? WHERE id = ?').run(parsed.data.tariffPlanId, id);
@@ -1460,9 +1978,9 @@ apiRouter.post('/organization/employees', requireAuth, requireRole('System Admin
     employeeCode: z.string().min(2).max(30),
     fullName: z.string().min(2).max(80),
     email: z.string().email().optional().or(z.literal('')),
-    departmentId: z.number().int().nullable(),
-    siteId: z.number().int(),
-    pbxId: z.number().int().optional(),
+    departmentId: z.number().int().positive().nullable(),
+    siteId: z.number().int().positive(),
+    pbxId: z.number().int().positive().optional(),
     extensionNumber: z.string().min(3).max(10).optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -1471,81 +1989,175 @@ apiRouter.post('/organization/employees', requireAuth, requireRole('System Admin
     return;
   }
   const d = parsed.data;
-  const empId = Number(
-    db
-      .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, site_id) VALUES (?, ?, ?, ?, ?)')
-      .run(d.employeeCode, d.fullName, d.email || null, d.departmentId, d.siteId).lastInsertRowid
-  );
-  if (d.pbxId && d.extensionNumber) {
-    const extRow = db
-      .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND extension_number = ?')
-      .get(d.pbxId, d.extensionNumber) as { id: number } | undefined;
-    const extId = extRow
-      ? extRow.id
-      : Number(
-          db
-            .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
-            .run(d.pbxId, d.extensionNumber, d.fullName).lastInsertRowid
-        );
-    db.prepare("UPDATE extension_assignments SET effective_to = date('now') WHERE extension_id = ? AND effective_to IS NULL").run(extId);
-    db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, date('now'))").run(extId, empId);
+  if (db.prepare('SELECT id FROM employees WHERE employee_code = ?').get(d.employeeCode.trim())) {
+    res.status(409).json({ error: `Employee code "${d.employeeCode.trim()}" already exists.` });
+    return;
   }
+  if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
+    res.status(404).json({ error: 'Target enterprise site not found.' });
+    return;
+  }
+  if (d.departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
+    res.status(404).json({ error: 'Selected department not found.' });
+    return;
+  }
+  if (d.pbxId && d.extensionNumber && !db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
+    res.status(404).json({ error: 'Selected PBX controller not found.' });
+    return;
+  }
+  const empId = db.transaction(() => {
+    const newId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, site_id) VALUES (?, ?, ?, ?, ?)')
+        .run(d.employeeCode.trim(), d.fullName.trim(), d.email || null, d.departmentId, d.siteId).lastInsertRowid
+    );
+    if (d.pbxId && d.extensionNumber) {
+      const extRow = db
+        .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND extension_number = ?')
+        .get(d.pbxId, d.extensionNumber.trim()) as { id: number } | undefined;
+      const extId = extRow
+        ? extRow.id
+        : Number(
+            db
+              .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
+              .run(d.pbxId, d.extensionNumber.trim(), d.fullName.trim()).lastInsertRowid
+          );
+      db.prepare("UPDATE extension_assignments SET effective_to = date('now') WHERE extension_id = ? AND effective_to IS NULL").run(extId);
+      db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, date('now'))").run(extId, newId);
+    }
+    return newId;
+  })();
   logAudit(req.user!.username, 'CREATE_EMPLOYEE', 'employees', empId, `${d.fullName} (${d.employeeCode})`);
   res.status(201).json({ id: empId });
 });
 
 // Reports & Exports
-apiRouter.get('/reports/catalog', requireAuth, (_req, res) => {
-  const jobs = db.prepare('SELECT * FROM report_jobs ORDER BY id DESC LIMIT 30').all();
+apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
+  const allJobs = db.prepare('SELECT * FROM report_jobs ORDER BY id DESC LIMIT 60').all() as Array<{
+    id: number;
+    filters_json: string;
+    [key: string]: unknown;
+  }>;
+  const deptScope = getDepartmentScope(req.user);
+  const jobs = deptScope.scoped
+    ? allJobs.filter((j) => {
+        if (!deptScope.departmentId) return false;
+        try {
+          const parsedFilters = JSON.parse(j.filters_json) as { departmentId?: number };
+          return parsedFilters.departmentId === deptScope.departmentId;
+        } catch {
+          return false;
+        }
+      })
+    : allJobs.slice(0, 30);
   const schedules = db.prepare('SELECT * FROM report_schedules ORDER BY id DESC').all();
-  res.json({ catalog: REPORT_CATALOG, jobs, schedules });
+  res.json({ catalog: REPORT_CATALOG, jobs: jobs.slice(0, 30), schedules });
 });
 
 apiRouter.post('/reports/preview', requireAuth, (req, res) => {
   const reportType = String(req.body?.reportType || 'detailed_calls');
+  if (!REPORT_ID_SET.has(reportType)) {
+    res.status(400).json({ error: `Unsupported report type "${reportType}".` });
+    return;
+  }
+  const rawSiteId = req.body?.siteId;
+  const siteId = rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' ? parsePositiveInt(rawSiteId) : undefined;
+  if (rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' && !siteId) {
+    res.status(400).json({ error: 'Invalid siteId filter.' });
+    return;
+  }
+  const rawDeptId = req.body?.departmentId;
+  const parsedDeptId = rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' ? parsePositiveInt(rawDeptId) : undefined;
+  if (rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
+    res.status(400).json({ error: 'Invalid departmentId filter.' });
+    return;
+  }
+  const rawStartDate = req.body?.startDate;
+  if (rawStartDate !== undefined && rawStartDate !== null && rawStartDate !== '' && !isValidIsoDate(rawStartDate)) {
+    res.status(400).json({ error: 'Invalid startDate filter (expected YYYY-MM-DD).' });
+    return;
+  }
+  const rawEndDate = req.body?.endDate;
+  if (rawEndDate !== undefined && rawEndDate !== null && rawEndDate !== '' && !isValidIsoDate(rawEndDate)) {
+    res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
+    return;
+  }
+  const deptScope = getDepartmentScope(req.user);
+  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsedDeptId;
   const dataset = buildReportDataset(reportType, {
-    startDate: req.body?.startDate,
-    endDate: req.body?.endDate,
-    siteId: req.body?.siteId ? Number(req.body.siteId) : undefined,
-    departmentId: req.body?.departmentId ? Number(req.body.departmentId) : undefined,
+    startDate: typeof rawStartDate === 'string' && rawStartDate ? rawStartDate : undefined,
+    endDate: typeof rawEndDate === 'string' && rawEndDate ? rawEndDate : undefined,
+    siteId: siteId ?? undefined,
+    departmentId: scopedDepartmentId ?? undefined,
   });
   res.json(dataset);
 });
 
-apiRouter.post('/reports/generate', requireAuth, async (req, res) => {
+apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) => {
   const schema = z.object({
     reportType: z.string().min(2),
     format: z.enum(['csv', 'xlsx', 'pdf']),
     startDate: z.string().optional(),
     endDate: z.string().optional(),
-    siteId: z.number().int().optional(),
+    siteId: z.number().int().positive().optional(),
+    departmentId: z.number().int().positive().optional(),
   });
   const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid report request' });
+  if (!parsed.success || !REPORT_ID_SET.has(parsed.data.reportType)) {
+    res.status(400).json({ error: 'Invalid report request or unknown report template.' });
     return;
   }
+  if (parsed.data.startDate && !isValidIsoDate(parsed.data.startDate)) {
+    res.status(400).json({ error: 'Invalid startDate filter (expected YYYY-MM-DD).' });
+    return;
+  }
+  if (parsed.data.endDate && !isValidIsoDate(parsed.data.endDate)) {
+    res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
+    return;
+  }
+  const deptScope = getDepartmentScope(req.user);
+  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsed.data.departmentId;
   const result = await writeReportExportFile({
     reportType: parsed.data.reportType,
     format: parsed.data.format,
     filters: {
-      startDate: parsed.data.startDate,
-      endDate: parsed.data.endDate,
+      startDate: parsed.data.startDate || undefined,
+      endDate: parsed.data.endDate || undefined,
       siteId: parsed.data.siteId,
+      departmentId: scopedDepartmentId,
     },
     generatedBy: req.user!.username,
   });
   logAudit(req.user!.username, 'GENERATE_REPORT', 'report_jobs', result.jobId, `Exported ${result.fileName} (${result.rowCount} rows)`);
   res.json(result);
-});
+}));
 
 apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
-  const job = db.prepare('SELECT file_name FROM report_jobs WHERE id = ?').get(Number(req.params.id)) as
-    | { file_name: string }
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid report job ID' });
+    return;
+  }
+  const job = db.prepare('SELECT file_name, filters_json FROM report_jobs WHERE id = ?').get(id) as
+    | { file_name: string; filters_json: string }
     | undefined;
   if (!job?.file_name) {
     res.status(404).json({ error: 'Report artifact not found' });
     return;
+  }
+  const deptScope = getDepartmentScope(req.user);
+  if (deptScope.scoped) {
+    let jobDeptId: number | null = null;
+    try {
+      const parsedFilters = JSON.parse(job.filters_json) as { departmentId?: number };
+      jobDeptId = typeof parsedFilters.departmentId === 'number' ? parsedFilters.departmentId : null;
+    } catch {
+      jobDeptId = null;
+    }
+    if (!deptScope.departmentId || jobDeptId !== deptScope.departmentId) {
+      res.status(403).json({ error: 'Insufficient permissions for this report artifact.' });
+      return;
+    }
   }
   const safePath = path.resolve(REPORTS_DIR, path.basename(job.file_name));
   if (!safePath.startsWith(REPORTS_DIR + path.sep) || !fs.existsSync(safePath)) {
@@ -1556,60 +2168,105 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
 });
 
 // Alerts
-apiRouter.get('/alerts', requireAuth, (_req, res) => {
+apiRouter.get('/alerts', requireAuth, (req, res) => {
   const rules = db.prepare('SELECT * FROM alert_rules').all();
-  const events = db
-    .prepare(
-      `SELECT ae.*, p.name as pbx_name
-       FROM alert_events ae
-       LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
-       ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100`
-    )
-    .all();
+  const deptScope = getDepartmentScope(req.user);
+  const events = deptScope.scoped
+    ? deptScope.departmentId
+      ? db
+          .prepare(
+            `SELECT ae.*, p.name as pbx_name
+             FROM alert_events ae
+             LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+             JOIN logical_calls lc ON lc.id = ae.logical_call_id
+             WHERE lc.department_id = ?
+             ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100`
+          )
+          .all(deptScope.departmentId)
+      : []
+    : db
+        .prepare(
+          `SELECT ae.*, p.name as pbx_name
+           FROM alert_events ae
+           LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+           ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100`
+        )
+        .all();
   res.json({ rules, events });
 });
 
-apiRouter.post('/alerts/:id/acknowledge', requireAuth, (req, res) => {
-  const id = Number(req.params.id);
-  db.prepare("UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now') WHERE id = ?").run(
-    req.user!.username,
-    id
-  );
-  logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
-  res.json({ ok: true });
-});
+apiRouter.post(
+  '/alerts/:id/acknowledge',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator', 'Department Manager', 'Supervisor'),
+  (req, res) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid alert ID' });
+      return;
+    }
+    const alertRow = db
+      .prepare(
+        `SELECT ae.id, lc.department_id
+         FROM alert_events ae
+         LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
+         WHERE ae.id = ?`
+      )
+      .get(id) as { id: number; department_id: number | null } | undefined;
+    if (!alertRow) {
+      res.status(404).json({ error: 'Alert event not found' });
+      return;
+    }
+    const deptScope = getDepartmentScope(req.user);
+    if (deptScope.scoped && (!deptScope.departmentId || alertRow.department_id !== deptScope.departmentId)) {
+      res.status(403).json({ error: 'Insufficient permissions for this alert event.' });
+      return;
+    }
+    db.prepare("UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now') WHERE id = ?").run(
+      req.user!.username,
+      id
+    );
+    logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
+    res.json({ ok: true });
+  }
+);
 
 // Administration, Users, Backups & Native Linux Deployment Console
-apiRouter.get('/admin/overview', requireAuth, (_req, res) => {
+apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
   const users = db
     .prepare('SELECT id, username, full_name, email, role, department_id, active, last_login_at, created_at FROM users ORDER BY id')
     .all();
+  const departments = db.prepare('SELECT id, name, division FROM departments ORDER BY name').all();
   const auditLogs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 80').all();
   const backups = fs.existsSync(BACKUPS_DIR)
     ? fs
         .readdirSync(BACKUPS_DIR)
         .filter((f) => f.endsWith('.db') || f.endsWith('.tar.gz'))
         .map((f) => {
-          const st = fs.statSync(path.join(BACKUPS_DIR, f));
-          return { fileName: f, sizeBytes: st.size, createdAt: st.mtime.toISOString() };
+          const st = fs.statSync(path.join(BACKUPS_DIR, f), { throwIfNoEntry: false });
+          return st && st.isFile()
+            ? { fileName: f, sizeBytes: st.size, createdAt: st.mtime.toISOString() }
+            : null;
         })
+        .filter((item): item is { fileName: string; sizeBytes: number; createdAt: string } => item !== null)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     : [];
 
   const spoolSizeBytes = fs.existsSync(SPOOL_DIR)
-    ? fs
-        .readdirSync(SPOOL_DIR)
-        .reduce((acc, f) => acc + fs.statSync(path.join(SPOOL_DIR, f)).size, 0)
+    ? fs.readdirSync(SPOOL_DIR).reduce((acc, f) => {
+        const st = fs.statSync(path.join(SPOOL_DIR, f), { throwIfNoEntry: false });
+        return st && st.isFile() ? acc + st.size : acc;
+      }, 0)
     : 0;
 
-  res.json({ users, auditLogs, backups, spoolSizeBytes, uiTheme: getUiThemeSettings() });
+  res.json({ users, departments, auditLogs, backups, spoolSizeBytes, uiTheme: getUiThemeSettings() });
 });
 
 apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), (req, res) => {
   const schema = z.object({
-    username: z.string().min(3).max(40),
-    fullName: z.string().min(2).max(80),
-    email: z.string().email(),
+    username: z.string().trim().min(3).max(40),
+    fullName: z.string().trim().min(2).max(80),
+    email: z.string().trim().email(),
     role: z.enum([
       'Super Administrator',
       'System Administrator',
@@ -1620,7 +2277,7 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
       'Report Viewer',
       'Employee',
     ]),
-    departmentId: z.number().int().nullable().optional(),
+    departmentId: z.number().int().positive().nullable().optional(),
     password: z.string().min(8).max(128),
   });
   const parsed = schema.safeParse(req.body);
@@ -1629,6 +2286,20 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
     return;
   }
   const d = parsed.data;
+  if (db.prepare('SELECT id FROM users WHERE username = ?').get(d.username)) {
+    res.status(409).json({ error: `Username "${d.username}" already exists.` });
+    return;
+  }
+  if ((d.role === 'Department Manager' || d.role === 'Employee') && !d.departmentId) {
+    res.status(400).json({ error: `Please assign a department for ${d.role} accounts.` });
+    return;
+  }
+  if (d.departmentId !== undefined && d.departmentId !== null) {
+    if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
+      res.status(404).json({ error: 'Selected department not found.' });
+      return;
+    }
+  }
   const info = db
     .prepare(
       'INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, ?, ?, ?, ?, ?, 1)'
@@ -1638,7 +2309,30 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
   res.status(201).json({ id: Number(info.lastInsertRowid) });
 });
 
-apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), async (req, res) => {
+apiRouter.patch('/admin/users/:id/toggle', requireAuth, requireRole('Super Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid user ID' });
+    return;
+  }
+  const target = db.prepare('SELECT id, username, active FROM users WHERE id = ?').get(id) as
+    | { id: number; username: string; active: number }
+    | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Operator account not found' });
+    return;
+  }
+  if (req.user && req.user.id === target.id) {
+    res.status(409).json({ error: 'You cannot deactivate your own active administrator session.' });
+    return;
+  }
+  const nextActive = target.active ? 0 : 1;
+  db.prepare('UPDATE users SET active = ? WHERE id = ?').run(nextActive, id);
+  logAudit(req.user!.username, 'TOGGLE_USER_ACTIVE', 'users', id, `${target.username} ${nextActive ? 'activated' : 'deactivated'}`);
+  res.json({ active: Boolean(nextActive) });
+});
+
+apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const fileName = `smdr-insight-backup-${stamp}.db`;
   const dest = path.resolve(BACKUPS_DIR, fileName);
@@ -1649,7 +2343,7 @@ apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator')
   await db.backup(dest);
   logAudit(req.user!.username, 'CREATE_BACKUP', 'backup', fileName, `Database snapshot created (${DB_PATH})`);
   res.json({ fileName });
-});
+}));
 
 apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
   const cleanName = path.basename(String(req.params.fileName));

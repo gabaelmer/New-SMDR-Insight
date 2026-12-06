@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Download, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, RefreshCw, Search, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
@@ -16,11 +16,19 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
   const [destType, setDestType] = useState('ALL');
   const [billingStatus, setBillingStatus] = useState('ALL');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
   const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   async function loadCalls(targetPage = page) {
     setLoading(true);
+    setErrorMsg('');
     try {
       const qs = new URLSearchParams({
         page: String(targetPage),
@@ -30,12 +38,14 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
         billingStatus,
       });
       if (siteFilter !== 'all') qs.set('siteId', siteFilter);
-      if (search.trim()) qs.set('search', search.trim());
+      if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
 
       const res = await apiFetch<{ items: CallRecordRow[]; total: number; page: number }>(`/api/v1/calls?${qs}`);
       setCalls(res.items);
       setTotal(res.total);
       setPage(res.page);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
       setLoading(false);
     }
@@ -43,7 +53,23 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
 
   useEffect(() => {
     loadCalls(1);
-  }, [direction, destType, billingStatus, siteFilter]);
+  }, [direction, destType, billingStatus, siteFilter, debouncedSearch]);
+
+  function handleResetFilters() {
+    setDirection('ALL');
+    setDestType('ALL');
+    setBillingStatus('ALL');
+    setSearch('');
+    setDebouncedSearch('');
+  }
+
+  function escapeCsvCell(val: string | number): string {
+    let s = String(val);
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
+  }
 
   function handleExportVisibleCsv() {
     const header = ['Timestamp', 'Controller', 'Calling', 'Called', 'Destination', 'Direction', 'Category', 'Outcome', 'Duration', 'Base Cost', 'Subscriber Charge'];
@@ -60,17 +86,20 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
       (c.base_cost_centavos / 100).toFixed(2),
       (c.subscriber_charge_centavos / 100).toFixed(2),
     ]);
-    const csv = [header, ...rows].map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = [header, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `smdr_calls_page_${page}.csv`;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     URL.revokeObjectURL(url);
   }
 
   const totalPages = Math.max(1, Math.ceil(total / 25));
+  const hasFilters = direction !== 'ALL' || destType !== 'ALL' || billingStatus !== 'ALL' || search.trim() !== '';
 
   return (
     <div className="space-y-4">
@@ -81,27 +110,50 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
             Correlated outbound, inbound, and internal telephone records. Select any row for raw SMDR and rating trace.
           </p>
         </div>
-        <button
-          onClick={handleExportVisibleCsv}
-          className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Export Page CSV</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => loadCalls(page)}
+            disabled={loading}
+            className="glass-btn-secondary p-2 rounded-xl shrink-0 disabled:opacity-60"
+            title="Refresh call records"
+            aria-label="Refresh call records"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            onClick={handleExportVisibleCsv}
+            disabled={calls.length === 0}
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Page CSV</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Bar */}
       <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && loadCalls(1)}
             placeholder="Search extension, employee, dialed number, or Call ID..."
-            className="glass-input w-full pl-9 pr-3 py-1.5 text-xs rounded-xl"
+            className="glass-input w-full pl-9 pr-8 py-1.5 text-xs rounded-xl"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              aria-label="Clear search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl">
@@ -145,13 +197,22 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
           <option value="UNRATED">Unrated</option>
         </select>
 
-        <button
-          onClick={() => loadCalls(1)}
-          className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0"
-        >
-          Search
-        </button>
+        {hasFilters && (
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="glass-btn-secondary px-3 py-1.5 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
+          >
+            Reset
+          </button>
+        )}
       </div>
+
+      {errorMsg && (
+        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          {errorMsg}
+        </div>
+      )}
 
       {/* High-Density Data Table */}
       <div className="glass-panel rounded-2xl overflow-hidden">
@@ -170,16 +231,27 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-              {loading ? (
-                <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                    Loading call records...
-                  </td>
-                </tr>
+              {loading && calls.length === 0 ? (
+                [1, 2, 3, 4, 5].map((n) => (
+                  <tr key={n}>
+                    <td colSpan={8} className="px-4 py-3">
+                      <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />
+                    </td>
+                  </tr>
+                ))
               ) : calls.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                    No call records matched your active filters.
+                    <div>No call records matched your active filters.</div>
+                    {hasFilters && (
+                      <button
+                        type="button"
+                        onClick={handleResetFilters}
+                        className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                      >
+                        Clear active filters
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (

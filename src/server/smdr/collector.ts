@@ -223,6 +223,9 @@ export function reprocessQuarantinedRecords(
         db.prepare("UPDATE smdr_parse_errors SET resolved = 1, resolved_at = datetime('now') WHERE id = ?").run(
           errRow.id
         );
+        db.prepare(
+          'UPDATE pbx_systems SET records_received = records_received + 1, error_count = MAX(0, error_count - 1) WHERE id = ?'
+        ).run(errRow.pbx_id);
       })();
       resolved++;
     } else {
@@ -327,6 +330,7 @@ class SmdrCollectorManager {
       }
 
       const socket = new net.Socket();
+      socket.setKeepAlive(true, 30000);
       state.socket = socket;
       state.buffer = '';
 

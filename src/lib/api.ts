@@ -1,4 +1,5 @@
 let memoryToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
   memoryToken = token;
@@ -6,6 +7,17 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return memoryToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function handleUnauthorizedIfNeeded(status: number, url: string): void {
+  if (status === 401 && !url.includes('/api/v1/auth/')) {
+    memoryToken = null;
+    unauthorizedHandler?.();
+  }
 }
 
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -19,6 +31,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
 
   const res = await fetch(url, { ...options, headers });
   if (!res.ok) {
+    handleUnauthorizedIfNeeded(res.status, url);
     const errBody = await res.json().catch(() => ({}));
     throw new Error(errBody.error || `Request failed (${res.status})`);
   }
@@ -32,6 +45,7 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
   }
   const res = await fetch(url, { headers });
   if (!res.ok) {
+    handleUnauthorizedIfNeeded(res.status, url);
     const errBody = await res.json().catch(() => ({}));
     throw new Error(errBody.error || `Download failed (${res.status})`);
   }

@@ -104,6 +104,54 @@ describe('Philippine Dialing Classification Engine (Section 10.4 Test Suite)', (
       expect(res.destinationType).toBe(tc.expected);
     });
   }
+
+  it('includes all 37 official Philippine NTC landline area codes and classifies provincial home locations', () => {
+    const expectedCodes = [
+      '02',
+      '032', '033', '034', '035', '036', '038',
+      '042', '043', '044', '045', '046', '047', '048', '049',
+      '052', '053', '054', '055', '056',
+      '062', '063', '064', '065', '068',
+      '072', '074', '075', '077', '078',
+      '082', '083', '084', '085', '086', '087', '088',
+    ];
+    const presentCodes = DEFAULT_PH_AREA_CODES.map((a) => a.areaCode);
+    expect(presentCodes).toHaveLength(expectedCodes.length);
+    for (const code of expectedCodes) {
+      expect(presentCodes).toContain(code);
+    }
+
+    // Batangas MiVB (043): local 7-digit and 043-prefixed are LOCAL; Metro Manila (02) is NDD
+    expect(
+      classifyPhilippineNumber({
+        homeAreaCode: '043',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        dialedNumber: '7231234',
+        areaCodes: DEFAULT_PH_AREA_CODES,
+      }).destinationType
+    ).toBe('LOCAL');
+    expect(
+      classifyPhilippineNumber({
+        homeAreaCode: '043',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        dialedNumber: '0281234567',
+        areaCodes: DEFAULT_PH_AREA_CODES,
+      }).destinationType
+    ).toBe('NDD');
+
+    // GenSan MiVB (083) calling Naga (054) is NDD
+    expect(
+      classifyPhilippineNumber({
+        homeAreaCode: '083',
+        trunkAccessCode: '9',
+        digitInputMode: 'user',
+        dialedNumber: '90544721234',
+        areaCodes: DEFAULT_PH_AREA_CODES,
+      }).destinationType
+    ).toBe('NDD');
+  });
 });
 
 describe('Decimal Call Rating Engine', () => {

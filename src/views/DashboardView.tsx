@@ -1,7 +1,9 @@
-import { AlertTriangle, CheckCircle2, Play, Server, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Play, RefreshCw, Server, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { EChartPanel } from '../components/EChartPanel.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { getAccentHex } from '../lib/theme.ts';
+import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface DashboardData {
   kpis: {
@@ -40,21 +42,45 @@ interface DashboardData {
 interface DashboardViewProps {
   siteFilter: string;
   darkMode: boolean;
+  accentHue?: UiThemeSettings['accentHue'];
+  userRole?: UserRole;
   onNavigate: (tab: string) => void;
 }
 
-export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardViewProps) {
+type DateWindow = 'all' | 'today' | '7d' | '30d';
+
+function getDateWindowRange(windowId: DateWindow): { startDate?: string; endDate?: string } {
+  if (windowId === 'all') return {};
+  const now = new Date();
+  const endDate = now.toISOString().slice(0, 10);
+  const start = new Date(now);
+  if (windowId === '7d') start.setUTCDate(start.getUTCDate() - 6);
+  if (windowId === '30d') start.setUTCDate(start.getUTCDate() - 29);
+  return { startDate: start.toISOString().slice(0, 10), endDate };
+}
+
+export function DashboardView({ siteFilter, darkMode, accentHue = 'teal', userRole, onNavigate }: DashboardViewProps) {
   const [data, setData] = useState<DashboardData | null>(null);
+  const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [loading, setLoading] = useState(true);
   const [simRunning, setSimRunning] = useState(false);
   const [simNotice, setSimNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
   async function loadDashboard() {
     setLoading(true);
+    setErrorMsg('');
     try {
-      const qs = siteFilter !== 'all' ? `?siteId=${encodeURIComponent(siteFilter)}` : '';
-      const res = await apiFetch<DashboardData>(`/api/v1/dashboard/summary${qs}`);
+      const qs = new URLSearchParams();
+      if (siteFilter !== 'all') qs.set('siteId', siteFilter);
+      const { startDate, endDate } = getDateWindowRange(dateWindow);
+      if (startDate) qs.set('startDate', startDate);
+      if (endDate) qs.set('endDate', endDate);
+      const query = qs.toString() ? `?${qs.toString()}` : '';
+      const res = await apiFetch<DashboardData>(`/api/v1/dashboard/summary${query}`);
       setData(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load dashboard summary');
     } finally {
       setLoading(false);
     }
@@ -62,11 +88,12 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
 
   useEffect(() => {
     loadDashboard();
-  }, [siteFilter]);
+  }, [siteFilter, dateWindow]);
 
   async function handleSimulatorBurst(fragmented: boolean) {
     setSimRunning(true);
     setSimNotice('');
+    setErrorMsg('');
     try {
       const res = await apiFetch<{ sentCount: number; activeSockets: number }>('/api/v1/simulator/burst', {
         method: 'POST',
@@ -77,7 +104,7 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
       );
       setTimeout(() => loadDashboard(), 280);
     } catch (err) {
-      setSimNotice(err instanceof Error ? err.message : 'Simulator burst failed');
+      setErrorMsg(err instanceof Error ? err.message : 'Simulator burst failed');
     } finally {
       setSimRunning(false);
     }
@@ -96,9 +123,26 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
     );
   }
 
-  if (!data) return null;
+  if (!data) {
+    return (
+      <div className="glass-panel rounded-2xl p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+        <span>{errorMsg || 'Dashboard metrics are unavailable.'}</span>
+        <button
+          type="button"
+          onClick={loadDashboard}
+          className="glass-btn-secondary px-3 py-1.5 rounded-xl font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
 
+  const accentHex = getAccentHex(accentHue);
   const avgDuration = data.kpis.totalCalls > 0 ? Math.round(data.kpis.totalDurationSec / data.kpis.totalCalls) : 0;
+  const canRunSimulator =
+    data.simulator.listening &&
+    (!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator');
 
   const hourlyChartOption = {
     tooltip: { trigger: 'axis' },
@@ -118,14 +162,20 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
       axisLabel: { color: darkMode ? '#94a3b8' : '#64748b', fontSize: 11 },
     },
     series: [
-      { name: 'Outbound', type: 'bar', stack: 'calls', itemStyle: { color: '#0f766e' }, data: data.byHour.map((h) => h.outbound) },
+      { name: 'Outbound', type: 'bar', stack: 'calls', itemStyle: { color: accentHex }, data: data.byHour.map((h) => h.outbound) },
       { name: 'Inbound', type: 'bar', stack: 'calls', itemStyle: { color: '#3b82f6' }, data: data.byHour.map((h) => h.inbound) },
       { name: 'Internal', type: 'bar', stack: 'calls', itemStyle: { color: '#94a3b8' }, data: data.byHour.map((h) => h.internal) },
     ],
   };
 
   const destChartOption = {
-    tooltip: { trigger: 'item' },
+    tooltip: {
+      trigger: 'item',
+      formatter: (params: { name?: string; value?: number }) => {
+        const val = typeof params.value === 'number' ? params.value : 0;
+        return `${params.name || 'Destination'}<br/>Subscriber Charge: <b>${formatPhp(val)}</b>`;
+      },
+    },
     grid: { top: 12, right: 20, bottom: 24, left: 90 },
     xAxis: {
       type: 'value',
@@ -146,7 +196,7 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
         name: 'Subscriber Charge',
         type: 'bar',
         barWidth: 16,
-        itemStyle: { color: '#0f766e', borderRadius: [0, 6, 6, 0] },
+        itemStyle: { color: accentHex, borderRadius: [0, 6, 6, 0] },
         data: data.byDestination.map((d) => d.subscriberChargeCentavos).reverse(),
       },
     ],
@@ -164,28 +214,73 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl">
+            {(
+              [
+                ['all', 'All Time'],
+                ['today', 'Today'],
+                ['7d', '7 Days'],
+                ['30d', '30 Days'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setDateWindow(id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  dateWindow === id
+                    ? 'glass-btn-primary'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           <button
-            onClick={() => handleSimulatorBurst(false)}
-            disabled={simRunning}
-            className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 disabled:opacity-60"
+            type="button"
+            onClick={loadDashboard}
+            disabled={loading}
+            className="glass-btn-secondary p-2 rounded-xl shrink-0 disabled:opacity-60"
+            title="Refresh dashboard"
+            aria-label="Refresh dashboard"
           >
-            <Play className="w-3.5 h-3.5" />
-            <span>Stream Live SMDR Burst</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
-          <button
-            onClick={() => handleSimulatorBurst(true)}
-            disabled={simRunning}
-            className="glass-btn-secondary px-3.5 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            Test Fragmented TCP
-          </button>
+
+          {canRunSimulator && (
+            <>
+              <button
+                onClick={() => handleSimulatorBurst(false)}
+                disabled={simRunning}
+                className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Stream Live SMDR Burst</span>
+              </button>
+              <button
+                onClick={() => handleSimulatorBurst(true)}
+                disabled={simRunning}
+                className="glass-btn-secondary px-3.5 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                Test Fragmented TCP
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {simNotice && (
         <div className="glass-notice px-4 py-2.5 text-xs rounded-xl text-slate-900 dark:text-slate-100">
           {simNotice}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          {errorMsg}
         </div>
       )}
 
@@ -222,7 +317,7 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
         </div>
 
         <div className="glass-panel rounded-2xl p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Exceptions & Quarantine</div>
+          <div className="text-xs text-slate-600 dark:text-slate-400">Exceptions &amp; Quarantine</div>
           <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
             {data.kpis.unratedCalls + data.openQuarantine}
           </div>
@@ -255,7 +350,13 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
               </p>
             </div>
           </div>
-          <EChartPanel option={hourlyChartOption} height={260} dark={darkMode} />
+          {data.byHour.length === 0 ? (
+            <div className="h-[260px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              No SMDR call records yet for this filter. Waiting for controller stream or import.
+            </div>
+          ) : (
+            <EChartPanel option={hourlyChartOption} height={260} dark={darkMode} />
+          )}
         </div>
 
         <div className="lg:col-span-5 glass-panel rounded-2xl p-5">
@@ -267,7 +368,13 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
               Philippine destination categories (Local, NDD, Mobile, IDD)
             </p>
           </div>
-          <EChartPanel option={destChartOption} height={260} dark={darkMode} />
+          {data.byDestination.length === 0 ? (
+            <div className="h-[260px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              No rated destination charges recorded yet.
+            </div>
+          ) : (
+            <EChartPanel option={destChartOption} height={260} dark={darkMode} />
+          )}
         </div>
       </div>
 
@@ -280,7 +387,7 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
             </h2>
             <button
               onClick={() => onNavigate('calls')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline"
+              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
             >
               View Call Records
             </button>
@@ -295,22 +402,30 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-              {data.topExtensions.map((ext, idx) => (
-                <tr key={`${ext.pbxId}-${ext.extension}-${idx}`} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors">
-                  <td className="py-2.5">
-                    <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
-                      {ext.extension}
-                    </span>
-                    <span className="text-slate-600 dark:text-slate-300 ml-2">{ext.employeeName}</span>
-                    <span className="text-slate-500 dark:text-slate-400 ml-1.5">· {ext.pbxName}</span>
-                  </td>
-                  <td className="py-2.5 text-right font-mono tabular-nums">{ext.calls}</td>
-                  <td className="py-2.5 text-right font-mono tabular-nums">{formatDuration(ext.durationSec)}</td>
-                  <td className="py-2.5 text-right font-mono tabular-nums font-medium">
-                    {formatPhp(ext.chargeCentavos)}
+              {data.topExtensions.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="py-6 text-center text-slate-500 dark:text-slate-400">
+                    No call activity recorded for the selected date range and site.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                data.topExtensions.map((ext, idx) => (
+                  <tr key={`${ext.pbxId}-${ext.extension}-${idx}`} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors">
+                    <td className="py-2.5">
+                      <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                        {ext.extension}
+                      </span>
+                      <span className="text-slate-600 dark:text-slate-300 ml-2">{ext.employeeName}</span>
+                      <span className="text-slate-500 dark:text-slate-400 ml-1.5">· {ext.pbxName}</span>
+                    </td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{ext.calls}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{formatDuration(ext.durationSec)}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums font-medium">
+                      {formatPhp(ext.chargeCentavos)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -322,7 +437,7 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
             </h2>
             <button
               onClick={() => onNavigate('pbx')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline"
+              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
             >
               Manage Controllers
             </button>
@@ -362,7 +477,7 @@ export function DashboardView({ siteFilter, darkMode, onNavigate }: DashboardVie
               </div>
             ))}
           </div>
-          <div className="mt-3 pt-2 border-t border-slate-200/60 dark:border-white/10 text-xs text-slate-600 dark:text-slate-400">
+          <div className="mt-3 pt-2 border-t border-slate-200/60 dark:border-white/10 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
             Last event ingested: {formatTimestamp(data.controllers[0]?.lastRecordAt)}
           </div>
         </div>

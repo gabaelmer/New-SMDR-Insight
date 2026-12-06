@@ -1,6 +1,7 @@
 import { Check, Edit3, Lock, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch, formatPhp } from '../lib/api.ts';
+import type { UserRole } from '../types/smdr.ts';
 
 interface TariffPlan {
   id: number;
@@ -64,7 +65,9 @@ const PATTERN_PRESETS: Record<'NDD' | 'MOBILE' | 'IDD' | 'LOCAL', { pattern: str
   LOCAL: { pattern: '*', label: 'All Local Numbers (*)' },
 };
 
-export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs' }) {
+export function AccountingTariffsView({ mode, userRole }: { mode: 'accounting' | 'tariffs'; userRole?: UserRole }) {
+  const canManageTariffs = !userRole || userRole === 'Super Administrator' || userRole === 'Billing Administrator';
+  const canRerate = canManageTariffs || userRole === 'System Administrator';
   const [data, setData] = useState<TariffData | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [categoryTab, setCategoryTab] = useState<CategoryFilter>('ALL');
@@ -119,13 +122,31 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
   const [ruleTax, setRuleTax] = useState('12');
   const [ruleRounding, setRuleRounding] = useState<'ceil' | 'proportional'>('ceil');
 
+  // Billing adjustments & periods form state
+  const [newPeriodCode, setNewPeriodCode] = useState(() => {
+    const now = new Date();
+    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  });
+  const [adjPeriodId, setAdjPeriodId] = useState('');
+  const [adjAmountPhp, setAdjAmountPhp] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+
   async function loadData() {
-    const res = await apiFetch<TariffData>('/api/v1/tariffs');
-    setData(res);
-    setSelectedPlanId((prev) => {
-      if (prev && res.plans.some((p) => p.id === prev)) return prev;
-      return res.plans.find((p) => p.is_default)?.id ?? res.plans[0]?.id ?? null;
-    });
+    try {
+      const res = await apiFetch<TariffData>('/api/v1/tariffs');
+      setData(res);
+      setSelectedPlanId((prev) => {
+        if (prev && res.plans.some((p) => p.id === prev)) return prev;
+        return res.plans.find((p) => p.is_default)?.id ?? res.plans[0]?.id ?? null;
+      });
+      setAdjPeriodId((prev) => {
+        if (prev && res.periods.some((p) => String(p.id) === prev && p.status === 'open')) return prev;
+        const firstOpen = res.periods.find((p) => p.status === 'open');
+        return firstOpen ? String(firstOpen.id) : '';
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load tariff and billing configuration');
+    }
   }
 
   useEffect(() => {
@@ -166,16 +187,59 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
         body: JSON.stringify({ onlyUnrated }),
       });
       setNotice(`Controlled re-rating completed: ${res.rerated} open-period call(s) evaluated under active Tariff Plans.`);
+      loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');
     }
   }
 
+  async function handleCreatePeriod(e: FormEvent) {
+    e.preventDefault();
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ periodCode: string }>('/api/v1/accounting/periods', {
+        method: 'POST',
+        body: JSON.stringify({ periodCode: newPeriodCode.trim() }),
+      });
+      setNotice(`Opened new monthly billing period ${res.periodCode}.`);
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to open billing period');
+    }
+  }
+
   async function handleLockPeriod(periodId: number) {
     setErrorMsg('');
-    await apiFetch(`/api/v1/accounting/periods/${periodId}/lock`, { method: 'POST' });
-    setNotice('Billing period locked. Historical rates and finalized charges are now immutable.');
-    loadData();
+    try {
+      await apiFetch(`/api/v1/accounting/periods/${periodId}/lock`, { method: 'POST' });
+      setNotice('Billing period locked. Historical rates and finalized charges are now immutable.');
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
+    }
+  }
+
+  async function handleCreateAdjustment(e: FormEvent) {
+    e.preventDefault();
+    setNotice('');
+    setErrorMsg('');
+    try {
+      await apiFetch('/api/v1/accounting/adjustments', {
+        method: 'POST',
+        body: JSON.stringify({
+          billingPeriodId: Number(adjPeriodId),
+          amountPhp: Number(adjAmountPhp),
+          reason: adjReason,
+        }),
+      });
+      setAdjAmountPhp('');
+      setAdjReason('');
+      setNotice('Billing adjustment posted to open billing period.');
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to post billing adjustment');
+    }
   }
 
   async function handleCreatePlan(e: FormEvent) {
@@ -188,7 +252,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
         body: JSON.stringify({
           name: planName,
           description: planDesc,
-          taxPercent: Number(planTax) || 12,
+          taxPercent: planTax.trim() === '' || Number.isNaN(Number(planTax)) ? 12 : Number(planTax),
           localCallsFree: planLocalFree,
           isDefault: planDefault,
           seedDefaultRules: true,
@@ -216,7 +280,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
         body: JSON.stringify({
           name: editPlanName,
           description: editPlanDesc,
-          taxPercent: Number(editPlanTax) || 12,
+          taxPercent: editPlanTax.trim() === '' || Number.isNaN(Number(editPlanTax)) ? 12 : Number(editPlanTax),
         }),
       });
       setEditingPlan(false);
@@ -249,12 +313,16 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
   async function handleSetDefaultPlan(planId: number) {
     setNotice('');
     setErrorMsg('');
-    await apiFetch(`/api/v1/tariffs/plans/${planId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ isDefault: true }),
-    });
-    setNotice('Default enterprise Tariff Plan updated.');
-    loadData();
+    try {
+      await apiFetch(`/api/v1/tariffs/plans/${planId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ isDefault: true }),
+      });
+      setNotice('Default enterprise Tariff Plan updated.');
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update default tariff plan');
+    }
   }
 
   async function handleDeletePlan(plan: TariffPlan) {
@@ -327,7 +395,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
       minDurationSec: Math.max(0, Number(ruleMinSec) || 0),
       subscriberMarkupPct: Number(ruleMarkup) || 0,
       roundingMode: ruleRounding,
-      taxPercent: Number(ruleTax) || 0,
+      taxPercent: ruleTax.trim() === '' || Number.isNaN(Number(ruleTax)) ? (selectedPlan?.tax_percent ?? 12) : Number(ruleTax),
     };
 
     try {
@@ -354,19 +422,42 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
 
   async function handleToggleRuleEnabled(rule: TariffPattern) {
     setErrorMsg('');
-    await apiFetch(`/api/v1/tariffs/patterns/${rule.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ enabled: !rule.enabled }),
-    });
-    loadData();
+    try {
+      await apiFetch(`/api/v1/tariffs/patterns/${rule.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: !rule.enabled }),
+      });
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update rule status');
+    }
   }
 
   async function handleDeleteRule(rule: TariffPattern) {
     setNotice('');
     setErrorMsg('');
-    await apiFetch(`/api/v1/tariffs/patterns/${rule.id}`, { method: 'DELETE' });
-    setNotice(`Removed tariff rule "${rule.rate_name}".`);
-    loadData();
+    try {
+      await apiFetch(`/api/v1/tariffs/patterns/${rule.id}`, { method: 'DELETE' });
+      setNotice(`Removed tariff rule "${rule.rate_name}".`);
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete tariff rule');
+    }
+  }
+
+  if (!data && errorMsg) {
+    return (
+      <div className="glass-panel rounded-2xl p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+        <span>{errorMsg}</span>
+        <button
+          type="button"
+          onClick={loadData}
+          className="glass-btn-secondary px-3 py-1.5 rounded-xl font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
+        >
+          Retry
+        </button>
+      </div>
+    );
   }
 
   if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading billing and tariff configuration...</div>;
@@ -401,7 +492,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
         </div>
 
         <div className="flex items-center gap-2">
-          {mode === 'tariffs' && (
+          {mode === 'tariffs' && canManageTariffs && (
             <button
               onClick={() => setShowNewPlanForm((s) => !s)}
               className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
@@ -410,7 +501,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
               <span>New Tariff Plan</span>
             </button>
           )}
-          {mode === 'accounting' && (
+          {mode === 'accounting' && canRerate && (
             <button
               onClick={() => handleRerate(true)}
               className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
@@ -419,12 +510,14 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
               <span>Re-rate Unrated Calls</span>
             </button>
           )}
-          <button
-            onClick={() => handleRerate(false)}
-            className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0"
-          >
-            Re-rate Open Period
-          </button>
+          {canRerate && (
+            <button
+              onClick={() => handleRerate(false)}
+              className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0"
+            >
+              Re-rate Open Period
+            </button>
+          )}
         </div>
       </div>
 
@@ -566,10 +659,33 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
 
           {/* Billing Periods & Adjustments */}
           <div className="lg:col-span-6 space-y-4">
-            <div className="glass-panel rounded-2xl p-5">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
-                Monthly Billing Periods
-              </h2>
+            <div className="glass-panel rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Monthly Billing Periods
+                </h2>
+                {canManageTariffs && (
+                  <form onSubmit={handleCreatePeriod} className="flex items-center gap-1.5 text-xs">
+                    <input
+                      type="text"
+                      required
+                      pattern="\d{4}-(0[1-9]|1[0-2])"
+                      title="Format: YYYY-MM (e.g. 2027-01)"
+                      placeholder="YYYY-MM"
+                      value={newPeriodCode}
+                      onChange={(e) => setNewPeriodCode(e.target.value)}
+                      className="glass-input w-24 px-2.5 py-1 rounded-lg font-mono tabular-nums"
+                    />
+                    <button
+                      type="submit"
+                      className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium whitespace-nowrap"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Open Month</span>
+                    </button>
+                  </form>
+                )}
+              </div>
               <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
                 {data.periods.map((p) => (
                   <div key={p.id} className="py-2.5 flex items-center justify-between gap-2">
@@ -580,13 +696,17 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                       </div>
                     </div>
                     {p.status === 'open' ? (
-                      <button
-                        onClick={() => handleLockPeriod(p.id)}
-                        className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium whitespace-nowrap"
-                      >
-                        <Lock className="w-3 h-3" />
-                        <span>Finalize & Lock</span>
-                      </button>
+                      canManageTariffs ? (
+                        <button
+                          onClick={() => handleLockPeriod(p.id)}
+                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium whitespace-nowrap"
+                        >
+                          <Lock className="w-3 h-3" />
+                          <span>Finalize & Lock</span>
+                        </button>
+                      ) : (
+                        <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                      )
                     ) : (
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">Finalized</span>
                     )}
@@ -594,12 +714,85 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                 ))}
               </div>
             </div>
+
+            <div className="glass-panel rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Billing Adjustments &amp; Credits
+              </h2>
+              {canManageTariffs && (
+                <form onSubmit={handleCreateAdjustment} className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <select
+                    value={adjPeriodId}
+                    onChange={(e) => setAdjPeriodId(e.target.value)}
+                    required
+                    className="glass-input px-2.5 py-1.5 rounded-lg"
+                  >
+                    <option value="">Select open period</option>
+                    {data.periods
+                      .filter((p) => p.status === 'open')
+                      .map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.period_code}
+                        </option>
+                      ))}
+                  </select>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    placeholder="Amount PHP (e.g. -250.00)"
+                    value={adjAmountPhp}
+                    onChange={(e) => setAdjAmountPhp(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-lg font-mono"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!adjPeriodId}
+                    className="glass-btn-primary px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap disabled:opacity-50"
+                  >
+                    Post Adjustment
+                  </button>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    placeholder="Reason / ticket reference (e.g. Carrier SLA rebate)"
+                    value={adjReason}
+                    onChange={(e) => setAdjReason(e.target.value)}
+                    className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-lg"
+                  />
+                </form>
+              )}
+              <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs max-h-48 overflow-y-auto">
+                {data.adjustments.length === 0 ? (
+                  <div className="py-3 text-slate-500 dark:text-slate-400">No billing adjustments posted yet.</div>
+                ) : (
+                  data.adjustments.map((adj) => (
+                    <div key={adj.id} className="py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-slate-900 dark:text-slate-100">{adj.reason}</div>
+                        <div className="text-slate-600 dark:text-slate-400">
+                          {adj.period_code} · By {adj.created_by}
+                        </div>
+                      </div>
+                      <span
+                        className={`font-mono tabular-nums font-semibold ${
+                          adj.amount_centavos < 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {formatPhp(adj.amount_centavos)}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
           </div>
         </div>
       ) : (
         <div className="space-y-6">
           {/* Create New Tariff Plan Form */}
-          {showNewPlanForm && (
+          {showNewPlanForm && canManageTariffs && (
             <form
               onSubmit={handleCreatePlan}
               className="glass-panel rounded-2xl p-5 space-y-4"
@@ -735,18 +928,20 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                     <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                       {selectedPlan.name}
                     </h2>
-                    <button
-                      onClick={() => {
-                        setEditPlanName(selectedPlan.name);
-                        setEditPlanDesc(selectedPlan.description || '');
-                        setEditPlanTax(String(selectedPlan.tax_percent));
-                        setEditingPlan((e) => !e);
-                      }}
-                      className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                      title="Edit plan details"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
+                    {canManageTariffs && (
+                      <button
+                        onClick={() => {
+                          setEditPlanName(selectedPlan.name);
+                          setEditPlanDesc(selectedPlan.description || '');
+                          setEditPlanTax(String(selectedPlan.tax_percent));
+                          setEditingPlan((e) => !e);
+                        }}
+                        className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                        title="Edit plan details"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     {activeVersion ? `${activeVersion.version_name} · Effective ${activeVersion.effective_from}` : 'No active rate version'} · Currency {selectedPlan.currency} · Tax {selectedPlan.tax_percent}% VAT
@@ -755,32 +950,38 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
 
                 <div className="flex flex-wrap items-center gap-2">
                   {/* Local Calls Included Free / Billed Segmented Toggle */}
-                  <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl text-xs">
-                    <button
-                      type="button"
-                      onClick={() => handleTogglePlanLocalFree(selectedPlan, true)}
-                      className={`px-2.5 py-1 font-medium rounded-lg transition-colors whitespace-nowrap ${
-                        selectedPlan.local_calls_free
-                          ? 'glass-btn-primary'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      Local: Free in Plan
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleTogglePlanLocalFree(selectedPlan, false)}
-                      className={`px-2.5 py-1 font-medium rounded-lg transition-colors whitespace-nowrap ${
-                        !selectedPlan.local_calls_free
-                          ? 'glass-btn-primary'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      Local: Bill by Rules
-                    </button>
-                  </div>
+                  {canManageTariffs ? (
+                    <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl text-xs">
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePlanLocalFree(selectedPlan, true)}
+                        className={`px-2.5 py-1 font-medium rounded-lg transition-colors whitespace-nowrap ${
+                          selectedPlan.local_calls_free
+                            ? 'glass-btn-primary'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        Local: Free in Plan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePlanLocalFree(selectedPlan, false)}
+                        className={`px-2.5 py-1 font-medium rounded-lg transition-colors whitespace-nowrap ${
+                          !selectedPlan.local_calls_free
+                            ? 'glass-btn-primary'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        Local: Bill by Rules
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="glass-subsurface border rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {selectedPlan.local_calls_free ? 'Local: Free in Plan' : 'Local: Billed by Rules'}
+                    </span>
+                  )}
 
-                  {!selectedPlan.is_default && (
+                  {canManageTariffs && !selectedPlan.is_default && (
                     <>
                       <button
                         type="button"
@@ -802,7 +1003,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                 </div>
               </div>
 
-              {editingPlan && (
+              {editingPlan && canManageTariffs && (
                 <form
                   onSubmit={handleUpdatePlanMeta}
                   className="p-4 border-b border-slate-200/60 dark:border-white/10 glass-subsurface grid grid-cols-1 md:grid-cols-4 gap-3 text-xs"
@@ -860,14 +1061,16 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={openNewRuleForm}
-                  className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Outbound Rule</span>
-                </button>
+                {canManageTariffs && (
+                  <button
+                    type="button"
+                    onClick={openNewRuleForm}
+                    className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Outbound Rule</span>
+                  </button>
+                )}
               </div>
 
               {/* Optional Local Notice when viewing Local or All with local_calls_free */}
@@ -880,7 +1083,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
               )}
 
               {/* Add / Edit Outbound Rule Form */}
-              {showRuleForm && (
+              {showRuleForm && canManageTariffs && (
                 <form
                   onSubmit={handleSaveRule}
                   className="p-4 border-b border-slate-200/60 dark:border-white/10 glass-subsurface space-y-3 text-xs"
@@ -1074,14 +1277,14 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                       <th className="text-right px-4 py-2 font-medium">Subsequent</th>
                       <th className="text-right px-4 py-2 font-medium">Markup</th>
                       <th className="text-left px-4 py-2 font-medium">State</th>
-                      <th className="text-right px-4 py-2 font-medium">Actions</th>
+                      {canManageTariffs && <th className="text-right px-4 py-2 font-medium">Actions</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
                     {filteredPatterns.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                          No tariff rules configured in this category yet. Click &ldquo;Add Outbound Rule&rdquo; to create one.
+                        <td colSpan={canManageTariffs ? 9 : 8} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                          No tariff rules configured in this category yet.
                         </td>
                       </tr>
                     ) : (
@@ -1105,7 +1308,7 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                             <td className="px-4 py-2.5">
                               {localStandby ? (
                                 <span className="text-slate-500 dark:text-slate-400">Free in Plan</span>
-                              ) : (
+                              ) : canManageTariffs ? (
                                 <button
                                   type="button"
                                   onClick={() => handleToggleRuleEnabled(p)}
@@ -1115,26 +1318,36 @@ export function AccountingTariffsView({ mode }: { mode: 'accounting' | 'tariffs'
                                 >
                                   {p.enabled ? 'Active' : 'Disabled'}
                                 </button>
+                              ) : (
+                                <span
+                                  className={`font-medium ${
+                                    p.enabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {p.enabled ? 'Active' : 'Disabled'}
+                                </span>
                               )}
                             </td>
-                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => openEditRuleForm(p)}
-                                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 hover:underline mr-3"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                                <span>Edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteRule(p)}
-                                className="inline-flex items-center gap-1 text-slate-500 hover:text-red-600"
-                                title="Delete rule"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </td>
+                            {canManageTariffs && (
+                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditRuleForm(p)}
+                                  className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 hover:underline mr-3"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteRule(p)}
+                                  className="inline-flex items-center gap-1 text-slate-500 hover:text-red-600"
+                                  title="Delete rule"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </td>
+                            )}
                           </tr>
                         );
                       })

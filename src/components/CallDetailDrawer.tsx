@@ -44,36 +44,87 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
   const [tab, setTab] = useState<'overview' | 'timeline' | 'accounting' | 'raw' | 'fields' | 'diagnostics'>('overview');
   const [data, setData] = useState<{ call: CallRecordRow; legs: CallLegItem[]; charges: ChargeItem[] } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (!callId) {
       setData(null);
+      setErrorMsg('');
       return;
     }
+    let cancelled = false;
     setLoading(true);
+    setErrorMsg('');
     setTab('overview');
     apiFetch<{ call: CallRecordRow; legs: CallLegItem[]; charges: ChargeItem[] }>(`/api/v1/calls/${callId}`)
-      .then(setData)
-      .finally(() => setLoading(false));
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setData(null);
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to load call record details.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [callId]);
+
+  useEffect(() => {
+    if (!callId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [callId, onClose]);
 
   if (!callId) return null;
 
+  function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
   const firstLeg = data?.legs[0];
-  const parsedFields = firstLeg ? (JSON.parse(firstLeg.parsed_fields_json || '[]') as Array<{
-    name: string;
-    label: string;
-    start: number;
-    end: number;
-    rawSlice: string;
-    value: string;
-  }>) : [];
-  const diagnostics = firstLeg ? (JSON.parse(firstLeg.diagnostics_json || '[]') as string[]) : [];
+  const parsedFields = firstLeg
+    ? safeJsonParse<Array<{
+        name: string;
+        label: string;
+        start: number;
+        end: number;
+        rawSlice: string;
+        value: string;
+      }>>(firstLeg.parsed_fields_json, [])
+    : [];
+  const diagnostics = firstLeg ? safeJsonParse<string[]>(firstLeg.diagnostics_json, []) : [];
   const latestCharge = data?.charges[0];
-  const trace = latestCharge ? JSON.parse(latestCharge.trace_json || '{}') : null;
+  const trace = latestCharge
+    ? safeJsonParse<{
+        matchedRateName?: string;
+        initialChargeCentavos?: number;
+        subsequentUnits?: number;
+        subsequentChargeCentavos?: number;
+        taxPercent?: number;
+        reason?: string;
+      } | null>(latestCharge.trace_json, null)
+    : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-sm flex justify-end">
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-sm flex justify-end"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-3xl glass-drawer h-full flex flex-col">
         <div className="px-6 py-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
           <div>
@@ -121,7 +172,11 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto p-6">
-          {loading || !data ? (
+          {errorMsg ? (
+            <div className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-xl px-4 py-3 text-sm">
+              {errorMsg}
+            </div>
+          ) : loading || !data ? (
             <div className="text-sm text-slate-600 dark:text-slate-400">Loading correlated call record...</div>
           ) : (
             <>

@@ -1,4 +1,4 @@
-import { Check, Database, Download, Sparkles, Terminal, UserPlus } from 'lucide-react';
+import { Check, Copy, Database, Download, Sparkles, Terminal, UserPlus } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
 import { normalizeUiTheme } from '../lib/theme.ts';
@@ -79,6 +79,11 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
   const [role, setRole] = useState<UserRole>('Billing Administrator');
   const [password, setPassword] = useState('');
 
+  // GitHub one-command CLI installer generator
+  const [repoSlug, setRepoSlug] = useState('gabaelmer/New-SMDR-Insight');
+  const [repoBranch, setRepoBranch] = useState('main');
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
   async function loadOverview() {
     const res = await apiFetch<AdminOverview>('/api/v1/admin/overview');
     setData(res);
@@ -141,6 +146,27 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
   }
 
   const estimatedGiB = ((dailyRecords * 30 * retentionMonths * kbPerRecord * 1024) / 1073741824).toFixed(1);
+
+  const cleanSlug = repoSlug
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '') || 'gabaelmer/New-SMDR-Insight';
+  const cleanBranch = repoBranch.trim() || 'main';
+  const oneLineInstallCmd =
+    cleanSlug === 'gabaelmer/New-SMDR-Insight' && cleanBranch === 'main'
+      ? 'curl -fsSL https://raw.githubusercontent.com/gabaelmer/New-SMDR-Insight/main/scripts/install.sh | sudo bash'
+      : `curl -fsSL https://raw.githubusercontent.com/${cleanSlug}/${cleanBranch}/scripts/install.sh | sudo bash -s -- --repo https://github.com/${cleanSlug}.git --branch ${cleanBranch}`;
+
+  async function handleCopyCommand() {
+    try {
+      await navigator.clipboard.writeText(oneLineInstallCmd);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 2000);
+    } catch {
+      setNotice('Copy to clipboard failed — select the command text manually.');
+    }
+  }
 
   if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading administration panel...</div>;
 
@@ -489,19 +515,63 @@ export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) 
         </div>
       </div>
 
-      {/* Native Ubuntu / Debian systemd unit & Audit Log */}
+      {/* Native Ubuntu / Debian One-Command Installer, systemd unit & Audit Log */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 glass-panel rounded-2xl p-4 space-y-2">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Terminal className="w-4 h-4 text-teal-700 dark:text-teal-300" />
-            <span>Native Ubuntu / Debian systemd Service (No Docker)</span>
+        <div className="lg:col-span-6 glass-panel rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Terminal className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+              <span>One-Command Ubuntu / Debian CLI Installer</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyCommand}
+              className="glass-subsurface border px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 hover:brightness-105"
+            >
+              {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedCmd ? 'Copied' : 'Copy Command'}</span>
+            </button>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Packaged in <code>packaging/systemd/</code> and automated by <code>scripts/install.sh</code> for automatic boot recovery.
+            Downloads OS prerequisites (<code>git</code>, <code>build-essential</code>, <code>python3</code>, <code>sqlite3</code>, <code>nginx</code>, <code>Node.js 22 LTS</code>) before cloning, building, and enabling <code>systemd</code>.
           </p>
-          <pre className="p-3 rounded-xl bg-slate-950/90 text-slate-200 font-mono text-[11px] overflow-x-auto border border-white/10">
-            {SYSTEMD_UNIT_SNIPPET}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                GitHub Owner / Repo
+              </label>
+              <input
+                type="text"
+                value={repoSlug}
+                onChange={(e) => setRepoSlug(e.target.value)}
+                placeholder="owner/smdr-insight"
+                className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                Branch
+              </label>
+              <input
+                type="text"
+                value={repoBranch}
+                onChange={(e) => setRepoBranch(e.target.value)}
+                placeholder="main"
+                className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono text-xs"
+              />
+            </div>
+          </div>
+          <pre className="p-3 rounded-xl bg-slate-950/90 text-teal-200 font-mono text-[11px] whitespace-pre-wrap break-all border border-white/10">
+            {oneLineInstallCmd}
           </pre>
+          <details className="text-xs">
+            <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300 select-none">
+              View generated systemd unit (packaging/systemd/smdr-insight.service)
+            </summary>
+            <pre className="mt-2 p-3 rounded-xl bg-slate-950/90 text-slate-200 font-mono text-[11px] overflow-x-auto border border-white/10">
+              {SYSTEMD_UNIT_SNIPPET}
+            </pre>
+          </details>
         </div>
 
         <div className="lg:col-span-6 glass-panel rounded-2xl overflow-hidden">

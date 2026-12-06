@@ -1,0 +1,530 @@
+import { Check, Database, Download, Sparkles, Terminal, UserPlus } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
+import { normalizeUiTheme } from '../lib/theme.ts';
+import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
+
+interface AdminOverview {
+  users: Array<{
+    id: number;
+    username: string;
+    full_name: string;
+    email: string;
+    role: UserRole;
+    active: number;
+    last_login_at: string | null;
+  }>;
+  auditLogs: Array<{
+    id: number;
+    username: string;
+    action: string;
+    entity_type: string;
+    details: string;
+    created_at: string;
+  }>;
+  backups: Array<{ fileName: string; sizeBytes: number; createdAt: string }>;
+  spoolSizeBytes: number;
+  uiTheme?: UiThemeSettings;
+}
+
+const SYSTEMD_UNIT_SNIPPET = `[Unit]
+Description=SMDR Insight Call Accounting Service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=smdr-insight
+Group=smdr-insight
+WorkingDirectory=/opt/smdr-insight/app
+EnvironmentFile=/etc/smdr-insight/secrets.env
+ExecStart=/usr/bin/node /opt/smdr-insight/app/node_modules/.bin/tsx server.ts
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/smdr-insight /var/log/smdr-insight
+
+[Install]
+WantedBy=multi-user.target`;
+
+const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; swatch: string }> = [
+  { id: 'teal', label: 'Teal', swatch: '#0f766e' },
+  { id: 'sky', label: 'Sky Blue', swatch: '#0369a1' },
+  { id: 'indigo', label: 'Indigo', swatch: '#4338ca' },
+  { id: 'emerald', label: 'Emerald', swatch: '#047857' },
+];
+
+interface AdminLinuxViewProps {
+  uiTheme: UiThemeSettings;
+  onThemeChange: (next: UiThemeSettings) => void;
+}
+
+export function AdminLinuxView({ uiTheme, onThemeChange }: AdminLinuxViewProps) {
+  const [data, setData] = useState<AdminOverview | null>(null);
+  const [notice, setNotice] = useState('');
+  const [themeSaving, setThemeSaving] = useState(false);
+
+  // Storage estimator
+  const [dailyRecords, setDailyRecords] = useState(20000);
+  const [retentionMonths, setRetentionMonths] = useState(12);
+  const [kbPerRecord, setKbPerRecord] = useState(3);
+
+  // Add user form
+  const [username, setUsername] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<UserRole>('Billing Administrator');
+  const [password, setPassword] = useState('');
+
+  async function loadOverview() {
+    const res = await apiFetch<AdminOverview>('/api/v1/admin/overview');
+    setData(res);
+    if (res.uiTheme) {
+      onThemeChange(normalizeUiTheme(res.uiTheme, uiTheme));
+    }
+  }
+
+  useEffect(() => {
+    loadOverview();
+  }, []);
+
+  async function persistTheme(next: UiThemeSettings, notifyUser = true) {
+    setThemeSaving(true);
+    onThemeChange(next);
+    try {
+      const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>('/api/v1/system/theme', {
+        method: 'PUT',
+        body: JSON.stringify({
+          designStyle: next.designStyle,
+          colorMode: next.colorMode,
+          glassBlurPx: next.glassBlurPx,
+          glassTintPct: next.glassTintPct,
+          accentHue: next.accentHue,
+        }),
+      });
+      const savedTheme = normalizeUiTheme(res, next);
+      onThemeChange(savedTheme);
+      if (notifyUser) {
+        setNotice(
+          `Saved backend UI appearance (${savedTheme.designStyle}, ${savedTheme.colorMode}, ${savedTheme.glassBlurPx}px blur, ${savedTheme.accentHue} accent).`
+        );
+      }
+      await loadOverview();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to persist theme settings');
+    } finally {
+      setThemeSaving(false);
+    }
+  }
+
+  async function handleBackup() {
+    const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
+    setNotice(`Database backup snapshot created: ${res.fileName}`);
+    loadOverview();
+  }
+
+  async function handleCreateUser(e: FormEvent) {
+    e.preventDefault();
+    await apiFetch('/api/v1/admin/users', {
+      method: 'POST',
+      body: JSON.stringify({ username, fullName, email, role, password }),
+    });
+    setUsername('');
+    setFullName('');
+    setEmail('');
+    setPassword('');
+    setNotice('Operator account created.');
+    loadOverview();
+  }
+
+  const estimatedGiB = ((dailyRecords * 30 * retentionMonths * kbPerRecord * 1024) / 1073741824).toFixed(1);
+
+  if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading administration panel...</div>;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            Administration & Native Linux Deployment
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+            Interface theme persistence, role-based access control, database backups, storage sizing, and Ubuntu/Debian systemd deployment
+          </p>
+        </div>
+
+        <button
+          onClick={handleBackup}
+          className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap"
+        >
+          <Database className="w-3.5 h-3.5" />
+          <span>Create Database Snapshot</span>
+        </button>
+      </div>
+
+      {notice && (
+        <div className="glass-notice px-4 py-2.5 text-xs rounded-xl text-slate-900 dark:text-slate-100">
+          {notice}
+        </div>
+      )}
+
+      {/* Backend-Persisted Glass Interface & Theme Appearance */}
+      <div className="glass-panel rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/60 dark:border-white/10 pb-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Glass Interface & Theme Appearance
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Persisted in SQLite system settings, logged to the security audit trail, and applied to PDF report exports
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={themeSaving}
+            onClick={() => persistTheme(uiTheme, true)}
+            className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap disabled:opacity-60"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+          <div>
+            <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Surface Material</div>
+            <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl">
+              {(
+                [
+                  ['glass', 'Frosted Glass'],
+                  ['solid', 'Classic Solid'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => persistTheme({ ...uiTheme, designStyle: id }, true)}
+                  className={`flex-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                    uiTheme.designStyle === id
+                      ? 'glass-btn-primary'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Color Mode</div>
+            <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl">
+              {(
+                [
+                  ['light', 'Light'],
+                  ['dark', 'Dark'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => persistTheme({ ...uiTheme, colorMode: id }, true)}
+                  className={`flex-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                    uiTheme.colorMode === id
+                      ? 'glass-btn-primary'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-2">
+            <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI & Reports)</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {ACCENT_OPTIONS.map((opt) => {
+                const selected = uiTheme.accentHue === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
+                    style={
+                      selected
+                        ? {
+                            backgroundColor: 'var(--accent-soft)',
+                            borderColor: 'var(--accent-soft-border)',
+                          }
+                        : undefined
+                    }
+                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
+                      selected
+                        ? 'text-slate-950 dark:text-white font-semibold'
+                        : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{ backgroundColor: opt.swatch }}
+                    />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 text-xs">
+          <div className="glass-subsurface border rounded-xl p-3">
+            <div className="flex justify-between mb-1">
+              <span className="text-slate-700 dark:text-slate-300 font-medium">Backdrop Blur Radius</span>
+              <span className="font-mono tabular-nums font-semibold">{uiTheme.glassBlurPx} px</span>
+            </div>
+            <input
+              type="range"
+              min={8}
+              max={32}
+              step={1}
+              value={uiTheme.glassBlurPx}
+              onChange={(e) => onThemeChange({ ...uiTheme, glassBlurPx: Number(e.target.value) })}
+              className="w-full accent-teal-700"
+            />
+          </div>
+
+          <div className="glass-subsurface border rounded-xl p-3">
+            <div className="flex justify-between mb-1">
+              <span className="text-slate-700 dark:text-slate-300 font-medium">Glass Surface Tint Opacity</span>
+              <span className="font-mono tabular-nums font-semibold">{uiTheme.glassTintPct}%</span>
+            </div>
+            <input
+              type="range"
+              min={45}
+              max={92}
+              step={1}
+              value={uiTheme.glassTintPct}
+              onChange={(e) => onThemeChange({ ...uiTheme, glassTintPct: Number(e.target.value) })}
+              className="w-full accent-teal-700"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Users & RBAC */}
+        <div className="lg:col-span-7 glass-panel rounded-2xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 text-sm font-semibold">
+            Operator Accounts & Roles
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                <tr>
+                  <th className="text-left px-4 py-2 font-medium">Username</th>
+                  <th className="text-left px-4 py-2 font-medium">Name</th>
+                  <th className="text-left px-4 py-2 font-medium">Role</th>
+                  <th className="text-left px-4 py-2 font-medium">Last Login</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                {data.users.map((u) => (
+                  <tr key={u.id} className="hover:bg-white/40 dark:hover:bg-white/5">
+                    <td className="px-4 py-2 font-mono font-semibold">{u.username}</td>
+                    <td className="px-4 py-2">{u.full_name}</td>
+                    <td className="px-4 py-2">{u.role}</td>
+                    <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400">{formatTimestamp(u.last_login_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <form onSubmit={handleCreateUser} className="p-4 border-t border-slate-200/60 dark:border-white/10 glass-subsurface grid grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+            <input
+              type="text"
+              required
+              placeholder="Username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="glass-input px-2.5 py-1.5 rounded-lg"
+            />
+            <input
+              type="text"
+              required
+              placeholder="Full Name"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              className="glass-input px-2.5 py-1.5 rounded-lg"
+            />
+            <input
+              type="email"
+              required
+              placeholder="Email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="glass-input px-2.5 py-1.5 rounded-lg"
+            />
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as UserRole)}
+              className="glass-input px-2.5 py-1.5 rounded-lg"
+            >
+              <option value="System Administrator">System Administrator</option>
+              <option value="Billing Administrator">Billing Administrator</option>
+              <option value="Department Manager">Department Manager</option>
+              <option value="Auditor">Auditor</option>
+              <option value="Report Viewer">Report Viewer</option>
+            </select>
+            <input
+              type="password"
+              required
+              minLength={8}
+              placeholder="Password (8+ chars)"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="glass-input px-2.5 py-1.5 rounded-lg"
+            />
+            <button
+              type="submit"
+              className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg font-semibold"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Create User</span>
+            </button>
+          </form>
+        </div>
+
+        {/* Backups & Storage Sizing Estimator */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="glass-panel rounded-2xl p-4 space-y-3">
+            <h2 className="text-sm font-semibold">Storage Sizing Estimator</h2>
+            <div>
+              <div className="flex justify-between text-xs mb-1">
+                <span>SMDR Records / Day</span>
+                <span className="font-mono tabular-nums font-semibold">{dailyRecords.toLocaleString()}</span>
+              </div>
+              <input
+                type="range"
+                min={1000}
+                max={200000}
+                step={1000}
+                value={dailyRecords}
+                onChange={(e) => setDailyRecords(Number(e.target.value))}
+                className="w-full accent-teal-700"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">Retention</label>
+                <select
+                  value={retentionMonths}
+                  onChange={(e) => setRetentionMonths(Number(e.target.value))}
+                  className="glass-input w-full px-2 py-1.5 rounded-lg"
+                >
+                  <option value={6}>6 Months</option>
+                  <option value={12}>1 Year</option>
+                  <option value={36}>3 Years</option>
+                  <option value={60}>5 Years</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">Footprint / Record</label>
+                <select
+                  value={kbPerRecord}
+                  onChange={(e) => setKbPerRecord(Number(e.target.value))}
+                  className="glass-input w-full px-2 py-1.5 rounded-lg"
+                >
+                  <option value={2}>2 KiB (Compact)</option>
+                  <option value={3}>3 KiB (Standard)</option>
+                  <option value={5}>5 KiB (Full Metadata)</option>
+                </select>
+              </div>
+            </div>
+            <div className="pt-2 border-t border-slate-200/60 dark:border-white/10 flex justify-between items-baseline">
+              <span className="text-xs text-slate-600 dark:text-slate-400">Estimated Database Volume</span>
+              <span className="text-lg font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300">
+                {estimatedGiB} GiB
+              </span>
+            </div>
+          </div>
+
+          <div className="glass-panel rounded-2xl p-4">
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-sm font-semibold">Backups & Spool</h2>
+              <span className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                Disk Spool: {(data.spoolSizeBytes / 1024).toFixed(1)} KiB
+              </span>
+            </div>
+            <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
+              {data.backups.length === 0 ? (
+                <div className="py-3 text-slate-500 dark:text-slate-400">No snapshots created yet.</div>
+              ) : (
+                data.backups.map((b) => (
+                  <div key={b.fileName} className="py-2 flex items-center justify-between">
+                    <div>
+                      <div className="font-mono font-medium">{b.fileName}</div>
+                      <div className="text-slate-600 dark:text-slate-400 tabular-nums">{(b.sizeBytes / 1024).toFixed(1)} KiB</div>
+                    </div>
+                    <button
+                      onClick={() => apiDownload(`/api/v1/admin/backups/${encodeURIComponent(b.fileName)}`, b.fileName)}
+                      className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Native Ubuntu / Debian systemd unit & Audit Log */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-6 glass-panel rounded-2xl p-4 space-y-2">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Terminal className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+            <span>Native Ubuntu / Debian systemd Service (No Docker)</span>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Packaged in <code>packaging/systemd/</code> and automated by <code>scripts/install.sh</code> for automatic boot recovery.
+          </p>
+          <pre className="p-3 rounded-xl bg-slate-950/90 text-slate-200 font-mono text-[11px] overflow-x-auto border border-white/10">
+            {SYSTEMD_UNIT_SNIPPET}
+          </pre>
+        </div>
+
+        <div className="lg:col-span-6 glass-panel rounded-2xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 text-sm font-semibold">
+            Security & Configuration Audit Log
+          </div>
+          <div className="max-h-72 overflow-y-auto divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
+            {data.auditLogs.map((log) => (
+              <div key={log.id} className="px-4 py-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {log.action}
+                  </span>
+                  <span className="font-mono text-slate-500 dark:text-slate-400">{formatTimestamp(log.created_at)}</span>
+                </div>
+                <div className="text-slate-600 dark:text-slate-400">
+                  {log.username} · {log.details}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

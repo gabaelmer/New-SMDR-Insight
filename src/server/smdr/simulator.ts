@@ -1,0 +1,241 @@
+import net from 'net';
+import { encodeFixedWidthRecord } from './profiles.ts';
+
+export const SIMULATOR_PORT = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
+
+const clients = new Set<net.Socket>();
+let server: net.Server | null = null;
+let sequenceCounter = 100;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatDuration(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+}
+
+export function buildSampleCallSet(now = new Date()): Array<{ profile: string; raw: string; note: string }> {
+  const mmdd = `${pad2(now.getUTCMonth() + 1)}/${pad2(now.getUTCDate())}`;
+  const hhmmss = `${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}:${pad2(now.getUTCSeconds())}`;
+  const hhmm = `${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}`;
+  sequenceCounter += 1;
+  const callId1 = `C${String(sequenceCounter).padStart(7, '0')}`;
+  sequenceCounter += 1;
+  const callId2 = `C${String(sequenceCounter).padStart(7, '0')}`;
+
+  return [
+    {
+      profile: 'level2_207',
+      note: 'Outbound Mobile Call (Manila HQ -> Mobile)',
+      raw: encodeFixedWidthRecord('level2_207', {
+        long_call_flag: ' ',
+        date: mmdd,
+        start_time: hhmmss,
+        duration: formatDuration(205),
+        calling_party: '2001',
+        time_to_answer: '0004',
+        called_party: 'T001',
+        completion_status: 'A',
+        dialed_digits: '09175550192',
+        transfer_flag: ' ',
+        third_party: '',
+        account_code: '1001',
+        system_id: '001',
+        ani: '0288102001',
+        dnis: '',
+        call_identifier: callId1,
+        call_sequence_id: '1',
+        associated_call_id: '',
+        network_oli: '0001',
+        calling_location: 'MNL-HQ-F4',
+        called_location: 'PSTN-MOB',
+      }),
+    },
+    {
+      profile: 'level2_207',
+      note: 'Outbound Local Manila 8-digit Call',
+      raw: encodeFixedWidthRecord('level2_207', {
+        long_call_flag: ' ',
+        date: mmdd,
+        start_time: hhmmss,
+        duration: formatDuration(94),
+        calling_party: '2002',
+        time_to_answer: '0003',
+        called_party: 'T002',
+        completion_status: 'A',
+        dialed_digits: '0284226888',
+        transfer_flag: ' ',
+        account_code: '2001',
+        system_id: '001',
+        ani: '0288102002',
+        call_identifier: `A${String(sequenceCounter + 1).padStart(7, '0')}`,
+        call_sequence_id: '1',
+        network_oli: '0001',
+        calling_location: 'MNL-HQ-F2',
+      }),
+    },
+    {
+      profile: 'level2_207',
+      note: 'Outbound NDD Call (Manila -> Cebu)',
+      raw: encodeFixedWidthRecord('level2_207', {
+        long_call_flag: ' ',
+        date: mmdd,
+        start_time: hhmmss,
+        duration: formatDuration(278),
+        calling_party: '2004',
+        time_to_answer: '0005',
+        called_party: 'T001',
+        completion_status: 'A',
+        dialed_digits: '0321234567',
+        system_id: '001',
+        ani: '0288102004',
+        call_identifier: `A${String(sequenceCounter + 2).padStart(7, '0')}`,
+        call_sequence_id: '1',
+        network_oli: '0001',
+      }),
+    },
+    {
+      profile: 'level2_207',
+      note: 'Outbound IDD Call (Manila -> New York USA)',
+      raw: encodeFixedWidthRecord('level2_207', {
+        long_call_flag: '%',
+        date: mmdd,
+        start_time: hhmmss,
+        duration: formatDuration(485),
+        calling_party: '2005',
+        time_to_answer: '0006',
+        called_party: 'T003',
+        completion_status: 'A',
+        dialed_digits: '0012125550188',
+        account_code: '1001',
+        system_id: '001',
+        ani: '0288102005',
+        call_identifier: `A${String(sequenceCounter + 3).padStart(7, '0')}`,
+        call_sequence_id: '1',
+        network_oli: '0001',
+      }),
+    },
+    {
+      profile: 'level2_207',
+      note: 'Inbound Call Leg 1 (Answered by Reception Ext 2001, then Transferred)',
+      raw: encodeFixedWidthRecord('level2_207', {
+        long_call_flag: ' ',
+        date: mmdd,
+        start_time: hhmmss,
+        duration: formatDuration(22),
+        calling_party: 'T001',
+        time_to_answer: '0004',
+        called_party: '2001',
+        completion_status: 'A',
+        dialed_digits: '',
+        transfer_flag: 'T',
+        third_party: '2003',
+        system_id: '001',
+        ani: '09171234567',
+        dnis: '88102000',
+        call_identifier: callId2,
+        call_sequence_id: '1',
+        associated_call_id: callId2,
+        network_oli: '0001',
+      }),
+    },
+    {
+      profile: 'level2_207',
+      note: 'Inbound Call Leg 2 (Transferred to Sales Ext 2003)',
+      raw: encodeFixedWidthRecord('level2_207', {
+        long_call_flag: ' ',
+        date: mmdd,
+        start_time: hhmmss,
+        duration: formatDuration(168),
+        calling_party: '2001',
+        time_to_answer: '0002',
+        called_party: '2003',
+        completion_status: 'A',
+        transfer_flag: 'T',
+        third_party: 'T001',
+        system_id: '001',
+        ani: '09171234567',
+        dnis: '88102000',
+        call_identifier: `${callId2.slice(0, 7)}B`,
+        call_sequence_id: '2',
+        associated_call_id: callId2,
+        network_oli: '0001',
+      }),
+    },
+    {
+      profile: 'standard_90',
+      note: 'Legacy 90-char Internal Station Call',
+      raw: encodeFixedWidthRecord('standard_90', {
+        long_call_flag: ' ',
+        date: mmdd,
+        start_time: hhmm,
+        duration: formatDuration(64),
+        calling_party: '2002',
+        time_to_answer: '003',
+        called_party: '2006',
+        completion_status: 'A',
+        system_id: '001',
+      }),
+    },
+  ];
+}
+
+export function startSmdrSimulator(): Promise<number> {
+  if (server) return Promise.resolve(SIMULATOR_PORT);
+  return new Promise((resolve) => {
+    server = net.createServer((socket) => {
+      clients.add(socket);
+      socket.on('close', () => clients.delete(socket));
+      socket.on('error', () => clients.delete(socket));
+    });
+    server.listen(SIMULATOR_PORT, '127.0.0.1', () => {
+      resolve(SIMULATOR_PORT);
+    });
+  });
+}
+
+export function stopSmdrSimulator(): void {
+  for (const s of clients) s.destroy();
+  clients.clear();
+  if (server) {
+    server.close();
+    server = null;
+  }
+}
+
+export function emitSimulatedBurst(fragmented = false): { sentCount: number; activeSockets: number; records: string[] } {
+  const sampleSet = buildSampleCallSet(new Date());
+  const records = sampleSet.map((s) => s.raw);
+  const payload = records.join('\r\n') + '\r\n';
+
+  let activeSockets = 0;
+  for (const socket of clients) {
+    if (!socket.destroyed) {
+      activeSockets++;
+      if (fragmented) {
+        // Deliberately split across arbitrary byte boundaries to test TCP stream reassembly
+        const mid = Math.floor(payload.length / 2);
+        socket.write(payload.slice(0, mid));
+        setTimeout(() => {
+          if (!socket.destroyed) socket.write(payload.slice(mid));
+        }, 45);
+      } else {
+        socket.write(payload);
+      }
+    }
+  }
+
+  return { sentCount: records.length, activeSockets, records };
+}
+
+export function getSimulatorStatus(): { listening: boolean; port: number; connectedClients: number } {
+  return {
+    listening: Boolean(server?.listening),
+    port: SIMULATOR_PORT,
+    connectedClients: clients.size,
+  };
+}

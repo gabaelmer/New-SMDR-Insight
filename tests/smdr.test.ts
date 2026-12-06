@@ -1,0 +1,291 @@
+import { describe, expect, it } from 'vitest';
+import { classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from '../src/server/smdr/classifier.ts';
+import { cleanTelnetAndLineEndings, parseSmdrRecord } from '../src/server/smdr/parser.ts';
+import { encodeFixedWidthRecord, SMDR_PROFILES } from '../src/server/smdr/profiles.ts';
+import { calculateChargeFromRule, rateClassifiedCall } from '../src/server/smdr/rating.ts';
+
+describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
+  it('parses all 8 documented MiVB fixed-width lengths accurately without splitting whitespace', () => {
+    const profileCodes = Object.keys(SMDR_PROFILES);
+    expect(profileCodes).toHaveLength(8);
+
+    for (const code of profileCodes) {
+      const profile = SMDR_PROFILES[code];
+      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207';
+      const raw = encodeFixedWidthRecord(code, {
+        long_call_flag: ' ',
+        date: '12/05',
+        start_time: isLevel1Or2 ? '14:22:05' : '14:22',
+        duration: '00:04:12',
+        calling_party: '2001',
+        time_to_answer: '003',
+        called_party: 'T001',
+        completion_status: 'A',
+        dialed_digits: '09175550199',
+        system_id: '001',
+        call_identifier: 'A0001001',
+      });
+      expect(raw.length).toBe(profile.recordLength);
+
+      const parsed = parseSmdrRecord(raw, code, new Date('2026-12-05T15:00:00Z'));
+      expect(parsed.ok).toBe(true);
+      expect(parsed.profileCode).toBe(code);
+      expect(parsed.callingParty).toBe('2001');
+      expect(parsed.calledParty).toBe('T001');
+      expect(parsed.dialedDigits).toBe('09175550199');
+      expect(parsed.durationSec).toBe(252);
+    }
+  });
+
+  it('strips Telnet IAC bytes and handles Dec/Jan year rollover', () => {
+    const raw = encodeFixedWidthRecord('level2_207', {
+      date: '12/31',
+      start_time: '23:55:10',
+      duration: '00:02:00',
+      calling_party: '2002',
+      called_party: '2006',
+      completion_status: 'A',
+    });
+    const withTelnet = '\xff\xfb\x01' + raw + '\r\n';
+    expect(cleanTelnetAndLineEndings(withTelnet).length).toBe(207);
+
+    const parsed = parseSmdrRecord(withTelnet, 'level2_207', new Date('2027-01-01T00:05:00Z'));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.startedAtIso?.startsWith('2026-12-31')).toBe(true);
+  });
+
+  it('detects special Time Change & Clock Malfunction records and quarantines unknown formats', () => {
+    const tc = parseSmdrRecord('*12/05 14:00 TIME CHANGE', 'level2_207');
+    expect(tc.ok).toBe(true);
+    expect(tc.recordType).toBe('time_change');
+
+    const cm = parseSmdrRecord('?CLOCK MALFUNCTION', 'level2_207');
+    expect(cm.ok).toBe(true);
+    expect(cm.recordType).toBe('clock_malfunction');
+
+    const bad = parseSmdrRecord('SHORT_UNKNOWN_LINE_42', 'level2_207');
+    expect(bad.ok).toBe(false);
+    expect(bad.errorCode).toBe('UNKNOWN_FORMAT_LENGTH');
+  });
+});
+
+describe('Philippine Dialing Classification Engine (Section 10.4 Test Suite)', () => {
+  const cases: Array<{ home: string; mode: 'user' | 'smdr'; num: string; expected: string }> = [
+    { home: '02', mode: 'user', num: '912345678', expected: 'LOCAL' },
+    { home: '02', mode: 'user', num: '982446888', expected: 'LOCAL' },
+    { home: '02', mode: 'user', num: '90284226888', expected: 'LOCAL' },
+    { home: '02', mode: 'user', num: '90321234567', expected: 'NDD' },
+    { home: '02', mode: 'user', num: '90361234567', expected: 'NDD' },
+    { home: '02', mode: 'user', num: '91234567', expected: 'INVALID' },
+    { home: '032', mode: 'user', num: '91234567', expected: 'LOCAL' },
+    { home: '032', mode: 'user', num: '90321234567', expected: 'LOCAL' },
+    { home: '032', mode: 'user', num: '90284226888', expected: 'NDD' },
+    { home: '032', mode: 'user', num: '90361234567', expected: 'NDD' },
+    { home: '032', mode: 'user', num: '912345678', expected: 'INVALID' },
+    { home: '02', mode: 'user', num: '909989448018', expected: 'MOBILE' },
+    { home: '02', mode: 'user', num: '90012121234567', expected: 'IDD' },
+    { home: '02', mode: 'user', num: '82446888', expected: 'INVALID' },
+    { home: '02', mode: 'user', num: '90998944801', expected: 'INVALID' },
+    { home: '02', mode: 'user', num: '90991234567', expected: 'INVALID' },
+    // SMDR post-ARS trunk-digit mode without leading trunk access code 9:
+    { home: '02', mode: 'smdr', num: '82446888', expected: 'LOCAL' },
+    { home: '02', mode: 'smdr', num: '+639175550192', expected: 'MOBILE' },
+  ];
+
+  for (const tc of cases) {
+    it(`classifies (${tc.home}, ${tc.mode}) '${tc.num}' -> ${tc.expected}`, () => {
+      const res = classifyPhilippineNumber({
+        homeAreaCode: tc.home,
+        trunkAccessCode: '9',
+        digitInputMode: tc.mode,
+        dialedNumber: tc.num,
+        areaCodes: DEFAULT_PH_AREA_CODES,
+      });
+      expect(res.destinationType).toBe(tc.expected);
+    });
+  }
+});
+
+describe('Decimal Call Rating Engine', () => {
+  const samplePatterns = [
+    {
+      id: 1,
+      rateName: 'Local Landline Outbound (Optional)',
+      callType: 'LOCAL',
+      pattern: '*',
+      priority: 50,
+      initialChargeCentavos: 200,
+      initialIntervalSec: 180,
+      subsequentChargeCentavos: 100,
+      subsequentIntervalSec: 60,
+      subscriberMarkupPct: 15,
+      minDurationSec: 0,
+      connectionFeeCentavos: 0,
+      roundingMode: 'ceil' as const,
+      timeBand: 'all',
+      taxPercent: 12,
+      enabled: true,
+    },
+    {
+      id: 2,
+      rateName: 'Domestic NDD Landline',
+      callType: 'NDD',
+      pattern: '^0[2-8]',
+      priority: 100,
+      initialChargeCentavos: 510,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 510,
+      subsequentIntervalSec: 60,
+      subscriberMarkupPct: 15,
+      minDurationSec: 0,
+      connectionFeeCentavos: 0,
+      roundingMode: 'ceil' as const,
+      timeBand: 'all',
+      taxPercent: 12,
+      enabled: true,
+    },
+    {
+      id: 3,
+      rateName: 'Philippine Mobile Outbound',
+      callType: 'MOBILE',
+      pattern: '^09',
+      priority: 110,
+      initialChargeCentavos: 650,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 650,
+      subsequentIntervalSec: 60,
+      subscriberMarkupPct: 15,
+      minDurationSec: 0,
+      connectionFeeCentavos: 0,
+      roundingMode: 'ceil' as const,
+      timeBand: 'all',
+      taxPercent: 12,
+      enabled: true,
+    },
+    {
+      id: 4,
+      rateName: 'US / Canada IDD',
+      callType: 'IDD',
+      pattern: '^001',
+      priority: 200,
+      initialChargeCentavos: 2000,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 2000,
+      subsequentIntervalSec: 60,
+      subscriberMarkupPct: 15,
+      minDurationSec: 0,
+      connectionFeeCentavos: 0,
+      roundingMode: 'ceil' as const,
+      timeBand: 'all',
+      taxPercent: 12,
+      enabled: true,
+    },
+  ];
+
+  it('computes initial + ceiling subsequent intervals, subscriber markup, and VAT in integer centavos', () => {
+    const res = calculateChargeFromRule({
+      durationSec: 135,
+      initialChargeCentavos: 600,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 100,
+      subsequentIntervalSec: 10,
+      connectionFeeCentavos: 0,
+      subscriberMarkupPct: 15,
+      roundingMode: 'ceil',
+      taxPercent: 12,
+    });
+    // 135 - 60 = 75s -> ceil(75/10) = 8 units -> 600 + 800 = 1400 centavos (₱14.00)
+    expect(res.baseCostCentavos).toBe(1400);
+    // 1400 * 1.15 = 1610 centavos (₱16.10)
+    expect(res.subscriberChargeCentavos).toBe(1610);
+    // 1610 * 0.12 = 193 centavos (₱1.93)
+    expect(res.taxCentavos).toBe(193);
+  });
+
+  it('marks unknown outbound destinations as UNRATED rather than silently applying local rate', () => {
+    const trace = rateClassifiedCall({
+      direction: 'OUTBOUND',
+      destinationType: 'INVALID',
+      outcome: 'ANSWERED',
+      durationSec: 90,
+      normalizedDigits: '09991234',
+      patterns: [samplePatterns[0]],
+    });
+    expect(trace.status).toBe('UNRATED');
+    expect(trace.baseSubtotalCentavos).toBe(0);
+  });
+
+  it('treats LOCAL outbound calls as FREE when localCallsFree is enabled on the tariff plan', () => {
+    const trace = rateClassifiedCall({
+      direction: 'OUTBOUND',
+      destinationType: 'LOCAL',
+      outcome: 'ANSWERED',
+      durationSec: 240,
+      normalizedDigits: '0282446888',
+      patterns: samplePatterns,
+      localCallsFree: true,
+    });
+    expect(trace.status).toBe('FREE');
+    expect(trace.baseSubtotalCentavos).toBe(0);
+    expect(trace.subscriberChargeCentavos).toBe(0);
+    expect(trace.taxCentavos).toBe(0);
+  });
+
+  it('bills LOCAL outbound calls when localCallsFree is disabled on the tariff plan', () => {
+    const trace = rateClassifiedCall({
+      direction: 'OUTBOUND',
+      destinationType: 'LOCAL',
+      outcome: 'ANSWERED',
+      durationSec: 240,
+      normalizedDigits: '0282446888',
+      patterns: samplePatterns,
+      localCallsFree: false,
+    });
+    expect(trace.status).toBe('RATED');
+    expect(trace.matchedRateName).toBe('Local Landline Outbound (Optional)');
+    // 240s = 180s (200) + 60s (100) = 300 centavos
+    expect(trace.baseSubtotalCentavos).toBe(300);
+  });
+
+  it('rates outbound NDD, MOBILE, and IDD calls against tariff plan rules', () => {
+    const ndd = rateClassifiedCall({
+      direction: 'OUTBOUND',
+      destinationType: 'NDD',
+      outcome: 'ANSWERED',
+      durationSec: 120,
+      normalizedDigits: '0321234567',
+      patterns: samplePatterns,
+      localCallsFree: true,
+    });
+    expect(ndd.status).toBe('RATED');
+    expect(ndd.matchedRateName).toBe('Domestic NDD Landline');
+    expect(ndd.baseSubtotalCentavos).toBe(1020);
+
+    const mobile = rateClassifiedCall({
+      direction: 'OUTBOUND',
+      destinationType: 'MOBILE',
+      outcome: 'ANSWERED',
+      durationSec: 120,
+      normalizedDigits: '09175550199',
+      patterns: samplePatterns,
+      localCallsFree: true,
+    });
+    expect(mobile.status).toBe('RATED');
+    expect(mobile.matchedRateName).toBe('Philippine Mobile Outbound');
+    expect(mobile.baseSubtotalCentavos).toBe(1300);
+
+    const idd = rateClassifiedCall({
+      direction: 'OUTBOUND',
+      destinationType: 'IDD',
+      outcome: 'ANSWERED',
+      durationSec: 65,
+      normalizedDigits: '0012125550100',
+      patterns: samplePatterns,
+      localCallsFree: true,
+    });
+    expect(idd.status).toBe('RATED');
+    expect(idd.matchedRateName).toBe('US / Canada IDD');
+    expect(idd.baseSubtotalCentavos).toBe(4000);
+  });
+});
+

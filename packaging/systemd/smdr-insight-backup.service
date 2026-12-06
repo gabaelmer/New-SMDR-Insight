@@ -1,0 +1,8 @@
+[Unit]
+Description=SMDR Insight Daily Database Backup
+
+[Service]
+Type=oneshot
+User=smdr-insight
+Group=smdr-insight
+ExecStart=/opt/smdr-insight/app/scripts/backup.sh

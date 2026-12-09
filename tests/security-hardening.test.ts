@@ -1,6 +1,7 @@
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
+import path from 'path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const testDataDir = vi.hoisted(() => {
@@ -17,15 +18,21 @@ import {
   signToken,
   verifyPassword,
 } from '../src/server/auth.ts';
-import { db, initSchema } from '../src/server/db.ts';
-import { escapeCsvCell } from '../src/server/reports.ts';
+import { db, initSchema, openVerifiedDatabase } from '../src/server/db.ts';
+import { buildReportDataset, escapeCsvCell } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
+import { smdrCollector } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
 afterAll(() => {
+  try {
+    smdrCollector.stopAll();
+  } catch {
+    // Ignore stop errors during teardown
+  }
   try {
     db.close();
   } catch {
@@ -363,8 +370,526 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
         }),
       });
       expect(dupPlanUpdate.status).toBe(409);
+
+      // Tariff Plans unified payload, batch classifier (16/16), simulator trace, impact preview & versioning
+      const tariffDataRes = await fetch(`${baseUrl}/tariffs`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(tariffDataRes.status).toBe(200);
+      const tariffData = (await tariffDataRes.json()) as {
+        plans: Array<{ id: number }>;
+        versions: Array<{ id: number; tariff_plan_id: number; is_active: number }>;
+        patterns: Array<{
+          rate_version_id: number;
+          rate_name: string;
+          call_type: 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD' | 'TOLL_FREE';
+          pattern: string;
+          priority: number;
+          initial_charge_centavos: number;
+          initial_interval_sec: number;
+          subsequent_charge_centavos: number;
+          subsequent_interval_sec: number;
+          connection_fee_centavos: number;
+          minimum_charge_centavos?: number;
+          min_duration_sec: number;
+          subscriber_markup_pct: number;
+          fixed_fee_centavos?: number;
+          rounding_mode: 'ceil' | 'proportional';
+          tax_percent: number;
+          enabled: number;
+        }>;
+        areaCodes: Array<{ area_code: string }>;
+        pbxDefaults: { home_area_code: string };
+        ratedCallCounts: Record<string, number>;
+      };
+      expect(tariffData.areaCodes.length).toBeGreaterThanOrEqual(37);
+      expect(tariffData.pbxDefaults.home_area_code).toBe('02');
+
+      const batchClsRes = await fetch(`${baseUrl}/classification/batch-test`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(batchClsRes.status).toBe(200);
+      const batchClsJson = (await batchClsRes.json()) as { passed: number; total: number };
+      expect(batchClsJson.total).toBe(16);
+      expect(batchClsJson.passed).toBe(16);
+
+      const simPreviewRes = await fetch(`${baseUrl}/rating/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          durationSec: 135,
+          initialChargePhp: 6.5,
+          initialIntervalSec: 60,
+          subsequentChargePhp: 6.5,
+          subsequentIntervalSec: 60,
+          connectionFeePhp: 0,
+          minimumChargePhp: 0,
+          minDurationSec: 0,
+          roundingMode: 'ceil',
+          subscriberMarkupPct: 20,
+          fixedFeePhp: 1,
+          taxPercent: 12,
+        }),
+      });
+      expect(simPreviewRes.status).toBe(200);
+      const simPreviewJson = (await simPreviewRes.json()) as {
+        baseCostCentavos: number;
+        subscriberChargeCentavos: number;
+        taxCentavos: number;
+        traceSteps: Array<[string, string]>;
+      };
+      expect(simPreviewJson.baseCostCentavos).toBe(1950);
+      expect(simPreviewJson.subscriberChargeCentavos).toBe(2440); // 19.50 * 1.2 + 1.00 = 24.40
+      expect(simPreviewJson.traceSteps.length).toBeGreaterThanOrEqual(4);
+
+      const targetPlanId = tariffData.plans[0].id;
+      const activeVer = tariffData.versions.find((v) => v.tariff_plan_id === targetPlanId && v.is_active)!;
+      const basePats = tariffData.patterns.filter((p) => p.rate_version_id === activeVer.id);
+      const todayIso = new Date().toISOString().slice(0, 10);
+
+      const impactRes = await fetch(`${baseUrl}/tariffs/impact-preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tariffPlanId: targetPlanId,
+          effectiveFrom: todayIso,
+          patterns: basePats.map((p) => ({
+            rateName: p.rate_name,
+            callType: p.call_type,
+            pattern: p.pattern,
+            priority: p.priority,
+            initialChargeCentavos: p.initial_charge_centavos,
+            initialIntervalSec: p.initial_interval_sec,
+            subsequentChargeCentavos: p.subsequent_charge_centavos,
+            subsequentIntervalSec: p.subsequent_interval_sec,
+            connectionFeeCentavos: p.connection_fee_centavos,
+            minimumChargeCentavos: p.minimum_charge_centavos ?? 0,
+            minDurationSec: p.min_duration_sec,
+            subscriberMarkupPct: p.subscriber_markup_pct + 5,
+            fixedFeeCentavos: 100,
+            roundingMode: p.rounding_mode,
+            taxPercent: p.tax_percent,
+            enabled: Boolean(p.enabled),
+          })),
+        }),
+      });
+      expect(impactRes.status).toBe(200);
+
+      const saveVerRes = await fetch(`${baseUrl}/tariffs/versions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tariffPlanId: targetPlanId,
+          effectiveFrom: todayIso,
+          note: 'Vitest version persistence test',
+          patterns: basePats.map((p) => ({
+            rateName: p.rate_name,
+            callType: p.call_type,
+            pattern: p.pattern,
+            priority: p.priority,
+            initialChargeCentavos: p.initial_charge_centavos,
+            initialIntervalSec: p.initial_interval_sec,
+            subsequentChargeCentavos: p.subsequent_charge_centavos,
+            subsequentIntervalSec: p.subsequent_interval_sec,
+            connectionFeeCentavos: p.connection_fee_centavos,
+            minimumChargeCentavos: 250,
+            minDurationSec: p.min_duration_sec,
+            subscriberMarkupPct: p.subscriber_markup_pct + 5,
+            fixedFeeCentavos: 100,
+            roundingMode: p.rounding_mode,
+            taxPercent: p.tax_percent,
+            enabled: Boolean(p.enabled),
+          })),
+        }),
+      });
+      expect(saveVerRes.status).toBe(201);
+      const saveVerJson = (await saveVerRes.json()) as { ok: boolean; versionId: number; versionName: string };
+      expect(saveVerJson.ok).toBe(true);
+      const savedPats = db
+        .prepare('SELECT minimum_charge_centavos, fixed_fee_centavos FROM digit_patterns WHERE rate_version_id = ?')
+        .all(saveVerJson.versionId) as Array<{ minimum_charge_centavos: number; fixed_fee_centavos: number }>;
+      expect(savedPats.length).toBe(basePats.length);
+      expect(savedPats[0].minimum_charge_centavos).toBe(250);
+      expect(savedPats[0].fixed_fee_centavos).toBe(100);
+
+      // PBX Systems endpoints: GET /pbx (site_timezone & 3-state coverage), POST /pbx/sites, PUT /pbx/:id
+      const createPbxSiteRes = await fetch(`${baseUrl}/pbx/sites`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          siteName: 'Cebu Branch',
+          siteCode: 'CEB',
+          pbxName: 'MiVB-CEB',
+          ipAddress: '192.168.20.10',
+          smdrPort: 1752,
+          systemId: '003',
+          softwareVersion: '10.6',
+          parserProfile: 'level2_207',
+          timezone: 'Asia/Manila',
+          homeAreaCode: '032',
+          trunkAccessCode: '9',
+          digitInputMode: 'smdr',
+        }),
+      });
+      expect(createPbxSiteRes.status).toBe(201);
+      const createdPbxSite = (await createPbxSiteRes.json()) as { siteId: number; pbxId: number };
+      expect(createdPbxSite.siteId).toBeGreaterThan(0);
+      expect(createdPbxSite.pbxId).toBeGreaterThan(0);
+
+      const updatePbxRes = await fetch(`${baseUrl}/pbx/${createdPbxSite.pbxId}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: 'MiVB-CEB-Updated',
+          siteName: 'Cebu South Branch',
+          ipAddress: '192.168.20.11',
+          smdrPort: 1753,
+          systemId: '003',
+          softwareVersion: '10.7',
+          parserProfile: 'level2_207',
+          timezone: 'Asia/Manila',
+          homeAreaCode: '032',
+          trunkAccessCode: '9',
+          digitInputMode: 'user',
+          initialReconnectSec: 8,
+          maxReconnectSec: 120,
+          collectionEnabled: false,
+        }),
+      });
+      expect(updatePbxRes.status).toBe(200);
+
+      const pbxListRes = await fetch(`${baseUrl}/pbx`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(pbxListRes.status).toBe(200);
+      const pbxListJson = (await pbxListRes.json()) as {
+        controllers: Array<{
+          id: number;
+          name: string;
+          site_name: string;
+          site_timezone: string;
+          initial_reconnect_sec: number;
+          max_reconnect_sec: number;
+          collection_enabled: number;
+        }>;
+        coverage: Record<number, Array<{ date: string; hours: Array<{ hour: number; count: number; state: string }> }>>;
+      };
+      const updatedController = pbxListJson.controllers.find((c) => c.id === createdPbxSite.pbxId);
+      expect(updatedController?.name).toBe('MiVB-CEB-Updated');
+      expect(updatedController?.site_name).toBe('Cebu South Branch');
+      expect(updatedController?.site_timezone).toBe('Asia/Manila');
+      expect(updatedController?.initial_reconnect_sec).toBe(8);
+      expect(updatedController?.max_reconnect_sec).toBe(120);
+      expect(updatedController?.collection_enabled).toBe(0);
+      expect(pbxListJson.coverage[createdPbxSite.pbxId]?.length).toBe(7);
+      expect(pbxListJson.coverage[createdPbxSite.pbxId]?.[0]?.hours.length).toBe(24);
+
+      // Reports endpoints: 25-report catalog, dynamic groupBy preview/export, and report schedule persistence
+      const repCatalogRes = await fetch(`${baseUrl}/reports/catalog`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(repCatalogRes.status).toBe(200);
+      const repCatalogJson = (await repCatalogRes.json()) as {
+        catalog: Array<{ id: string; tierLabel: string }>;
+        groupOptions: Array<{ id: string; label: string }>;
+        schedules: Array<{ id: number; enabled: number }>;
+      };
+      expect(repCatalogJson.catalog.length).toBe(25);
+      expect(repCatalogJson.groupOptions.length).toBe(12);
+
+      const repPreviewGrouped = await fetch(`${baseUrl}/reports/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportType: 'department_summary',
+          groupBy: 'dest',
+        }),
+      });
+      expect(repPreviewGrouped.status).toBe(200);
+      const repGroupedJson = (await repPreviewGrouped.json()) as {
+        groupBy: string;
+        columns: string[];
+        footer: Array<string | number> | null;
+      };
+      expect(repGroupedJson.groupBy).toBe('dest');
+      expect(repGroupedJson.columns).toContain('Margin');
+      expect(repGroupedJson.footer?.[0]).toBe('Total');
+
+      const badGroupPreview = await fetch(`${baseUrl}/reports/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reportType: 'department_summary', groupBy: 'DROP_TABLE' }),
+      });
+      expect(badGroupPreview.status).toBe(400);
+
+      const repExportRes = await fetch(`${baseUrl}/reports/generate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportType: 'cost_by_destination',
+          format: 'csv',
+          groupBy: 'dept',
+        }),
+      });
+      expect(repExportRes.status).toBe(200);
+      const repExportJson = (await repExportRes.json()) as { jobId: number; fileName: string };
+      expect(repExportJson.fileName.endsWith('.csv')).toBe(true);
+
+      const addSchedRes = await fetch(`${baseUrl}/reports/schedules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Monthly Billing Rollup',
+          reportType: 'monthly_accounting',
+          frequency: '1st of month, 06:00',
+          format: 'pdf',
+          recipients: 'billing@example.com',
+        }),
+      });
+      expect(addSchedRes.status).toBe(201);
+      const addSchedJson = (await addSchedRes.json()) as { id: number };
+
+      const toggleSchedRes = await fetch(`${baseUrl}/reports/schedules/${addSchedJson.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(toggleSchedRes.status).toBe(200);
+      const toggleSchedJson = (await toggleSchedRes.json()) as { ok: boolean; enabled: boolean };
+      expect(toggleSchedJson.enabled).toBe(false);
+
+      // Alerts endpoints: unified rules (incl. after_hours, repeated_destination, dept_spend_limit), siteId scoping, threshold edit, acknowledge-all, & afterHours call filter
+      const alertsRes = await fetch(`${baseUrl}/alerts?siteId=${createdPbxSite.siteId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(alertsRes.status).toBe(200);
+      const alertsJson = (await alertsRes.json()) as {
+        rules: Array<{ id: number; rule_type: string; threshold_value: number; matchingCount: number }>;
+        events: Array<{ id: number; acknowledged: number }>;
+        departmentSpend: Array<{ departmentId: number }>;
+      };
+      const ruleTypes = alertsJson.rules.map((r) => r.rule_type);
+      expect(ruleTypes).toContain('high_cost_centavos');
+      expect(ruleTypes).toContain('long_duration_sec');
+      expect(ruleTypes).toContain('idd_call');
+      expect(ruleTypes).toContain('after_hours');
+      expect(ruleTypes).toContain('repeated_destination');
+      expect(ruleTypes).toContain('dept_spend_limit');
+
+      const deptRule = alertsJson.rules.find((r) => r.rule_type === 'dept_spend_limit')!;
+      const updateRuleRes = await fetch(`${baseUrl}/alerts/rules/${deptRule.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, thresholdValue: 5000000 }),
+      });
+      expect(updateRuleRes.status).toBe(200);
+      const updateRuleJson = (await updateRuleRes.json()) as { ok: boolean; thresholdValue: number };
+      expect(updateRuleJson.thresholdValue).toBe(5000000);
+
+      const afterHoursCallsRes = await fetch(`${baseUrl}/calls?afterHours=1`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(afterHoursCallsRes.status).toBe(200);
+
+      const ackAllRes = await fetch(`${baseUrl}/alerts/acknowledge-all`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ siteId: createdPbxSite.siteId }),
+      });
+      expect(ackAllRes.status).toBe(200);
+      const ackAllJson = (await ackAllRes.json()) as { ok: boolean; updated: number };
+      expect(ackAllJson.ok).toBe(true);
+
+      // SMDR Collector Stream endpoint
+      const streamRes = await fetch(`${baseUrl}/smdr/stream?limit=25`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(streamRes.status).toBe(200);
+      const streamJson = (await streamRes.json()) as {
+        lines: Array<{ id: number; pbx_name: string; raw_text: string }>;
+        latestId: number;
+        collectorSummary: { total: number; enabled: number; connected: number };
+      };
+      expect(Array.isArray(streamJson.lines)).toBe(true);
+      expect(streamJson.lines.length).toBeGreaterThan(0);
+      expect(streamJson.latestId).toBeGreaterThan(0);
+
+      // Admin overview services + backup download & restore upload
+      const adminOverviewRes = await fetch(`${baseUrl}/admin/overview`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(adminOverviewRes.status).toBe(200);
+      const overviewJson = (await adminOverviewRes.json()) as {
+        services: Array<{ unit: string; fn: string; state: string; detail: string }>;
+      };
+      expect(overviewJson.services.length).toBeGreaterThanOrEqual(5);
+      expect(overviewJson.services.some((s) => s.unit === 'smdr-insight-collector')).toBe(true);
+
+      const dlBackupRes = await fetch(`${baseUrl}/admin/backup/download`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(dlBackupRes.status).toBe(200);
+      const dlBuffer = Buffer.from(await dlBackupRes.arrayBuffer());
+      expect(dlBuffer.subarray(0, 16).toString('utf8')).toBe('SQLite format 3\0');
+
+      const badRestoreFd = new FormData();
+      badRestoreFd.append('backup', new Blob(['NOT_A_DB_FILE'], { type: 'application/octet-stream' }), 'bad-backup.db');
+      const badRestoreRes = await fetch(`${baseUrl}/admin/backups/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: badRestoreFd,
+      });
+      expect(badRestoreRes.status).toBe(400);
+
+      const validRestoreFd = new FormData();
+      validRestoreFd.append(
+        'backup',
+        new Blob([dlBuffer], { type: 'application/octet-stream' }),
+        'downloaded-snapshot.db'
+      );
+      const validRestoreRes = await fetch(`${baseUrl}/admin/backups/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: validRestoreFd,
+      });
+      expect(validRestoreRes.status).toBe(200);
+      const validRestoreJson = (await validRestoreRes.json()) as {
+        ok: boolean;
+        preRestoreFileName: string;
+        counts: { calls: number; pbxSystems: number; users: number };
+      };
+      expect(validRestoreJson.ok).toBe(true);
+      expect(validRestoreJson.preRestoreFileName.endsWith('.db')).toBe(true);
+      expect(validRestoreJson.counts.pbxSystems).toBeGreaterThanOrEqual(1);
+      expect(validRestoreJson.counts.users).toBeGreaterThanOrEqual(1);
+
+      // Call outcome filter supports TOLL_DENIED and DND without 400 rejection
+      for (const outcome of ['TOLL_DENIED', 'DND']) {
+        const res = await fetch(`${baseUrl}/calls?outcome=${outcome}`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        expect(res.status).toBe(200);
+      }
+
+      // Report destinationType filter supports PRIVATE_NETWORK (and maps INTERNAL -> PRIVATE_NETWORK)
+      const privReport = buildReportDataset('detailed_calls', { destinationType: 'PRIVATE_NETWORK' });
+      const internalAliasReport = buildReportDataset('detailed_calls', { destinationType: 'INTERNAL' });
+      expect(privReport.totalCalls).toBe(internalAliasReport.totalCalls);
+      expect(privReport.totalCalls).toBeGreaterThanOrEqual(1);
+
+      // Accounting markup-preview & apply-markup both scope to the same open billing period
+      const openPeriod = db
+        .prepare("SELECT id FROM billing_periods WHERE status = 'open' ORDER BY period_code DESC LIMIT 1")
+        .get() as { id: number } | undefined;
+      if (openPeriod) {
+        const previewRes = await fetch(`${baseUrl}/accounting/markup-preview`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ periodId: openPeriod.id, callType: 'MOBILE', newMarkupPct: 22 }),
+        });
+        expect(previewRes.status).toBe(200);
+        const previewJson = (await previewRes.json()) as { callCount: number };
+
+        const applyRes = await fetch(`${baseUrl}/accounting/apply-markup`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ periodId: openPeriod.id, callType: 'MOBILE', newMarkupPct: 22 }),
+        });
+        expect(applyRes.status).toBe(200);
+        const applyJson = (await applyRes.json()) as { ok: boolean; rerated: number };
+        expect(applyJson.ok).toBe(true);
+        expect(applyJson.rerated).toBe(previewJson.callCount);
+      }
+
+      // Billing Administrator can assign PBX default tariff plan via PUT /pbx/:id/tariff-plan
+      const billingId = Number(
+        db
+          .prepare(
+            "INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES ('bill_admin', 'Billing Admin', 'billing@example.com', 'Billing Administrator', NULL, ?, 1)"
+          )
+          .run(hashPassword('BillingPass123!')).lastInsertRowid
+      );
+      const billingToken = signToken({
+        id: billingId,
+        username: 'bill_admin',
+        fullName: 'Billing Admin',
+        email: 'billing@example.com',
+        role: 'Billing Administrator',
+        departmentId: null,
+      });
+      const assignPlanRes = await fetch(`${baseUrl}/pbx/${createdPbxSite.pbxId}/tariff-plan`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${billingToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tariffPlanId: targetPlanId }),
+      });
+      expect(assignPlanRes.status).toBe(200);
+
+      // Foreign-key-safe deletion of PBX controller (with trunk group, trunk, extension) and Site (with department, cost center, employee, user reference)
+      const tgId = Number(
+        db
+          .prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type) VALUES (?, '99', 'Cebu SIP', 'public')")
+          .run(createdPbxSite.pbxId).lastInsertRowid
+      );
+      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T99', 'Channel 99')").run(
+        createdPbxSite.pbxId,
+        tgId
+      );
+      const deptId = Number(
+        db
+          .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, 'Cebu Support', 'Operations')")
+          .run(createdPbxSite.siteId).lastInsertRowid
+      );
+      const ccId = Number(
+        db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-CEB-99', 'Cebu CC', ?)").run(deptId)
+          .lastInsertRowid
+      );
+      db.prepare(
+        "INSERT INTO employees (employee_code, full_name, email, department_id, cost_center_id, site_id) VALUES ('EMP-CEB-99', 'Cebu Staff', 'ceb@example.com', ?, ?, ?)"
+      ).run(deptId, ccId, createdPbxSite.siteId);
+
+      const delPbxRes = await fetch(`${baseUrl}/pbx/${createdPbxSite.pbxId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(delPbxRes.status).toBe(200);
+
+      const delSiteRes = await fetch(`${baseUrl}/organization/sites/${createdPbxSite.siteId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(delSiteRes.status).toBe(200);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('auto-quarantines malformed SQLite database files and opens a healthy replacement', () => {
+    const corruptDir = path.join(testDataDir, 'corrupt-recovery-test');
+    const corruptDbPath = path.join(corruptDir, 'test.db');
+    const backupRoot = path.join(corruptDir, 'backups');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    fs.writeFileSync(corruptDbPath, 'NOT_A_VALID_SQLITE_DATABASE_HEADER');
+    fs.writeFileSync(`${corruptDbPath}-wal`, 'STALE_WAL_BYTES');
+
+    const recovered = openVerifiedDatabase(corruptDbPath, backupRoot);
+    try {
+      expect(recovered.pragma('quick_check', { simple: true })).toBe('ok');
+      const quarantineFolders = fs.readdirSync(backupRoot).filter((d) => d.startsWith('corrupted-'));
+      expect(quarantineFolders.length).toBe(1);
+      expect(fs.existsSync(path.join(backupRoot, quarantineFolders[0], 'test.db'))).toBe(true);
+      recovered.exec('CREATE TABLE IF NOT EXISTS health_check (id INTEGER PRIMARY KEY)');
+      recovered.prepare('INSERT INTO health_check (id) VALUES (1)').run();
+      expect((recovered.prepare('SELECT id FROM health_check').get() as { id: number }).id).toBe(1);
+    } finally {
+      recovered.close();
     }
   });
 });

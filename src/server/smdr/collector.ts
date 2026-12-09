@@ -298,11 +298,14 @@ class SmdrCollectorManager {
     if (conn.timer) clearTimeout(conn.timer);
     if (conn.socket) conn.socket.destroy();
     this.connections.delete(pbxId);
-    db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
+    if (db.open) {
+      db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
+    }
   }
 
   connectController(pbxId: number): void {
     this.disconnectController(pbxId);
+    if (!db.open) return;
     const pbx = db
       .prepare(
         'SELECT id, name, ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec FROM pbx_systems WHERE id = ?'
@@ -320,7 +323,7 @@ class SmdrCollectorManager {
     this.connections.set(pbxId, state);
 
     const openSocket = () => {
-      if (state.stopped) return;
+      if (state.stopped || !db.open) return;
       const latest = db
         .prepare('SELECT ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec FROM pbx_systems WHERE id = ?')
         .get(pbxId) as PbxRow | undefined;
@@ -335,6 +338,10 @@ class SmdrCollectorManager {
       state.buffer = '';
 
       socket.on('connect', () => {
+        if (state.stopped || !db.open) {
+          socket.destroy();
+          return;
+        }
         state.attempt = 0;
         const now = new Date().toISOString();
         db.prepare("UPDATE pbx_systems SET status = 'connected', last_connected_at = ? WHERE id = ?").run(
@@ -347,6 +354,7 @@ class SmdrCollectorManager {
       });
 
       socket.on('data', (chunk: Buffer) => {
+        if (state.stopped || !db.open) return;
         state.buffer += chunk.toString('latin1');
         // Handle fragmented TCP packets & multiple records per packet
         const lines = state.buffer.split(/\r?\n/);
@@ -362,7 +370,7 @@ class SmdrCollectorManager {
       });
 
       const scheduleReconnect = (reason: string) => {
-        if (state.stopped) return;
+        if (state.stopped || !db.open) return;
         db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
         db.prepare(
           'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'

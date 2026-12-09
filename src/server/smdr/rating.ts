@@ -11,6 +11,8 @@ export interface RatingPatternRule {
   subscriberMarkupPct: number;
   minDurationSec: number;
   connectionFeeCentavos: number;
+  minimumChargeCentavos?: number;
+  fixedFeeCentavos?: number;
   roundingMode: 'ceil' | 'proportional';
   timeBand: string;
   taxPercent: number;
@@ -35,6 +37,10 @@ export interface RatingTrace {
   totalSubscriberWithTaxCentavos: number;
 }
 
+function fmtPhpCentavos(centavos: number): string {
+  return `₱${(centavos / 100).toFixed(2)}`;
+}
+
 export function calculateChargeFromRule(params: {
   durationSec: number;
   initialChargeCentavos: number;
@@ -46,22 +52,40 @@ export function calculateChargeFromRule(params: {
   roundingMode: 'ceil' | 'proportional';
   taxPercent: number;
   minDurationSec?: number;
+  minimumChargeCentavos?: number;
+  fixedFeeCentavos?: number;
 }): {
   baseCostCentavos: number;
   subscriberChargeCentavos: number;
   taxCentavos: number;
   subsequentUnitsDisplay: string;
   subsequentCostCentavos: number;
+  minimumAdjustmentCentavos: number;
+  markupAmountCentavos: number;
+  fixedFeeCentavos: number;
+  traceSteps: Array<[string, string]>;
 } {
+  const traceSteps: Array<[string, string]> = [];
   if (params.durationSec <= 0 || (params.minDurationSec && params.durationSec < params.minDurationSec)) {
+    traceSteps.push([
+      `Duration ${params.durationSec}s is below the minimum of ${params.minDurationSec || 1}s to cost`,
+      fmtPhpCentavos(0),
+    ]);
+    traceSteps.push(['Billed price', fmtPhpCentavos(0)]);
     return {
       baseCostCentavos: 0,
       subscriberChargeCentavos: 0,
       taxCentavos: 0,
       subsequentUnitsDisplay: '0',
       subsequentCostCentavos: 0,
+      minimumAdjustmentCentavos: 0,
+      markupAmountCentavos: 0,
+      fixedFeeCentavos: 0,
+      traceSteps,
     };
   }
+
+  traceSteps.push([`Initial interval of ${params.initialIntervalSec}s`, fmtPhpCentavos(params.initialChargeCentavos)]);
 
   const remainingSec = Math.max(0, params.durationSec - params.initialIntervalSec);
   let subsequentCostCentavos = 0;
@@ -72,6 +96,10 @@ export function calculateChargeFromRule(params: {
       const units = Math.ceil(remainingSec / params.subsequentIntervalSec);
       subsequentUnitsDisplay = String(units);
       subsequentCostCentavos = units * params.subsequentChargeCentavos;
+      traceSteps.push([
+        `${remainingSec}s remaining, ceil(${remainingSec} / ${params.subsequentIntervalSec}) = ${units} intervals × ${fmtPhpCentavos(params.subsequentChargeCentavos)}`,
+        fmtPhpCentavos(subsequentCostCentavos),
+      ]);
     } else {
       // Integer rational multiplication before rounding to centavos
       const exactUnits = remainingSec / params.subsequentIntervalSec;
@@ -79,17 +107,48 @@ export function calculateChargeFromRule(params: {
       subsequentCostCentavos = Math.round(
         (remainingSec * params.subsequentChargeCentavos) / params.subsequentIntervalSec
       );
+      traceSteps.push([
+        `${remainingSec}s remaining, proportional: ${remainingSec} / ${params.subsequentIntervalSec} = ${subsequentUnitsDisplay} intervals × ${fmtPhpCentavos(params.subsequentChargeCentavos)}`,
+        fmtPhpCentavos(subsequentCostCentavos),
+      ]);
     }
+  } else {
+    traceSteps.push([`0s remaining after initial interval`, fmtPhpCentavos(0)]);
   }
 
-  const baseCostCentavos =
+  if (params.connectionFeeCentavos > 0) {
+    traceSteps.push(['Connection fee', fmtPhpCentavos(params.connectionFeeCentavos)]);
+  }
+
+  let baseCostCentavos =
     params.connectionFeeCentavos + params.initialChargeCentavos + subsequentCostCentavos;
 
-  const subscriberChargeCentavos = Math.round(
-    (baseCostCentavos * (100 + params.subscriberMarkupPct)) / 100
-  );
+  let minimumAdjustmentCentavos = 0;
+  if (params.minimumChargeCentavos && baseCostCentavos < params.minimumChargeCentavos) {
+    minimumAdjustmentCentavos = params.minimumChargeCentavos - baseCostCentavos;
+    baseCostCentavos = params.minimumChargeCentavos;
+    traceSteps.push(['Raised to minimum charge', fmtPhpCentavos(baseCostCentavos)]);
+  }
 
+  traceSteps.push(['Provider cost', fmtPhpCentavos(baseCostCentavos)]);
+
+  const markupSubtotal = Math.round((baseCostCentavos * (100 + params.subscriberMarkupPct)) / 100);
+  const markupAmountCentavos = markupSubtotal - baseCostCentavos;
+  if (params.subscriberMarkupPct > 0 || markupAmountCentavos > 0) {
+    traceSteps.push([`Markup ${params.subscriberMarkupPct}%`, fmtPhpCentavos(markupAmountCentavos)]);
+  }
+
+  const fixedFeeCentavos = params.fixedFeeCentavos ?? 0;
+  if (fixedFeeCentavos > 0) {
+    traceSteps.push(['Fixed fee per call', fmtPhpCentavos(fixedFeeCentavos)]);
+  }
+
+  const subscriberChargeCentavos = markupSubtotal + fixedFeeCentavos;
   const taxCentavos = Math.round((subscriberChargeCentavos * params.taxPercent) / 100);
+  if (params.taxPercent > 0 || taxCentavos > 0) {
+    traceSteps.push([`VAT ${params.taxPercent}%`, fmtPhpCentavos(taxCentavos)]);
+  }
+  traceSteps.push(['Billed price (incl. VAT)', fmtPhpCentavos(subscriberChargeCentavos + taxCentavos)]);
 
   return {
     baseCostCentavos,
@@ -97,6 +156,10 @@ export function calculateChargeFromRule(params: {
     taxCentavos,
     subsequentUnitsDisplay,
     subsequentCostCentavos,
+    minimumAdjustmentCentavos,
+    markupAmountCentavos,
+    fixedFeeCentavos,
+    traceSteps,
   };
 }
 
@@ -256,6 +319,8 @@ export function rateClassifiedCall(params: {
     roundingMode: matched.roundingMode,
     taxPercent: matched.taxPercent,
     minDurationSec: matched.minDurationSec,
+    minimumChargeCentavos: matched.minimumChargeCentavos,
+    fixedFeeCentavos: matched.fixedFeeCentavos,
   });
 
   const baseTax = Math.round((calc.baseCostCentavos * matched.taxPercent) / 100);

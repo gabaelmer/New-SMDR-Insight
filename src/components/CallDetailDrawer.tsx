@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { Copy, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
@@ -25,6 +25,7 @@ interface CallLegItem {
   raw_text: string;
   record_length: number;
   source_type: string;
+  received_at?: string;
   parsed_fields_json: string;
   diagnostics_json: string;
 }
@@ -40,11 +41,39 @@ interface ChargeItem {
   rated_at: string;
 }
 
+interface ParsedFieldItem {
+  name: string;
+  label: string;
+  start: number;
+  end: number;
+  rawSlice: string;
+  value: string;
+}
+
+function buildRuler(length: number): string {
+  const len = Math.max(length, 80);
+  let tens = '';
+  let ones = '';
+  for (let i = 0; i < len; i++) {
+    if (i % 10 === 0) {
+      tens += String(Math.floor(i / 10) % 10);
+    } else if (i % 5 === 0) {
+      tens += '+';
+    } else {
+      tens += ' ';
+    }
+    ones += String(i % 10);
+  }
+  return `${tens}\n${ones}`;
+}
+
 export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
-  const [tab, setTab] = useState<'overview' | 'timeline' | 'accounting' | 'raw' | 'fields' | 'diagnostics'>('overview');
+  const [tab, setTab] = useState<'overview' | 'timeline' | 'accounting' | 'raw' | 'fields' | 'diagnostics' | 'lifecycle'>('overview');
   const [data, setData] = useState<{ call: CallRecordRow; legs: CallLegItem[]; charges: ChargeItem[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [highlightField, setHighlightField] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!callId) {
@@ -55,6 +84,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
     let cancelled = false;
     setLoading(true);
     setErrorMsg('');
+    setHighlightField(null);
     setTab('overview');
     apiFetch<{ call: CallRecordRow; legs: CallLegItem[]; charges: ChargeItem[] }>(`/api/v1/calls/${callId}`)
       .then((res) => {
@@ -96,14 +126,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
 
   const firstLeg = data?.legs[0];
   const parsedFields = firstLeg
-    ? safeJsonParse<Array<{
-        name: string;
-        label: string;
-        start: number;
-        end: number;
-        rawSlice: string;
-        value: string;
-      }>>(firstLeg.parsed_fields_json, [])
+    ? safeJsonParse<ParsedFieldItem[]>(firstLeg.parsed_fields_json, [])
     : [];
   const diagnostics = firstLeg ? safeJsonParse<string[]>(firstLeg.diagnostics_json, []) : [];
   const latestCharge = data?.charges[0];
@@ -118,9 +141,37 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
       } | null>(latestCharge.trace_json, null)
     : null;
 
+  const activeHighlight = parsedFields.find((f) => f.name === highlightField) ?? null;
+
+  async function handleCopyRaw(leg: CallLegItem) {
+    try {
+      await navigator.clipboard.writeText(leg.raw_text);
+      setCopiedId(leg.id);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  function renderRawHighlighted(rawText: string, range: ParsedFieldItem | null) {
+    if (!range || range.start < 0 || range.end <= range.start || range.start >= rawText.length) {
+      return rawText;
+    }
+    const before = rawText.slice(0, range.start);
+    const hit = rawText.slice(range.start, range.end);
+    const after = rawText.slice(range.end);
+    return (
+      <>
+        <span>{before}</span>
+        <mark className="raw-smdr-mark">{hit}</mark>
+        <span>{after}</span>
+      </>
+    );
+  }
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-sm flex justify-end"
+      className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[4px] flex justify-end"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -139,41 +190,42 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
           </div>
           <button
             onClick={onClose}
-            className="glass-btn-secondary p-2 rounded-xl"
+            className="glass-btn-secondary p-2"
             aria-label="Close detail"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 flex items-center gap-1.5 overflow-x-auto">
-          {(
-            [
-              ['overview', 'Overview'],
-              ['timeline', `Call Timeline (${data?.legs.length ?? 0})`],
-              ['accounting', 'Accounting'],
-              ['raw', 'Raw SMDR'],
-              ['fields', 'Parsed Fields'],
-              ['diagnostics', 'Diagnostics'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                tab === id
-                  ? 'glass-btn-primary'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
+          <div className="glass-seg">
+            {(
+              [
+                ['overview', 'Overview'],
+                ['timeline', `Timeline (${data?.legs.length ?? 0})`],
+                ['accounting', 'Accounting'],
+                ['raw', 'Raw SMDR'],
+                ['fields', 'Parsed Fields'],
+                ['diagnostics', 'Diagnostics'],
+                ['lifecycle', 'Lifecycle'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-selected={tab === id}
+                onClick={() => setTab(id)}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6">
           {errorMsg ? (
-            <div className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-xl px-4 py-3 text-sm">
+            <div className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm">
               {errorMsg}
             </div>
           ) : loading || !data ? (
@@ -182,7 +234,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
             <>
               {tab === 'overview' && (
                 <div className="space-y-5">
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-4 glass-subsurface border rounded-xl p-4">
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-4 glass-subsurface border rounded-[14px] p-4">
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Calling Party</div>
                       <div className="text-sm font-mono font-medium mt-0.5">{data.call.calling_party}</div>
@@ -220,7 +272,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
                     </div>
                   </div>
 
-                  <div className="glass-subsurface border rounded-xl p-4 space-y-2 text-sm">
+                  <div className="glass-subsurface border rounded-[14px] p-4 space-y-2 text-sm">
                     <div className="font-semibold text-slate-900 dark:text-slate-100">Classification & Correlation</div>
                     <p className="text-slate-600 dark:text-slate-300 text-xs">{data.call.classification_reason}</p>
                     <div className="grid grid-cols-2 gap-2 pt-2 text-xs text-slate-500 dark:text-slate-400">
@@ -238,7 +290,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
               {tab === 'timeline' && (
                 <div className="space-y-3">
                   {data.legs.map((leg, i) => (
-                    <div key={leg.id} className="glass-subsurface border rounded-xl p-4">
+                    <div key={leg.id} className="glass-subsurface border rounded-[14px] p-4">
                       <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
                         <span>Leg {i + 1} · Seq {leg.call_sequence_id || '1'} · {leg.parser_profile}</span>
                         <span className="font-mono tabular-nums">{formatTimestamp(leg.started_at)}</span>
@@ -261,7 +313,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
               {tab === 'accounting' && (
                 <div className="space-y-4">
                   {latestCharge ? (
-                    <div className="glass-subsurface border rounded-xl p-4 space-y-3 text-sm">
+                    <div className="glass-subsurface border rounded-[14px] p-4 space-y-3 text-sm">
                       <div className="flex justify-between">
                         <span className="text-slate-500 dark:text-slate-400">Tariff Plan</span>
                         <span className="font-medium">{latestCharge.tariff_plan_name || 'Default'}</span>
@@ -308,21 +360,62 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
 
               {tab === 'raw' && (
                 <div className="space-y-4">
+                  {parsedFields.length > 0 && (
+                    <div className="glass-subsurface border rounded-[14px] p-3 space-y-2">
+                      <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Hover or click a field to highlight fixed-width byte offsets:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {parsedFields.map((f) => {
+                          const active = highlightField === f.name;
+                          return (
+                            <button
+                              key={f.name}
+                              type="button"
+                              onMouseEnter={() => setHighlightField(f.name)}
+                              onClick={() => setHighlightField(active ? null : f.name)}
+                              className={`px-2 py-1 text-[11px] font-mono rounded-lg border transition-colors whitespace-nowrap ${
+                                active
+                                  ? 'glass-btn-primary border-transparent'
+                                  : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
+                              }`}
+                            >
+                              {f.label} ({f.start}:{f.end})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {data.legs.map((leg, i) => (
                     <div key={leg.id} className="space-y-1.5">
-                      <div className="text-xs text-slate-500 dark:text-slate-400">
-                        Leg {i + 1} · Raw Record #{leg.raw_record_id} · Length: {leg.record_length} chars
+                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                        <span>
+                          Leg {i + 1} · Raw Record #{leg.raw_record_id} · Length: {leg.record_length} chars
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyRaw(leg)}
+                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedId === leg.id ? 'Copied' : 'Copy Record'}</span>
+                        </button>
                       </div>
-                      <pre className="p-3 rounded-xl bg-slate-950/90 text-teal-300 text-xs font-mono overflow-x-auto whitespace-pre border border-white/10">
-                        {leg.raw_text}
-                      </pre>
+                      <div className="raw-smdr-block text-slate-900 dark:text-slate-100">
+                        <span className="block text-slate-400 dark:text-slate-500 select-none pb-1 border-b border-slate-300/40 dark:border-white/10 mb-1.5">
+                          {buildRuler(leg.record_length)}
+                        </span>
+                        <div>{i === 0 ? renderRawHighlighted(leg.raw_text, activeHighlight) : leg.raw_text}</div>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
 
               {tab === 'fields' && (
-                <div className="glass-subsurface border rounded-xl overflow-hidden">
+                <div className="glass-subsurface border rounded-[14px] overflow-hidden">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface border-b text-slate-500 dark:text-slate-400">
                       <tr>
@@ -334,7 +427,14 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
                     </thead>
                     <tbody className="divide-y divide-slate-200/60 dark:divide-white/10">
                       {parsedFields.map((f) => (
-                        <tr key={f.name}>
+                        <tr
+                          key={f.name}
+                          onClick={() => {
+                            setHighlightField(f.name);
+                            setTab('raw');
+                          }}
+                          className="cursor-pointer hover:bg-white/45 dark:hover:bg-white/5 transition-colors"
+                        >
                           <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100">{f.label}</td>
                           <td className="px-3 py-2 font-mono tabular-nums text-slate-500 dark:text-slate-400">
                             {f.start}:{f.end}
@@ -352,7 +452,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
 
               {tab === 'diagnostics' && (
                 <div className="space-y-3 text-xs">
-                  <div className="glass-subsurface border rounded-xl p-4 space-y-2">
+                  <div className="glass-subsurface border rounded-[14px] p-4 space-y-2">
                     <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">Parser Diagnostics</div>
                     {diagnostics.length === 0 ? (
                       <p className="text-slate-500 dark:text-slate-400">No warnings reported during fixed-width parsing.</p>
@@ -364,6 +464,40 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
                       </ul>
                     )}
                   </div>
+                </div>
+              )}
+
+              {tab === 'lifecycle' && (
+                <div className="glass-subsurface border rounded-[14px] p-5">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-4">
+                    Processing & Rating Audit Trail
+                  </div>
+                  <ol className="smdr-tl text-xs">
+                    <li>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">1. Received by Collector</div>
+                      <div className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
+                        Source: {firstLeg?.source_type || 'tcp'} · {formatTimestamp(firstLeg?.received_at || data.call.started_at)} · Raw #{firstLeg?.raw_record_id ?? '—'}
+                      </div>
+                    </li>
+                    <li>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">2. Fixed-Width Profile Parsed</div>
+                      <div className="text-slate-600 dark:text-slate-400 mt-0.5">
+                        Profile: <span className="font-mono">{firstLeg?.parser_profile || 'level2_207'}</span> · {parsedFields.length} fields extracted · {data.call.leg_count} leg(s) correlated
+                      </div>
+                    </li>
+                    <li>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">3. Philippine Number Classified</div>
+                      <div className="text-slate-600 dark:text-slate-400 mt-0.5">
+                        {data.call.direction} · {data.call.destination_type} · {data.call.classification_reason}
+                      </div>
+                    </li>
+                    <li>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">4. Tariff Rated & Priced</div>
+                      <div className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
+                        Status: {data.call.billing_status} · Base {formatPhp(data.call.base_cost_centavos)} · Charge {formatPhp(data.call.subscriber_charge_centavos)} · Rated {latestCharge ? formatTimestamp(latestCharge.rated_at) : '—'}
+                      </div>
+                    </li>
+                  </ol>
                 </div>
               )}
             </>

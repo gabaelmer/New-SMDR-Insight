@@ -26,6 +26,21 @@ export interface UiThemeSettings {
   updatedAt: string | null;
 }
 
+export interface CallFilterPreset {
+  direction?: string;
+  destinationType?: string;
+  billingStatus?: string;
+  outcome?: string;
+  search?: string;
+  searchField?: 'any' | 'ext' | 'party' | 'emp' | 'acct' | 'cid';
+  searchOp?: 'contains' | 'starts' | 'ends' | 'exact';
+  startDate?: string;
+  endDate?: string;
+  minDur?: number;
+  minCost?: number;
+  afterHours?: boolean;
+}
+
 export interface CallRecordRow {
   id: number;
   correlation_key: string;

@@ -15,6 +15,7 @@ REPO_BRANCH="${SMDR_BRANCH:-}"
 APP_PORT="${PORT:-3000}"
 SERVER_DOMAIN="${SMDR_DOMAIN:-}"
 ENABLE_NGINX=1
+UPGRADE_MODE=0
 
 APP_BASE="/opt/smdr-insight"
 APP_DIR="${APP_BASE}/app"
@@ -66,6 +67,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --upgrade)
+      UPGRADE_MODE=1
       shift
       ;;
     -h|--help)
@@ -115,8 +117,8 @@ if [[ -z "${LOCAL_SRC_DIR}" && -f "${PWD}/package.json" && -f "${PWD}/server.ts"
   LOCAL_SRC_DIR="${PWD}"
 fi
 
-# If no --repo was passed and no local checkout exists, default to the official GitHub repo
-if [[ -z "${REPO_URL}" && -z "${LOCAL_SRC_DIR}" ]]; then
+# In --upgrade mode (or when no local checkout exists), pull from GitHub unless --repo was set
+if [[ -z "${REPO_URL}" && ( "${UPGRADE_MODE}" -eq 1 || -z "${LOCAL_SRC_DIR}" ) ]]; then
   REPO_URL="${DEFAULT_REPO_URL}"
 fi
 
@@ -270,7 +272,11 @@ fi
 
 chown -R smdr-insight:smdr-insight "${APP_BASE}" "${DATA_DIR}" "${LOG_DIR}" "${ETC_DIR}"
 
+NODE_BIN="$(command -v node)"
 cp packaging/systemd/smdr-insight.service /etc/systemd/system/smdr-insight.service
+if [[ -n "${NODE_BIN}" && "${NODE_BIN}" != "/usr/bin/node" ]]; then
+  sed -i "s|^ExecStart=/usr/bin/node |ExecStart=${NODE_BIN} |" /etc/systemd/system/smdr-insight.service
+fi
 cp packaging/systemd/smdr-insight-backup.service /etc/systemd/system/smdr-insight-backup.service
 cp packaging/systemd/smdr-insight-backup.timer /etc/systemd/system/smdr-insight-backup.timer
 

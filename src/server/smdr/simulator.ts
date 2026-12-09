@@ -187,12 +187,23 @@ export function buildSampleCallSet(now = new Date()): Array<{ profile: string; r
 export function startSmdrSimulator(): Promise<number> {
   if (server) return Promise.resolve(SIMULATOR_PORT);
   return new Promise((resolve) => {
-    server = net.createServer((socket) => {
+    const srv = net.createServer((socket) => {
       clients.add(socket);
       socket.on('close', () => clients.delete(socket));
       socket.on('error', () => clients.delete(socket));
     });
-    server.listen(SIMULATOR_PORT, '127.0.0.1', () => {
+    const onStartupError = (err: Error) => {
+      console.warn(`[SMDR Simulator] Unable to bind 127.0.0.1:${SIMULATOR_PORT}: ${err.message}`);
+      if (server === srv) server = null;
+      resolve(SIMULATOR_PORT);
+    };
+    srv.once('error', onStartupError);
+    server = srv;
+    srv.listen(SIMULATOR_PORT, '127.0.0.1', () => {
+      srv.removeListener('error', onStartupError);
+      srv.on('error', (err) => {
+        console.warn('[SMDR Simulator] Socket server error:', err.message);
+      });
       resolve(SIMULATOR_PORT);
     });
   });

@@ -104,6 +104,8 @@ function getRatingPatternsForController(pbxId: number, trunkNumber: string | nul
               subscriber_markup_pct as subscriberMarkupPct,
               min_duration_sec as minDurationSec,
               connection_fee_centavos as connectionFeeCentavos,
+              minimum_charge_centavos as minimumChargeCentavos,
+              fixed_fee_centavos as fixedFeeCentavos,
               rounding_mode as roundingMode,
               time_band as timeBand,
               tax_percent as taxPercent,
@@ -366,7 +368,12 @@ export function processAndCorrelateParsedLeg(params: {
         params.pbxId,
         classification.destinationType,
         newTotalDuration,
-        rateResult.subscriberChargeCentavos
+        rateResult.subscriberChargeCentavos,
+        {
+          direction: classification.direction,
+          startedAtIso: minStart,
+          targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
+        }
       );
     } else {
       db.prepare(
@@ -456,8 +463,19 @@ export function processAndCorrelateParsedLeg(params: {
       JSON.stringify(rateResult)
     );
 
-    // Evaluate Alert Rules (High Cost, Long Duration, IDD Calls)
-    evaluateAlertsForCall(logicalCallId, params.pbxId, classification.destinationType, durationSec, rateResult.subscriberChargeCentavos);
+    // Evaluate Alert Rules (High Cost, Long Duration, IDD Calls, After Hours, Repeated Destination)
+    evaluateAlertsForCall(
+      logicalCallId,
+      params.pbxId,
+      classification.destinationType,
+      durationSec,
+      rateResult.subscriberChargeCentavos,
+      {
+        direction: classification.direction,
+        startedAtIso,
+        targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
+      }
+    );
   }
 
   const legInsert = db
@@ -505,12 +523,28 @@ export function processAndCorrelateParsedLeg(params: {
   return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
 }
 
+function isAfterHoursIso(startedAtIso: string): boolean {
+  const m = startedAtIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const weekday = new Date(Date.UTC(year, month, day)).getUTCDay();
+  return weekday === 0 || weekday === 6 || hour < 7 || hour >= 20;
+}
+
 function evaluateAlertsForCall(
   logicalCallId: number,
   pbxId: number,
   destinationType: string,
   durationSec: number,
-  chargeCentavos: number
+  chargeCentavos: number,
+  context?: {
+    direction?: string;
+    startedAtIso?: string;
+    targetNumber?: string | null;
+  }
 ): void {
   const rules = db.prepare('SELECT id, name, rule_type, threshold_value, severity FROM alert_rules WHERE enabled = 1').all() as Array<{
     id: number;
@@ -519,6 +553,9 @@ function evaluateAlertsForCall(
     threshold_value: number;
     severity: string;
   }>;
+
+  const isOutbound = context?.direction === 'OUTBOUND';
+  const targetNum = context?.targetNumber?.trim() || '';
 
   for (const r of rules) {
     const existingAlert = db
@@ -559,6 +596,37 @@ function evaluateAlertsForCall(
         r.name,
         `International IDD call #${logicalCallId} detected (${durationSec}s).`
       );
+    } else if (r.rule_type === 'after_hours' && isOutbound && context?.startedAtIso && isAfterHoursIso(context.startedAtIso)) {
+      db.prepare(
+        'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(
+        r.id,
+        pbxId,
+        logicalCallId,
+        r.severity,
+        r.name,
+        `Outside business hours outbound call #${logicalCallId} at ${context.startedAtIso.replace('T', ' ').slice(0, 16)}.`
+      );
+    } else if (r.rule_type === 'repeated_destination' && isOutbound && targetNum && r.threshold_value >= 2) {
+      const cntRow = db
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM logical_calls
+           WHERE pbx_id = ? AND direction = 'OUTBOUND'
+             AND COALESCE(NULLIF(TRIM(normalized_number), ''), NULLIF(TRIM(dialed_digits), ''), called_party) = ?`
+        )
+        .get(pbxId, targetNum) as { cnt: number };
+      if ((cntRow?.cnt ?? 0) >= r.threshold_value) {
+        db.prepare(
+          'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run(
+          r.id,
+          pbxId,
+          logicalCallId,
+          r.severity,
+          r.name,
+          `Destination ${targetNum} called ${cntRow.cnt} times (threshold ${r.threshold_value}).`
+        );
+      }
     }
   }
 }

@@ -1,5 +1,5 @@
-import { RefreshCw, Upload } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { Check, Copy, Pause, Play, RefreshCw, Terminal, Upload, Zap } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
 
@@ -28,6 +28,27 @@ interface RawRecord {
   parse_status: string;
 }
 
+interface StreamRecord {
+  id: number;
+  pbx_id: number;
+  pbx_name: string;
+  received_at: string;
+  source_type: string;
+  parse_status: string;
+  detected_profile: string | null;
+  record_length: number;
+  raw_text: string;
+}
+
+interface StreamPayload {
+  lines: StreamRecord[];
+  latestId: number;
+  spoolSizeBytes: number;
+  spoolFiles: number;
+  collectorSummary: { total: number; enabled: number; connected: number };
+  simulator: { listening: boolean; port: number; connectedClients: number };
+}
+
 interface ProfileSpec {
   code: string;
   name: string;
@@ -44,18 +65,49 @@ interface ControllerOption {
   parser_profile: string;
 }
 
+function buildByteRuler(length: number) {
+  let tens = '';
+  let ones = '';
+  const total = Math.max(length, 60);
+  for (let i = 0; i < total; i++) {
+    tens += i % 10 === 0 ? String(Math.floor(i / 10) % 10) : ' ';
+    ones += String(i % 10);
+  }
+  return { tens, ones };
+}
+
+function formatStreamTime(iso: string): string {
+  const m = iso.match(/(\d{2}:\d{2}:\d{2})/);
+  if (m) return m[1];
+  const dt = new Date(iso);
+  return Number.isNaN(dt.getTime()) ? iso : dt.toTimeString().slice(0, 8);
+}
+
 export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
+  const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>('raw');
   const [errors, setErrors] = useState<QuarantineError[]>([]);
   const [rawRecords, setRawRecords] = useState<RawRecord[]>([]);
   const [profiles, setProfiles] = useState<ProfileSpec[]>([]);
   const [controllers, setControllers] = useState<ControllerOption[]>([]);
   const [selectedProfile, setSelectedProfile] = useState('level2_207');
+  const [selectedRawId, setSelectedRawId] = useState<number | null>(null);
+  const [hoverField, setHoverField] = useState<string | null>(null);
+  const [copiedRaw, setCopiedRaw] = useState(false);
   const [pasteContent, setPasteContent] = useState('');
   const [importPbxId, setImportPbxId] = useState('1');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Collector stream state synced with /api/v1/smdr/stream
+  const [streamLines, setStreamLines] = useState<StreamRecord[]>([]);
+  const [streamMeta, setStreamMeta] = useState<Omit<StreamPayload, 'lines' | 'latestId'> | null>(null);
+  const [streamRunning, setStreamRunning] = useState(true);
+  const [streamPbxFilter, setStreamPbxFilter] = useState('all');
+  const [burstSending, setBurstSending] = useState(false);
+  const latestStreamIdRef = useRef<number>(0);
+  const streamBoxRef = useRef<HTMLDivElement | null>(null);
 
   async function loadData() {
     setLoading(true);
@@ -70,6 +122,11 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       setRawRecords(errRes.rawRecords);
       setProfiles(profRes.profiles);
       setControllers(pbxRes.controllers);
+      if (errRes.rawRecords.length > 0) {
+        setSelectedRawId((prev) =>
+          prev && errRes.rawRecords.some((r) => r.id === prev) ? prev : errRes.rawRecords[0].id
+        );
+      }
       if (pbxRes.controllers.length > 0 && !pbxRes.controllers.some((c) => String(c.id) === importPbxId)) {
         setImportPbxId(String(pbxRes.controllers[0].id));
       }
@@ -80,9 +137,85 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
     }
   }
 
+  async function loadStream(incremental = false) {
+    try {
+      const params = new URLSearchParams({ limit: '80' });
+      if (streamPbxFilter !== 'all') params.set('pbxId', streamPbxFilter);
+      if (incremental && latestStreamIdRef.current > 0) {
+        params.set('sinceId', String(latestStreamIdRef.current));
+      }
+      const res = await apiFetch<StreamPayload>(`/api/v1/smdr/stream?${params.toString()}`);
+      setStreamMeta({
+        spoolSizeBytes: res.spoolSizeBytes,
+        spoolFiles: res.spoolFiles,
+        collectorSummary: res.collectorSummary,
+        simulator: res.simulator,
+      });
+      if (res.latestId > latestStreamIdRef.current) {
+        latestStreamIdRef.current = res.latestId;
+      }
+      if (incremental) {
+        if (res.lines.length > 0) {
+          setStreamLines((prev) => [...prev, ...res.lines].slice(-120));
+          requestAnimationFrame(() => {
+            if (streamBoxRef.current) {
+              streamBoxRef.current.scrollTop = streamBoxRef.current.scrollHeight;
+            }
+          });
+        }
+      } else {
+        latestStreamIdRef.current = res.latestId;
+        setStreamLines(res.lines);
+        requestAnimationFrame(() => {
+          if (streamBoxRef.current) {
+            streamBoxRef.current.scrollTop = streamBoxRef.current.scrollHeight;
+          }
+        });
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load collector stream');
+    }
+  }
+
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (subTab !== 'stream') return;
+    latestStreamIdRef.current = 0;
+    loadStream(false);
+    if (!streamRunning) return;
+    const timer = setInterval(() => {
+      loadStream(true);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [subTab, streamRunning, streamPbxFilter]);
+
+  async function handleEmitBurst() {
+    setBurstSending(true);
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ sentCount: number; activeSockets: number }>('/api/v1/simulator/burst', {
+        method: 'POST',
+        body: JSON.stringify({ fragmented: false }),
+      });
+      setNotice(
+        res.activeSockets > 0
+          ? `Sent ${res.sentCount} sample SMDR records over live TCP stream.`
+          : `No active TCP collector sockets connected to simulator port.`
+      );
+      setTimeout(() => {
+        loadStream(true);
+        loadData();
+      }, 250);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to emit sample SMDR burst');
+    } finally {
+      setBurstSending(false);
+    }
+  }
 
   async function handleImportPaste(e: FormEvent) {
     e.preventDefault();
@@ -145,20 +278,34 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
     }
   }
 
-  const activeSpec = profiles.find((p) => p.code === selectedProfile);
+  async function handleCopyRaw(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedRaw(true);
+      setTimeout(() => setCopiedRaw(false), 1800);
+    } catch {
+      setNotice('Copy to clipboard unavailable.');
+    }
+  }
+
+  const activeSpec = profiles.find((p) => p.code === selectedProfile) ?? profiles[0] ?? null;
+  const selectedRaw = rawRecords.find((r) => r.id === selectedRawId) ?? rawRecords[0] ?? null;
+  const inspectSpec =
+    profiles.find((p) => p.code === (selectedRaw?.detected_profile || selectedProfile)) ?? activeSpec;
+  const hoveredSpec = inspectSpec?.fields.find((f) => f.name === hoverField) ?? null;
 
   if (loading && profiles.length === 0) {
-    return <div className="text-xs text-slate-600 dark:text-slate-400">Loading SMDR inspector & parser diagnostics...</div>;
+    return <div className="text-xs text-slate-600 dark:text-slate-400">Loading SMDR inspector &amp; parser diagnostics...</div>;
   }
 
   if (errorMsg && profiles.length === 0) {
     return (
-      <div className="glass-panel rounded-2xl p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
         <span>{errorMsg}</span>
         <button
           type="button"
           onClick={loadData}
-          className="glass-btn-secondary px-3 py-1.5 rounded-xl font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
+          className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
         </button>
@@ -166,104 +313,449 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
     );
   }
 
+  const unresolvedCount = errors.filter((e) => !e.resolved).length;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
             SMDR Inspector &amp; Parser Diagnostics
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Immutable raw fixed-width captures, quarantined record recovery, historical imports, and documented MiVB field layouts
+            Immutable raw fixed-width captures, interactive byte-ruler slicing, quarantined recovery, and live collector stream
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadData}
-          className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Stream</span>
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="glass-seg" role="tablist" aria-label="SMDR Inspector sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'raw'}
+              onClick={() => setSubTab('raw')}
+              className="glass-seg-btn text-slate-700 dark:text-slate-300"
+            >
+              Raw vs Parsed
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'quarantine'}
+              onClick={() => setSubTab('quarantine')}
+              className="glass-seg-btn text-slate-700 dark:text-slate-300"
+            >
+              Quarantine ({unresolvedCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'stream'}
+              onClick={() => setSubTab('stream')}
+              className="glass-seg-btn text-slate-700 dark:text-slate-300"
+            >
+              Collector Stream
+            </button>
+            {canManageSmdr && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'import'}
+                onClick={() => setSubTab('import')}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                Import Capture
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'map'}
+              onClick={() => setSubTab('map')}
+              className="glass-seg-btn text-slate-700 dark:text-slate-300"
+            >
+              Field Offset Map
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              loadData();
+              if (subTab === 'stream') loadStream(false);
+            }}
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-xl text-slate-900 dark:text-slate-100">
+        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
 
-      {/* Historical SMDR File Import */}
-      {canManageSmdr && (
-      <div className="glass-panel rounded-2xl p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold">Import Historical SMDR Capture</h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Upload `.smdr` / `.log` capture files or paste raw fixed-width lines without trimming spaces
-            </p>
+      {subTab === 'raw' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Recent Raw Captures</h2>
+              <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{rawRecords.length} lines</span>
+            </div>
+            <div className="max-h-[540px] overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
+              {rawRecords.length === 0 ? (
+                <div className="p-6 text-center text-slate-500 dark:text-slate-400">
+                  No raw SMDR captures recorded yet.
+                </div>
+              ) : (
+                rawRecords.map((r) => {
+                  const selected = selectedRaw?.id === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedRawId(r.id);
+                        setHoverField(null);
+                      }}
+                      style={selected ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                      className={`w-full text-left px-4 py-2.5 space-y-1 transition-colors ${
+                        selected ? 'text-slate-950 dark:text-white' : 'hover:bg-[var(--glass-hover)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          #{r.id} · {r.pbx_name}
+                        </span>
+                        <span>{r.record_length} chars</span>
+                      </div>
+                      <div className="text-[11px] font-mono truncate text-slate-700 dark:text-slate-300">
+                        {r.raw_text}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-2 text-xs">
-            <select
-              value={importPbxId}
-              onChange={(e) => setImportPbxId(e.target.value)}
-              className="glass-input px-2.5 py-1.5 rounded-xl"
-            >
-              {controllers.map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name} (Area {c.home_area_code})
-                </option>
-              ))}
-            </select>
-            <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl cursor-pointer font-medium whitespace-nowrap">
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload File</span>
-              <input
-                type="file"
-                accept=".txt,.log,.smdr"
-                className="hidden"
-                onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0])}
-              />
-            </label>
+
+          <div className="lg:col-span-8 glass-panel rounded-[18px] p-5 space-y-4">
+            {!selectedRaw ? (
+              <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                Select a raw SMDR capture from the left to inspect its byte-level field breakdown.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Capture #{selectedRaw.id} · {selectedRaw.pbx_name} ({selectedRaw.record_length} chars)
+                    </h2>
+                    <div className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-0.5">
+                      Profile: {selectedRaw.detected_profile || 'unmatched'} · Status: {selectedRaw.parse_status} ·{' '}
+                      {formatTimestamp(selectedRaw.received_at)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyRaw(selectedRaw.raw_text)}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
+                  >
+                    {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
+                  </button>
+                </div>
+
+                {(() => {
+                  const raw = selectedRaw.raw_text;
+                  const ruler = buildByteRuler(raw.length);
+                  return (
+                    <div className="raw-smdr-block">
+                      <div className="text-slate-400 dark:text-slate-500 select-none text-[10px] leading-tight">
+                        <div>{ruler.tens}</div>
+                        <div>{ruler.ones}</div>
+                      </div>
+                      <div className="mt-1 text-slate-900 dark:text-slate-100">
+                        {hoveredSpec && hoveredSpec.start < raw.length ? (
+                          <>
+                            <span>{raw.slice(0, hoveredSpec.start)}</span>
+                            <span className="raw-smdr-mark">
+                              {raw.slice(hoveredSpec.start, Math.min(raw.length, hoveredSpec.end))}
+                            </span>
+                            <span>{raw.slice(Math.min(raw.length, hoveredSpec.end))}</span>
+                          </>
+                        ) : (
+                          raw
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {inspectSpec && (
+                  <div className="overflow-x-auto max-h-72">
+                    <table className="w-full text-xs">
+                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
+                        <tr>
+                          <th className="text-left px-3 py-2 font-medium">Field</th>
+                          <th className="text-right px-3 py-2 font-medium">Byte Range</th>
+                          <th className="text-left px-3 py-2 font-medium">Extracted Slice</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--glass-line)]">
+                        {inspectSpec.fields.map((f) => {
+                          const sliceVal = selectedRaw.raw_text.slice(f.start, f.end);
+                          const active = hoverField === f.name;
+                          return (
+                            <tr
+                              key={f.name}
+                              onMouseEnter={() => setHoverField(f.name)}
+                              onMouseLeave={() => setHoverField(null)}
+                              onClick={() => setHoverField(active ? null : f.name)}
+                              className={`cursor-pointer ${active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--glass-hover)]'}`}
+                            >
+                              <td className="px-3 py-1.5 font-medium">{f.label}</td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {f.start}..{f.end}
+                              </td>
+                              <td className="px-3 py-1.5 font-mono text-slate-900 dark:text-slate-100">
+                                {sliceVal.trim() || <span className="text-slate-400">(blank)</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
-        <form onSubmit={handleImportPaste} className="space-y-2">
-          <textarea
-            rows={2}
-            value={pasteContent}
-            onChange={(e) => setPasteContent(e.target.value)}
-            placeholder="Paste fixed-width MiVoice Business SMDR records here..."
-            className="glass-input w-full px-3 py-2 text-xs font-mono rounded-xl"
-          />
-          <button
-            type="submit"
-            disabled={!pasteContent.trim()}
-            className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-xl disabled:opacity-50"
-          >
-            Parse & Import Lines
-          </button>
-        </form>
-      </div>
       )}
 
-      {/* Quarantined Records */}
-      <div className="glass-panel rounded-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Quarantined SMDR Records</h2>
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-600 dark:text-slate-400">
-              {canManageSmdr ? 'Reprocess Profile:' : 'Profile Spec:'}
-            </span>
+      {subTab === 'quarantine' && (
+        <div className="glass-panel rounded-[18px] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Quarantined SMDR Records</h2>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-600 dark:text-slate-400">
+                {canManageSmdr ? 'Reprocess Profile:' : 'Profile Spec:'}
+              </span>
+              <select
+                value={selectedProfile}
+                onChange={(e) => setSelectedProfile(e.target.value)}
+                className="glass-input px-2.5 py-1 rounded-[11px]"
+              >
+                {profiles.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="divide-y divide-[var(--glass-line)] text-xs">
+            {errors.length === 0 ? (
+              <div className="p-6 text-center text-slate-500 dark:text-slate-400">No quarantined SMDR records.</div>
+            ) : (
+              errors.map((err) => (
+                <div key={err.id} className="p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold">
+                      {err.pbx_name} · {err.error_code} · Length {err.record_length} chars
+                    </div>
+                    {err.resolved ? (
+                      <span className="text-emerald-700 dark:text-emerald-400 font-medium">Resolved</span>
+                    ) : canManageSmdr ? (
+                      <button
+                        onClick={() => handleReprocess(err.id)}
+                        className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Reprocess</span>
+                      </button>
+                    ) : (
+                      <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                    )}
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-400">{err.error_message}</div>
+                  <pre className="raw-smdr-block text-amber-700 dark:text-amber-300">{err.raw_text}</pre>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'stream' && (
+        <div className="glass-panel rounded-[18px] overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Collector stream</h2>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Live tail of ingested records synced from backend capture and spool
+                {streamMeta && (
+                  <>
+                    {' '}
+                    · {streamMeta.collectorSummary.connected ?? 0}/{streamMeta.collectorSummary.enabled ?? 0} connected ·
+                    Spool {(streamMeta.spoolSizeBytes / 1024).toFixed(1)} KiB ({streamMeta.spoolFiles} files)
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={streamPbxFilter}
+                onChange={(e) => setStreamPbxFilter(e.target.value)}
+                aria-label="Filter stream by PBX controller"
+                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+              >
+                <option value="all">All controllers</option>
+                {controllers.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+
+              {canManageSmdr && (
+                <button
+                  type="button"
+                  disabled={burstSending}
+                  onClick={handleEmitBurst}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-60"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>{burstSending ? 'Sending...' : 'Emit Sample Burst'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setStreamRunning((r) => !r)}
+                className={`${
+                  streamRunning ? 'glass-btn-secondary' : 'glass-btn-primary'
+                } inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap`}
+              >
+                {streamRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{streamRunning ? 'Pause' : 'Resume'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="p-4">
+            <div
+              ref={streamBoxRef}
+              role="log"
+              aria-live="off"
+              className="rounded-[12px] bg-slate-950/92 text-slate-100 border border-white/10 p-3.5 font-mono text-[11px] leading-relaxed h-[460px] overflow-auto whitespace-pre"
+            >
+              {streamLines.length === 0 ? (
+                <div className="text-slate-400">
+                  No SMDR stream records recorded yet. Wait for controller traffic or emit a sample burst.
+                </div>
+              ) : (
+                streamLines.map((line) => (
+                  <div key={line.id} className="hover:bg-white/5 px-1 rounded">
+                    <span className="text-teal-300 tabular-nums">{formatStreamTime(line.received_at)}</span>
+                    {'  '}
+                    <span className="text-slate-300 font-semibold">{line.pbx_name.padEnd(12, ' ')}</span>
+                    {'  '}
+                    <span
+                      className={
+                        line.parse_status === 'quarantined' ? 'text-amber-300' : 'text-emerald-400'
+                      }
+                    >
+                      [{line.source_type}:{line.parse_status}]
+                    </span>
+                    {'  '}
+                    <span className="text-slate-100">{line.raw_text}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'import' && canManageSmdr && (
+        <div className="glass-panel rounded-[18px] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">Import Historical SMDR Capture</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Upload `.smdr` / `.log` capture files or paste raw fixed-width lines without trimming leading spaces
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <select
+                value={importPbxId}
+                onChange={(e) => setImportPbxId(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+              >
+                {controllers.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name} (Area {c.home_area_code})
+                  </option>
+                ))}
+              </select>
+              <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload File</span>
+                <input
+                  type="file"
+                  accept=".txt,.log,.smdr"
+                  className="hidden"
+                  onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0])}
+                />
+              </label>
+            </div>
+          </div>
+          <form onSubmit={handleImportPaste} className="space-y-3">
+            <textarea
+              rows={5}
+              value={pasteContent}
+              onChange={(e) => setPasteContent(e.target.value)}
+              placeholder="Paste fixed-width MiVoice Business SMDR records here..."
+              className="glass-input w-full px-3 py-2 text-xs font-mono rounded-[11px]"
+            />
+            <button
+              type="submit"
+              disabled={!pasteContent.trim()}
+              className="glass-btn-primary px-4 py-2 text-xs font-semibold rounded-[11px] disabled:opacity-50"
+            >
+              Parse &amp; Import Lines
+            </button>
+          </form>
+        </div>
+      )}
+
+      {subTab === 'map' && activeSpec && (
+        <div className="glass-panel rounded-[18px] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">{activeSpec.name} — Byte Offset Map</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{activeSpec.configRequirements}</p>
+            </div>
             <select
               value={selectedProfile}
               onChange={(e) => setSelectedProfile(e.target.value)}
-              className="glass-input px-2 py-1 rounded-lg"
+              className="glass-input px-2.5 py-1.5 text-xs rounded-[11px]"
+              aria-label="Parser profile map selector"
             >
               {profiles.map((p) => (
                 <option key={p.code} value={p.code}>
@@ -271,76 +763,6 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
                 </option>
               ))}
             </select>
-          </div>
-        </div>
-        <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
-          {errors.length === 0 ? (
-            <div className="p-6 text-center text-slate-500 dark:text-slate-400">No quarantined SMDR records.</div>
-          ) : (
-            errors.map((err) => (
-              <div key={err.id} className="p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="font-semibold">
-                    {err.pbx_name} · {err.error_code} · Length {err.record_length} chars
-                  </div>
-                  {err.resolved ? (
-                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">Resolved</span>
-                  ) : canManageSmdr ? (
-                    <button
-                      onClick={() => handleReprocess(err.id)}
-                      className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Reprocess</span>
-                    </button>
-                  ) : (
-                    <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
-                  )}
-                </div>
-                <div className="text-slate-600 dark:text-slate-400">{err.error_message}</div>
-                <pre className="p-2.5 rounded-xl bg-slate-950/90 text-amber-300 font-mono text-xs overflow-x-auto whitespace-pre border border-white/10">
-                  {err.raw_text}
-                </pre>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-
-      {/* Immutable Raw SMDR Stream */}
-      <div className="glass-panel rounded-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10">
-          <h2 className="text-sm font-semibold">Recent Immutable Raw SMDR Captures</h2>
-        </div>
-        <div className="max-h-72 overflow-y-auto divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
-          {rawRecords.length === 0 ? (
-            <div className="p-6 text-center text-slate-500 dark:text-slate-400">
-              No raw SMDR records captured yet. Live MiVB TCP packets and historical imports will appear here.
-            </div>
-          ) : (
-            rawRecords.map((r) => (
-              <div key={r.id} className="px-4 py-2.5 space-y-1">
-                <div className="flex items-center justify-between text-slate-600 dark:text-slate-400 font-mono">
-                  <span>
-                    #{r.id} · {r.pbx_name} · {r.source_type} · {r.detected_profile || 'unmatched'} ({r.record_length} chars)
-                  </span>
-                  <span>{formatTimestamp(r.received_at)}</span>
-                </div>
-                <pre className="text-[11px] font-mono text-slate-800 dark:text-slate-200 overflow-x-auto whitespace-pre">
-                  {r.raw_text}
-                </pre>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-
-      {/* Documented Fixed-Width Profile Field Map */}
-      {activeSpec && (
-        <div className="glass-panel rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10">
-            <h2 className="text-sm font-semibold">{activeSpec.name} — Byte Offset Map</h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{activeSpec.configRequirements}</p>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
@@ -353,9 +775,9 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
                   <th className="text-right px-4 py-2 font-medium">Width</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+              <tbody className="divide-y divide-[var(--glass-line)]">
                 {activeSpec.fields.map((f) => (
-                  <tr key={f.name} className="hover:bg-white/40 dark:hover:bg-white/5">
+                  <tr key={f.name} className="hover:bg-[var(--glass-hover)]">
                     <td className="px-4 py-2 font-medium">{f.label}</td>
                     <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400">{f.name}</td>
                     <td className="px-4 py-2 text-right font-mono tabular-nums">{f.start}</td>
@@ -371,3 +793,4 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
     </div>
   );
 }
+

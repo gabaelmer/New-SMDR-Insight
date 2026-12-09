@@ -16,9 +16,66 @@ for (const dir of [DATA_DIR, SPOOL_DIR, IMPORTS_DIR, BACKUPS_DIR, REPORTS_DIR]) 
   fs.mkdirSync(dir, { recursive: true });
 }
 
-export const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+function quarantineCorruptedDatabaseFiles(dbPath: string, backupRootDir: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const quarantineDir = path.join(backupRootDir, `corrupted-${stamp}`);
+  fs.mkdirSync(quarantineDir, { recursive: true });
+
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const src = `${dbPath}${suffix}`;
+    if (fs.existsSync(src)) {
+      const dest = path.join(quarantineDir, path.basename(src));
+      try {
+        fs.renameSync(src, dest);
+      } catch {
+        fs.copyFileSync(src, dest);
+        fs.rmSync(src, { force: true });
+      }
+    }
+  }
+  return quarantineDir;
+}
+
+function configureVerifiedDatabase(targetPath: string): Database.Database {
+  const instance = new Database(targetPath);
+  try {
+    const check = instance.pragma('quick_check', { simple: true });
+    if (check !== 'ok') {
+      throw new Error(`SQLite integrity check returned: ${String(check)}`);
+    }
+    instance.pragma('journal_mode = WAL');
+    instance.pragma('synchronous = NORMAL');
+    instance.pragma('wal_autocheckpoint = 100');
+    instance.pragma('foreign_keys = ON');
+    return instance;
+  } catch (err) {
+    try {
+      instance.close();
+    } catch {
+      // Ignore close error on malformed handle
+    }
+    throw err;
+  }
+}
+
+export function openVerifiedDatabase(
+  targetPath: string = DB_PATH,
+  backupRootDir: string = BACKUPS_DIR
+): Database.Database {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  try {
+    return configureVerifiedDatabase(targetPath);
+  } catch (err) {
+    fs.mkdirSync(backupRootDir, { recursive: true });
+    const quarantineDir = quarantineCorruptedDatabaseFiles(targetPath, backupRootDir);
+    console.error(
+      `[DB] Detected corrupted SQLite database (${err instanceof Error ? err.message : String(err)}). Quarantined files to ${quarantineDir} and recreating clean database.`
+    );
+    return configureVerifiedDatabase(targetPath);
+  }
+}
+
+export let db = openVerifiedDatabase();
 
 export function initSchema(): void {
   db.exec(`
@@ -437,6 +494,8 @@ export function initSchema(): void {
   migrateToCarrierNeutralTariffs();
   migrateToSingleHqTopology();
   migrateGlassThemeDefaults();
+  migrateTariffVersioningFields();
+  migrateAlertRuleDefaults();
 }
 
 function hasColumn(table: string, col: string): boolean {
@@ -670,5 +729,185 @@ function migrateGlassThemeDefaults(): void {
     insertIfMissing.run('ui_accent_hue', 'teal');
   })();
 }
+
+function migrateTariffVersioningFields(): void {
+  if (tableExists('digit_patterns')) {
+    if (!hasColumn('digit_patterns', 'minimum_charge_centavos')) {
+      db.exec('ALTER TABLE digit_patterns ADD COLUMN minimum_charge_centavos INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!hasColumn('digit_patterns', 'fixed_fee_centavos')) {
+      db.exec('ALTER TABLE digit_patterns ADD COLUMN fixed_fee_centavos INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+  if (tableExists('rate_versions')) {
+    if (!hasColumn('rate_versions', 'note')) {
+      db.exec("ALTER TABLE rate_versions ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+    }
+    if (!hasColumn('rate_versions', 'created_by')) {
+      db.exec("ALTER TABLE rate_versions ADD COLUMN created_by TEXT NOT NULL DEFAULT 'system'");
+    }
+  }
+}
+
+function migrateAlertRuleDefaults(): void {
+  if (!tableExists('alert_rules')) return;
+  const defaults: Array<[string, string, number, string, number, string]> = [
+    [
+      'High-cost call',
+      'high_cost_centavos',
+      15000,
+      'warning',
+      1,
+      'Outbound or billed calls costing at least this amount.',
+    ],
+    [
+      'Excessive duration',
+      'long_duration_sec',
+      900,
+      'warning',
+      1,
+      'Calls connected for at least this many minutes.',
+    ],
+    [
+      'International IDD call',
+      'idd_call',
+      1,
+      'info',
+      1,
+      'Outbound international direct-dialed calls.',
+    ],
+    [
+      'Outside business hours',
+      'after_hours',
+      1,
+      'warning',
+      1,
+      'Outbound calls before 07:00, after 20:00, or on weekends.',
+    ],
+    [
+      'Repeated destination',
+      'repeated_destination',
+      3,
+      'warning',
+      1,
+      'Same external number called at least this many times.',
+    ],
+    [
+      'Department spending limit',
+      'dept_spend_limit',
+      20000,
+      'warning',
+      1,
+      'Billed price per department against the configured spending limit.',
+    ],
+  ];
+
+  const existsStmt = db.prepare('SELECT 1 FROM alert_rules WHERE rule_type = ? LIMIT 1');
+  const insertStmt = db.prepare(
+    'INSERT INTO alert_rules (name, rule_type, threshold_value, severity, enabled, description) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  db.transaction(() => {
+    db.exec(`
+      DELETE FROM alert_rules
+      WHERE id NOT IN (SELECT MIN(id) FROM alert_rules GROUP BY rule_type);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_rules_rule_type ON alert_rules(rule_type);
+    `);
+    for (const [name, ruleType, threshold, severity, enabled, description] of defaults) {
+      if (!existsStmt.get(ruleType)) {
+        insertStmt.run(name, ruleType, threshold, severity, enabled, description);
+      }
+    }
+  })();
+}
+
+const REQUIRED_BACKUP_TABLES = ['enterprises', 'sites', 'pbx_systems', 'users', 'logical_calls', 'alert_rules'];
+
+export function validateBackupDatabaseFile(candidatePath: string): void {
+  const headerBuf = Buffer.alloc(16);
+  const fd = fs.openSync(candidatePath, 'r');
+  try {
+    const bytesRead = fs.readSync(fd, headerBuf, 0, 16, 0);
+    if (bytesRead < 16 || headerBuf.toString('utf8') !== 'SQLite format 3\0') {
+      throw new Error('Uploaded file is not a valid SQLite 3 database backup.');
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  const candidate = new Database(candidatePath, { readonly: true, fileMustExist: true });
+  try {
+    const integrity = candidate.pragma('quick_check', { simple: true });
+    if (integrity !== 'ok') {
+      throw new Error(`Backup integrity verification failed (${String(integrity)}).`);
+    }
+    const tables = candidate
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all() as Array<{ name: string }>;
+    const tableSet = new Set(tables.map((t) => t.name));
+    const missing = REQUIRED_BACKUP_TABLES.filter((reqName) => !tableSet.has(reqName));
+    if (missing.length > 0) {
+      throw new Error(`Uploaded database is missing required SMDR Insight tables (${missing.join(', ')}).`);
+    }
+  } finally {
+    candidate.close();
+  }
+}
+
+export async function restoreDatabaseFromBackupFile(candidatePath: string): Promise<{
+  preRestoreFileName: string;
+  counts: { calls: number; pbxSystems: number; users: number };
+}> {
+  validateBackupDatabaseFile(candidatePath);
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const preRestoreFileName = `smdr-insight-pre-restore-${stamp}.db`;
+  const preRestorePath = path.resolve(BACKUPS_DIR, preRestoreFileName);
+  if (!preRestorePath.startsWith(BACKUPS_DIR + path.sep)) {
+    throw new Error('Invalid pre-restore backup path.');
+  }
+
+  await db.backup(preRestorePath);
+
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Best-effort WAL flush prior to closing handle
+  }
+  try {
+    db.close();
+  } catch {
+    // Ignore close errors
+  }
+
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    const sidecar = `${DB_PATH}${suffix}`;
+    if (fs.existsSync(sidecar)) {
+      fs.rmSync(sidecar, { force: true });
+    }
+  }
+
+  try {
+    fs.copyFileSync(candidatePath, DB_PATH);
+    db = configureVerifiedDatabase(DB_PATH);
+    initSchema();
+  } catch (err) {
+    // Roll back to pre-restore snapshot if replacement fails
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      fs.rmSync(`${DB_PATH}${suffix}`, { force: true });
+    }
+    fs.copyFileSync(preRestorePath, DB_PATH);
+    db = configureVerifiedDatabase(DB_PATH);
+    initSchema();
+    throw err;
+  }
+
+  const calls = (db.prepare('SELECT COUNT(*) as c FROM logical_calls').get() as { c: number }).c;
+  const pbxSystems = (db.prepare('SELECT COUNT(*) as c FROM pbx_systems').get() as { c: number }).c;
+  const users = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+  return { preRestoreFileName, counts: { calls, pbxSystems, users } };
+}
+
+
+
 
 

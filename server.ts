@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -10,6 +11,20 @@ import { startSmdrSimulator, stopSmdrSimulator } from './src/server/smdr/simulat
 async function bootstrapServer() {
   initSchema();
   seedInitialData();
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Non-fatal if another connection holds a read snapshot
+  }
+
+  const walCheckpointTimer = setInterval(() => {
+    try {
+      db.pragma('wal_checkpoint(PASSIVE)');
+    } catch {
+      // Ignore transient busy errors
+    }
+  }, 60_000);
+  walCheckpointTimer.unref();
 
   // Start the built-in MiVoice Business SMDR TCP Simulator (unless disabled) & connect enabled TCP collectors
   if (process.env.SMDR_ENABLE_SIMULATOR !== 'false') {
@@ -43,13 +58,25 @@ async function bootstrapServer() {
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     const assetsDir = path.join(distDir, 'assets');
+    const aistudioAssetsDir = path.join(assetsDir, 'aistudio');
     const indexHtmlPath = path.join(distDir, 'index.html');
 
+    if (fs.existsSync(aistudioAssetsDir)) {
+      app.use('/assets/aistudio', express.static(aistudioAssetsDir, { maxAge: '1d' }));
+    }
     if (fs.existsSync(assetsDir)) {
       app.use('/assets', express.static(assetsDir, { maxAge: '1y', immutable: true }));
     }
     app.use(express.static(distDir, { index: false }));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/src/assets/') ||
+        /\.(js|css|map|png|jpe?g|gif|webp|svg|ico|pdf|woff2?|ttf|eot|json)$/i.test(req.path)
+      ) {
+        res.status(404).json({ error: 'Static asset not found' });
+        return;
+      }
       if (!fs.existsSync(indexHtmlPath)) {
         res.status(503).json({
           error: 'Production frontend build is missing. Run "npm run build" before starting in production mode.',
@@ -106,7 +133,7 @@ async function bootstrapServer() {
       if (errObj?.name === 'MulterError') {
         const message =
           errObj.code === 'LIMIT_FILE_SIZE'
-            ? 'Uploaded file exceeds the 5 MiB size limit.'
+            ? 'Uploaded file exceeds the allowed upload size limit.'
             : errObj.message || 'File upload failed.';
         res.status(400).json({ error: message });
         return;
@@ -127,9 +154,15 @@ async function bootstrapServer() {
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(walCheckpointTimer);
     smdrCollector.stopAll();
     stopSmdrSimulator();
     httpServer.close(() => {
+      try {
+        db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // Ignore checkpoint error during shutdown
+      }
       try {
         db.close();
       } catch {

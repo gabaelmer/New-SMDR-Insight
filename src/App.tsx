@@ -19,7 +19,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AuthGate } from './components/AuthGate.tsx';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { applyUiThemeToDocument, DEFAULT_CLIENT_UI_THEME, normalizeUiTheme } from './lib/theme.ts';
-import type { SessionUser, UiThemeSettings } from './types/smdr.ts';
+import type { CallFilterPreset, SessionUser, UiThemeSettings } from './types/smdr.ts';
 import { AccountingTariffsView } from './views/AccountingTariffsView.tsx';
 import { AdminLinuxView } from './views/AdminLinuxView.tsx';
 import { CallRecordsView } from './views/CallRecordsView.tsx';
@@ -28,7 +28,7 @@ import { PbxOrganizationView } from './views/PbxOrganizationView.tsx';
 import { ReportsAlertsView } from './views/ReportsAlertsView.tsx';
 import { SmdrInspectorView } from './views/SmdrInspectorView.tsx';
 
-type NavModuleId =
+export type NavModuleId =
   | 'dashboard'
   | 'calls'
   | 'accounting'
@@ -70,8 +70,16 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sessionNotice, setSessionNotice] = useState('');
   const [activeTab, setActiveTab] = useState<NavModuleId>('dashboard');
+  const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(null);
+  const [simulatorPreset, setSimulatorPreset] = useState<{
+    dialedNumber?: string;
+    durationSec?: number;
+    tariffPlanId?: number;
+    direction?: string;
+  } | null>(null);
   const [siteFilter, setSiteFilter] = useState('all');
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
+  const [openAlertsCount, setOpenAlertsCount] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [uiTheme, setUiTheme] = useState<UiThemeSettings>(FALLBACK_UI_THEME);
@@ -141,9 +149,28 @@ export default function App() {
       .catch(() => {});
   }, [user]);
 
+  const refreshOpenAlerts = useCallback(() => {
+    if (!user) return;
+    const q = siteFilter !== 'all' ? `?siteId=${encodeURIComponent(siteFilter)}` : '';
+    apiFetch<{ openAlerts?: number }>(`/api/v1/dashboard/summary${q}`)
+      .then((res) => setOpenAlertsCount(res.openAlerts ?? 0))
+      .catch(() => {});
+  }, [user, siteFilter]);
+
   useEffect(() => {
     loadSites();
   }, [loadSites]);
+
+  useEffect(() => {
+    refreshOpenAlerts();
+  }, [refreshOpenAlerts, activeTab]);
+
+  function navigateToModule(target: NavModuleId, preset?: CallFilterPreset) {
+    if (target === 'calls') {
+      setCallFilterPreset(preset ?? null);
+    }
+    setActiveTab(target);
+  }
 
   async function toggleColorMode() {
     const current = uiTheme ?? FALLBACK_UI_THEME;
@@ -175,7 +202,7 @@ export default function App() {
   if (!authStatus) {
     return (
       <div className="min-h-screen glass-canvas flex items-center justify-center p-6">
-        <div className="glass-panel rounded-2xl px-6 py-4 text-xs text-slate-600 dark:text-slate-300 font-medium">
+        <div className="glass-panel rounded-[18px] px-6 py-4 text-xs text-slate-600 dark:text-slate-300 font-medium">
           Initializing SMDR Insight...
         </div>
       </div>
@@ -234,7 +261,7 @@ export default function App() {
           )}
           <button
             onClick={() => (isMobileDrawer ? setMobileNavOpen(false) : setSidebarCollapsed((c) => !c))}
-            className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10 transition-colors"
+            className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10 transition-colors shrink-0"
             aria-label={isMobileDrawer ? 'Close navigation' : 'Toggle sidebar'}
           >
             {isMobileDrawer ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
@@ -245,30 +272,38 @@ export default function App() {
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const badgeCount = item.id === 'alerts' && openAlertsCount > 0 ? openAlertsCount : 0;
             return (
               <button
                 key={item.id}
                 onClick={() => {
+                  if (item.id === 'calls') {
+                    setCallFilterPreset(null);
+                  }
                   setActiveTab(item.id);
                   if (isMobileDrawer) setMobileNavOpen(false);
                 }}
                 title={item.label}
-                style={
+                aria-current={active ? 'page' : undefined}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-[11px] transition-all whitespace-nowrap shrink-0 relative ${
                   active
-                    ? {
-                        backgroundColor: 'var(--accent-soft)',
-                        borderColor: 'var(--accent-soft-border)',
-                      }
-                    : undefined
-                }
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs rounded-xl transition-all whitespace-nowrap border ${
-                  active
-                    ? 'text-slate-950 dark:text-white font-semibold shadow-xs'
-                    : 'border-transparent text-slate-700 dark:text-slate-300 hover:bg-white/55 dark:hover:bg-white/8 hover:text-slate-950 dark:hover:text-white font-medium'
+                    ? 'nav-item-active text-slate-950 dark:text-white font-semibold'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/55 dark:hover:bg-white/8 hover:text-slate-950 dark:hover:text-white font-medium'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 {!collapsed && <span className="truncate">{item.label}</span>}
+                {badgeCount > 0 && (
+                  <span
+                    className={`${
+                      collapsed
+                        ? 'absolute top-1 right-1 text-[9px] px-1 min-w-3.5 leading-3.5'
+                        : 'ml-auto text-[10px] px-1.5 leading-4 min-w-4'
+                    } text-center rounded-full bg-red-600 text-white font-semibold tabular-nums`}
+                  >
+                    {badgeCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -289,7 +324,7 @@ export default function App() {
               setUser(null);
             }}
             title="Sign Out"
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-white/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-white/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" />
             {!collapsed && <span>Sign Out</span>}
@@ -319,12 +354,13 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex">
-      {/* Desktop Collapsible Glass Sidebar */}
+    <div className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex md:p-3 md:gap-3">
+      {/* Desktop Floating Collapsible Frosted Glass Sidebar */}
       <aside
+        data-app-sidebar="desktop"
         className={`hidden md:flex ${
-          sidebarCollapsed ? 'w-16' : 'w-60'
-        } shrink-0 glass-sidebar flex-col transition-all duration-150 sticky top-0 h-screen`}
+          sidebarCollapsed ? 'w-[68px]' : 'w-60'
+        } shrink-0 glass-sidebar rounded-[22px] flex-col transition-all duration-150 sticky top-3 h-[calc(100vh-1.5rem)]`}
       >
         {renderSidebarContent(false, user)}
       </aside>
@@ -336,15 +372,15 @@ export default function App() {
             className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs"
             onClick={() => setMobileNavOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[80vw] glass-sidebar flex flex-col h-full">
+          <aside className="relative z-10 w-64 max-w-[80vw] glass-sidebar rounded-r-[22px] flex flex-col h-full">
             {renderSidebarContent(true, user)}
           </aside>
         </div>
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 px-4 md:px-6 glass-header sticky top-0 z-20 flex items-center justify-between gap-4 shrink-0">
+      <div className="flex-1 min-w-0 flex flex-col md:gap-3">
+        <header className="h-14 px-4 md:px-5 glass-header md:rounded-[18px] sticky top-0 md:top-3 z-20 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400 min-w-0">
             <button
               type="button"
@@ -354,11 +390,11 @@ export default function App() {
             >
               <Menu className="w-4 h-4" />
             </button>
-            <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
               {authStatus.enterpriseName}
             </span>
             <span aria-hidden="true">/</span>
-            <span className="truncate font-medium">{activeNav.label}</span>
+            <span className="truncate font-medium whitespace-nowrap">{activeNav.label}</span>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -366,7 +402,7 @@ export default function App() {
               value={siteFilter}
               onChange={(e) => setSiteFilter(e.target.value)}
               aria-label="Global site filter"
-              className="glass-input px-3 py-1.5 text-xs rounded-xl font-medium"
+              className="glass-input px-3 py-1.5 text-xs rounded-[11px] font-medium"
             >
               <option value="all">All Sites</option>
               {sites.map((s) => (
@@ -378,7 +414,7 @@ export default function App() {
 
             <button
               onClick={toggleColorMode}
-              className="glass-btn-secondary p-2 rounded-xl shrink-0"
+              className="glass-btn-secondary p-2 rounded-[11px] shrink-0"
               aria-label="Toggle color theme"
               title={darkMode ? 'Switch to Light Glass' : 'Switch to Dark Glass'}
             >
@@ -387,19 +423,37 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 md:p-6 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 p-4 md:px-1 md:py-1 max-w-[1600px] w-full mx-auto">
           {activeTab === 'dashboard' && (
             <DashboardView
               siteFilter={siteFilter}
               darkMode={darkMode}
               accentHue={uiTheme.accentHue}
               userRole={user.role}
-              onNavigate={(t) => setActiveTab(t as NavModuleId)}
+              onNavigate={(t, preset) => navigateToModule(t as NavModuleId, preset)}
             />
           )}
-          {activeTab === 'calls' && <CallRecordsView siteFilter={siteFilter} />}
-          {activeTab === 'accounting' && <AccountingTariffsView mode="accounting" userRole={user.role} />}
-          {activeTab === 'tariffs' && <AccountingTariffsView mode="tariffs" userRole={user.role} />}
+          {activeTab === 'calls' && (
+            <CallRecordsView
+              siteFilter={siteFilter}
+              initialFilters={callFilterPreset}
+              onClearInitialFilters={() => setCallFilterPreset(null)}
+            />
+          )}
+          {activeTab === 'accounting' && (
+            <AccountingTariffsView
+              mode="accounting"
+              userRole={user.role}
+            />
+          )}
+          {activeTab === 'tariffs' && (
+            <AccountingTariffsView
+              mode="tariffs"
+              userRole={user.role}
+              simulatorPreset={simulatorPreset}
+              onClearSimulatorPreset={() => setSimulatorPreset(null)}
+            />
+          )}
           {activeTab === 'pbx' && (
             <PbxOrganizationView
               mode="pbx"
@@ -418,7 +472,15 @@ export default function App() {
             />
           )}
           {activeTab === 'reports' && <ReportsAlertsView mode="reports" siteFilter={siteFilter} userRole={user.role} />}
-          {activeTab === 'alerts' && <ReportsAlertsView mode="alerts" siteFilter={siteFilter} userRole={user.role} />}
+          {activeTab === 'alerts' && (
+            <ReportsAlertsView
+              mode="alerts"
+              siteFilter={siteFilter}
+              userRole={user.role}
+              onAlertsChanged={refreshOpenAlerts}
+              onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+            />
+          )}
           {activeTab === 'inspector' && <SmdrInspectorView userRole={user.role} />}
           {activeTab === 'admin' && (
             <AdminLinuxView

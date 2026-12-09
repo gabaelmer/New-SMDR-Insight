@@ -1,25 +1,68 @@
-import { ChevronLeft, ChevronRight, Download, RefreshCw, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, RefreshCw, Search, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
-import type { CallRecordRow } from '../types/smdr.ts';
+import type { CallFilterPreset, CallRecordRow } from '../types/smdr.ts';
 
 interface CallRecordsViewProps {
   siteFilter: string;
+  initialFilters?: CallFilterPreset | null;
+  onClearInitialFilters?: () => void;
 }
 
-export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
+type SortKey = 'started_at' | 'duration' | 'base_cost' | 'charge';
+
+export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilters }: CallRecordsViewProps) {
   const [calls, setCalls] = useState<CallRecordRow[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [direction, setDirection] = useState('ALL');
-  const [destType, setDestType] = useState('ALL');
-  const [billingStatus, setBillingStatus] = useState('ALL');
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [directionCounts, setDirectionCounts] = useState<{ ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number }>({
+    ALL: 0,
+    OUTBOUND: 0,
+    INBOUND: 0,
+    INTERNAL: 0,
+  });
+
+  const [direction, setDirection] = useState(initialFilters?.direction || 'ALL');
+  const [destType, setDestType] = useState(initialFilters?.destinationType || 'ALL');
+  const [billingStatus, setBillingStatus] = useState(initialFilters?.billingStatus || 'ALL');
+  const [outcome, setOutcome] = useState(initialFilters?.outcome || 'ALL');
+  const [searchField, setSearchField] = useState<NonNullable<CallFilterPreset['searchField']>>(initialFilters?.searchField || 'any');
+  const [searchOp, setSearchOp] = useState<NonNullable<CallFilterPreset['searchOp']>>(initialFilters?.searchOp || 'contains');
+  const [search, setSearch] = useState(initialFilters?.search || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(initialFilters?.search || '');
+  const [startDate, setStartDate] = useState(initialFilters?.startDate || '');
+  const [endDate, setEndDate] = useState(initialFilters?.endDate || '');
+  const [minDur, setMinDur] = useState(initialFilters?.minDur !== undefined ? String(initialFilters.minDur) : '');
+  const [minCostPhp, setMinCostPhp] = useState(
+    initialFilters?.minCost !== undefined ? String(Math.round(initialFilters.minCost / 100)) : ''
+  );
+  const [afterHoursOnly, setAfterHoursOnly] = useState(Boolean(initialFilters?.afterHours));
+  const [sortBy, setSortBy] = useState<SortKey>('started_at');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const [exportOpen, setExportOpen] = useState(false);
+  const [copyNotice, setCopyNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!initialFilters) return;
+    setDirection(initialFilters.direction || 'ALL');
+    setDestType(initialFilters.destinationType || 'ALL');
+    setBillingStatus(initialFilters.billingStatus || 'ALL');
+    setOutcome(initialFilters.outcome || 'ALL');
+    setSearchField(initialFilters.searchField || 'any');
+    setSearchOp(initialFilters.searchOp || 'contains');
+    setSearch(initialFilters.search || '');
+    setDebouncedSearch(initialFilters.search || '');
+    setStartDate(initialFilters.startDate || '');
+    setEndDate(initialFilters.endDate || '');
+    setMinDur(initialFilters.minDur !== undefined ? String(initialFilters.minDur) : '');
+    setMinCostPhp(initialFilters.minCost !== undefined ? String(Math.round(initialFilters.minCost / 100)) : '');
+    setAfterHoursOnly(Boolean(initialFilters.afterHours));
+  }, [initialFilters]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -36,14 +79,36 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
         direction,
         destinationType: destType,
         billingStatus,
+        outcome,
+        sortBy,
+        sortDir,
       });
       if (siteFilter !== 'all') qs.set('siteId', siteFilter);
-      if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
+      if (debouncedSearch.trim()) {
+        qs.set('search', debouncedSearch.trim());
+        qs.set('searchField', searchField);
+        qs.set('searchOp', searchOp);
+      }
+      if (startDate) qs.set('startDate', startDate);
+      if (endDate) qs.set('endDate', endDate);
+      if (minDur.trim() !== '' && /^\d+$/.test(minDur.trim())) qs.set('minDur', minDur.trim());
+      if (minCostPhp.trim() !== '' && /^\d+(\.\d{1,2})?$/.test(minCostPhp.trim())) {
+        qs.set('minCost', String(Math.round(Number(minCostPhp.trim()) * 100)));
+      }
+      if (afterHoursOnly) qs.set('afterHours', '1');
 
-      const res = await apiFetch<{ items: CallRecordRow[]; total: number; page: number }>(`/api/v1/calls?${qs}`);
+      const res = await apiFetch<{
+        items: CallRecordRow[];
+        total: number;
+        page: number;
+        directionCounts?: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number };
+      }>(`/api/v1/calls?${qs}`);
       setCalls(res.items);
       setTotal(res.total);
       setPage(res.page);
+      if (res.directionCounts) {
+        setDirectionCounts(res.directionCounts);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
@@ -53,14 +118,48 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
 
   useEffect(() => {
     loadCalls(1);
-  }, [direction, destType, billingStatus, siteFilter, debouncedSearch]);
+  }, [
+    direction,
+    destType,
+    billingStatus,
+    outcome,
+    siteFilter,
+    debouncedSearch,
+    searchField,
+    searchOp,
+    startDate,
+    endDate,
+    minDur,
+    minCostPhp,
+    afterHoursOnly,
+    sortBy,
+    sortDir,
+  ]);
 
   function handleResetFilters() {
     setDirection('ALL');
     setDestType('ALL');
     setBillingStatus('ALL');
+    setOutcome('ALL');
+    setSearchField('any');
+    setSearchOp('contains');
     setSearch('');
     setDebouncedSearch('');
+    setStartDate('');
+    setEndDate('');
+    setMinDur('');
+    setMinCostPhp('');
+    setAfterHoursOnly(false);
+    onClearInitialFilters?.();
+  }
+
+  function handleSort(column: SortKey) {
+    if (sortBy === column) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(column);
+      setSortDir('desc');
+    }
   }
 
   function escapeCsvCell(val: string | number): string {
@@ -71,21 +170,42 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
     return `"${s.replace(/"/g, '""')}"`;
   }
 
-  function handleExportVisibleCsv() {
-    const header = ['Timestamp', 'Controller', 'Calling', 'Called', 'Destination', 'Direction', 'Category', 'Outcome', 'Duration', 'Base Cost', 'Subscriber Charge'];
+  function buildExportRows() {
+    const header = [
+      'Timestamp',
+      'Controller',
+      'Employee',
+      'Calling',
+      'Called',
+      'Destination',
+      'Direction',
+      'Category',
+      'Outcome',
+      'Billing',
+      'Duration',
+      'Base Cost PHP',
+      'Subscriber Charge PHP',
+    ];
     const rows = calls.map((c) => [
       formatTimestamp(c.started_at),
       c.pbx_name,
+      c.employee_name || c.site_name,
       c.calling_party,
       c.called_party,
       c.normalized_number || c.dialed_digits || '',
       c.direction,
       c.destination_type,
       c.outcome,
+      c.billing_status,
       formatDuration(c.total_duration_sec),
       (c.base_cost_centavos / 100).toFixed(2),
       (c.subscriber_charge_centavos / 100).toFixed(2),
     ]);
+    return { header, rows };
+  }
+
+  function handleDownloadCsv() {
+    const { header, rows } = buildExportRows();
     const csv = [header, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -98,8 +218,55 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
     URL.revokeObjectURL(url);
   }
 
+  async function handleCopyFormat(fmt: 'csv' | 'tsv' | 'json') {
+    if (calls.length === 0) return;
+    let payload = '';
+    if (fmt === 'json') {
+      payload = JSON.stringify(calls, null, 2);
+    } else {
+      const { header, rows } = buildExportRows();
+      const sep = fmt === 'tsv' ? '\t' : ',';
+      payload = [header, ...rows]
+        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : String(cell).replace(/\t/g, ' '))).join(sep))
+        .join('\n');
+    }
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopyNotice(`Copied ${calls.length} rows as ${fmt.toUpperCase()} to clipboard.`);
+      setTimeout(() => setCopyNotice(''), 2500);
+    } catch {
+      setCopyNotice('Clipboard write unavailable in this context.');
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(total / 25));
-  const hasFilters = direction !== 'ALL' || destType !== 'ALL' || billingStatus !== 'ALL' || search.trim() !== '';
+  const hasFilters =
+    direction !== 'ALL' ||
+    destType !== 'ALL' ||
+    billingStatus !== 'ALL' ||
+    outcome !== 'ALL' ||
+    search.trim() !== '' ||
+    startDate !== '' ||
+    endDate !== '' ||
+    minDur !== '' ||
+    minCostPhp !== '' ||
+    afterHoursOnly;
+
+  function renderSortHeader(label: string, col: SortKey, alignRight = false) {
+    const active = sortBy === col;
+    return (
+      <button
+        type="button"
+        onClick={() => handleSort(col)}
+        className={`inline-flex items-center gap-1 font-medium hover:text-slate-900 dark:hover:text-slate-100 ${
+          alignRight ? 'ml-auto' : ''
+        }`}
+      >
+        <span>{label}</span>
+        {active && (sortDir === 'desc' ? <ArrowDown className="w-3 h-3" /> : <ArrowUp className="w-3 h-3" />)}
+      </button>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -107,7 +274,7 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Call Records</h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Correlated outbound, inbound, and internal telephone records. Select any row for raw SMDR and rating trace.
+            Correlated outbound, inbound, and internal telephone records. Click any row for raw SMDR, fixed-width byte inspection, and rating trace.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -115,119 +282,271 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
             type="button"
             onClick={() => loadCalls(page)}
             disabled={loading}
-            className="glass-btn-secondary p-2 rounded-xl shrink-0 disabled:opacity-60"
+            className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
             title="Refresh call records"
             aria-label="Refresh call records"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
           <button
-            onClick={handleExportVisibleCsv}
+            type="button"
+            onClick={() => setExportOpen((o) => !o)}
             disabled={calls.length === 0}
-            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export Page CSV</span>
+            <span>Export</span>
           </button>
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && loadCalls(1)}
-            placeholder="Search extension, employee, dialed number, or Call ID..."
-            className="glass-input w-full pl-9 pr-8 py-1.5 text-xs rounded-xl"
-          />
-          {search && (
+      {exportOpen && (
+        <div className="glass-panel p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-700 dark:text-slate-300">
+            Export {calls.length} visible row(s) on page {page}:
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setSearch('')}
-              className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              aria-label="Clear search"
+              onClick={() => handleCopyFormat('csv')}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap"
             >
-              <X className="w-3.5 h-3.5" />
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCopyFormat('tsv')}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy Excel TSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCopyFormat('json')}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download CSV</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {copyNotice && (
+        <div className="glass-notice px-4 py-2 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+          {copyNotice}
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="glass-panel p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={searchField}
+            onChange={(e) => setSearchField(e.target.value as NonNullable<CallFilterPreset['searchField']>)}
+            aria-label="Search field"
+            className="glass-input px-2.5 py-1.5 text-xs"
+          >
+            <option value="any">Field: Any</option>
+            <option value="ext">Extension</option>
+            <option value="party">Dialed / Party</option>
+            <option value="emp">Employee</option>
+            <option value="acct">Account Code</option>
+            <option value="cid">Call ID</option>
+          </select>
+
+          <select
+            value={searchOp}
+            onChange={(e) => setSearchOp(e.target.value as NonNullable<CallFilterPreset['searchOp']>)}
+            aria-label="Search match operator"
+            className="glass-input px-2.5 py-1.5 text-xs"
+          >
+            <option value="contains">Contains</option>
+            <option value="starts">Starts with</option>
+            <option value="ends">Ends with</option>
+            <option value="exact">Exact</option>
+          </select>
+
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && loadCalls(1)}
+              placeholder="Filter calls by extension, party, employee, or Call ID..."
+              className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="glass-seg">
+            {(
+              [
+                ['ALL', 'All', directionCounts.ALL],
+                ['OUTBOUND', 'Outbound', directionCounts.OUTBOUND],
+                ['INBOUND', 'Inbound', directionCounts.INBOUND],
+                ['INTERNAL', 'Internal', directionCounts.INTERNAL],
+              ] as const
+            ).map(([d, label, count]) => (
+              <button
+                key={d}
+                type="button"
+                aria-pressed={direction === d}
+                onClick={() => setDirection(d)}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                {label} <span className="opacity-65 ml-1 tabular-nums">{count}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={destType}
+            onChange={(e) => setDestType(e.target.value)}
+            aria-label="Destination category"
+            className="glass-input px-2.5 py-1.5 text-xs"
+          >
+            <option value="ALL">All Categories</option>
+            <option value="LOCAL">Local</option>
+            <option value="NDD">NDD</option>
+            <option value="MOBILE">Mobile</option>
+            <option value="IDD">IDD</option>
+            <option value="TOLL_FREE">Toll-Free</option>
+            <option value="PRIVATE_NETWORK">Internal / Tie</option>
+            <option value="INVALID">Invalid</option>
+          </select>
+
+          <select
+            value={outcome}
+            onChange={(e) => setOutcome(e.target.value)}
+            aria-label="Call outcome"
+            className="glass-input px-2.5 py-1.5 text-xs"
+          >
+            <option value="ALL">All Outcomes</option>
+            <option value="ANSWERED">Answered</option>
+            <option value="UNANSWERED">Unanswered</option>
+            <option value="BUSY">Busy</option>
+            <option value="FAILED">Failed</option>
+            <option value="TOLL_DENIED">Toll Denied</option>
+            <option value="DND">DND</option>
+          </select>
+
+          <select
+            value={billingStatus}
+            onChange={(e) => setBillingStatus(e.target.value)}
+            aria-label="Billing state"
+            className="glass-input px-2.5 py-1.5 text-xs"
+          >
+            <option value="ALL">All Billing States</option>
+            <option value="RATED">Rated</option>
+            <option value="FREE">Free</option>
+            <option value="UNRATED">Unrated</option>
+          </select>
+
+          <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+            <span>From</span>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="glass-input px-2 py-1 text-xs font-mono"
+            />
+            <span>To</span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="glass-input px-2 py-1 text-xs font-mono"
+            />
+          </div>
+
+          <input
+            type="number"
+            min={0}
+            value={minDur}
+            onChange={(e) => setMinDur(e.target.value)}
+            placeholder="Min sec"
+            aria-label="Minimum duration seconds"
+            className="glass-input w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums"
+          />
+
+          <input
+            type="number"
+            min={0}
+            step="1"
+            value={minCostPhp}
+            onChange={(e) => setMinCostPhp(e.target.value)}
+            placeholder="Min PHP"
+            aria-label="Minimum charge PHP"
+            className="glass-input w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums"
+          />
+
+          {afterHoursOnly && (
+            <button
+              type="button"
+              onClick={() => setAfterHoursOnly(false)}
+              className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
+              title="Clear outside-business-hours filter"
+            >
+              <span>After hours</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
+
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="glass-btn-secondary px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ml-auto"
+            >
+              Reset All
             </button>
           )}
         </div>
-
-        <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl">
-          {['ALL', 'OUTBOUND', 'INBOUND', 'INTERNAL'].map((d) => (
-            <button
-              key={d}
-              onClick={() => setDirection(d)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                direction === d
-                  ? 'glass-btn-primary'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              {d === 'ALL' ? 'All' : d.charAt(0) + d.slice(1).toLowerCase()}
-            </button>
-          ))}
-        </div>
-
-        <select
-          value={destType}
-          onChange={(e) => setDestType(e.target.value)}
-          className="glass-input px-2.5 py-1.5 text-xs rounded-xl"
-        >
-          <option value="ALL">All Categories</option>
-          <option value="LOCAL">Local</option>
-          <option value="NDD">NDD</option>
-          <option value="MOBILE">Mobile</option>
-          <option value="IDD">IDD</option>
-          <option value="PRIVATE_NETWORK">Internal / Tie</option>
-          <option value="INVALID">Invalid</option>
-        </select>
-
-        <select
-          value={billingStatus}
-          onChange={(e) => setBillingStatus(e.target.value)}
-          className="glass-input px-2.5 py-1.5 text-xs rounded-xl"
-        >
-          <option value="ALL">All Billing States</option>
-          <option value="RATED">Rated</option>
-          <option value="FREE">Free</option>
-          <option value="UNRATED">Unrated</option>
-        </select>
-
-        {hasFilters && (
-          <button
-            type="button"
-            onClick={handleResetFilters}
-            className="glass-btn-secondary px-3 py-1.5 text-xs font-medium rounded-xl whitespace-nowrap shrink-0"
-          >
-            Reset
-          </button>
-        )}
       </div>
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
 
       {/* High-Density Data Table */}
-      <div className="glass-panel rounded-2xl overflow-hidden">
+      <div className="glass-panel overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>
-                <th className="text-left px-4 py-2.5 font-medium">Started</th>
-                <th className="text-left px-4 py-2.5 font-medium">Controller / Site</th>
+                <th className="text-left px-4 py-2.5">{renderSortHeader('Started', 'started_at')}</th>
+                <th className="text-left px-4 py-2.5 font-medium">Controller / Owner</th>
                 <th className="text-left px-4 py-2.5 font-medium">Calling → Called</th>
                 <th className="text-left px-4 py-2.5 font-medium">Destination</th>
                 <th className="text-left px-4 py-2.5 font-medium">Classification</th>
-                <th className="text-right px-4 py-2.5 font-medium">Duration</th>
-                <th className="text-right px-4 py-2.5 font-medium">Base Cost</th>
-                <th className="text-right px-4 py-2.5 font-medium">Charge</th>
+                <th className="text-right px-4 py-2.5">{renderSortHeader('Duration', 'duration', true)}</th>
+                <th className="text-right px-4 py-2.5">{renderSortHeader('Base Cost', 'base_cost', true)}</th>
+                <th className="text-right px-4 py-2.5">{renderSortHeader('Charge', 'charge', true)}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
@@ -318,7 +637,7 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
             <button
               disabled={page <= 1}
               onClick={() => loadCalls(page - 1)}
-              className="glass-btn-secondary p-1.5 rounded-lg disabled:opacity-40"
+              className="glass-btn-secondary p-1.5 disabled:opacity-40"
               aria-label="Previous page"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -326,7 +645,7 @@ export function CallRecordsView({ siteFilter }: CallRecordsViewProps) {
             <button
               disabled={page >= totalPages}
               onClick={() => loadCalls(page + 1)}
-              className="glass-btn-secondary p-1.5 rounded-lg disabled:opacity-40"
+              className="glass-btn-secondary p-1.5 disabled:opacity-40"
               aria-label="Next page"
             >
               <ChevronRight className="w-3.5 h-3.5" />

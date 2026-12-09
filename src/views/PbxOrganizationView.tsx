@@ -1,13 +1,11 @@
 import {
-  Building2,
+  Check,
   CheckCircle2,
-  Pencil,
-  Play,
+  Copy,
   Plus,
-  Power,
   RefreshCw,
-  Server,
-  Trash2,
+  Upload,
+  UserMinus,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -18,7 +16,9 @@ interface PbxController {
   id: number;
   site_id: number;
   site_name: string;
+  site_code?: string;
   site_home_area_code?: string;
+  site_timezone?: string;
   name: string;
   ip_address: string;
   smdr_port: number;
@@ -30,6 +30,8 @@ interface PbxController {
   home_area_region?: string | null;
   trunk_access_code: string;
   digit_input_mode: 'user' | 'smdr';
+  initial_reconnect_sec: number;
+  max_reconnect_sec: number;
   default_tariff_plan_id: number | null;
   tariff_plan_name: string | null;
   collection_enabled: number;
@@ -37,6 +39,31 @@ interface PbxController {
   records_received: number;
   error_count: number;
   last_record_at: string | null;
+  last_connected_at?: string | null;
+}
+
+interface CoverageDay {
+  date: string;
+  hours: Array<{ hour: number; state: 'ok' | 'gap' | 'none'; count: number }>;
+}
+
+const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatCoverageDayLabel(isoDate: string): string {
+  const dt = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate.slice(5);
+  return `${WEEKDAY_NAMES[dt.getUTCDay()]} ${dt.getUTCDate()}`;
+}
+
+function formatSinceShort(iso?: string | null): string {
+  if (!iso) return '';
+  const normalized = iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z';
+  const dt = new Date(normalized);
+  if (Number.isNaN(dt.getTime())) return '';
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return `${dt.getDate()} ${SHORT_MONTHS[dt.getMonth()]} ${hh}:${mm}`;
 }
 
 interface ProfileOption {
@@ -54,9 +81,34 @@ interface TariffPlanOption {
 interface OrgData {
   enterprise: { name: string; currency: string; timezone: string };
   sites: Array<{ id: number; name: string; site_code: string; home_area_code: string; timezone: string }>;
-  departments: Array<{ id: number; name: string; division: string; manager_name: string; site_name: string }>;
-  employees: Array<{ id: number; employee_code: string; full_name: string; email: string; department_name: string; site_name: string }>;
-  extensions: Array<{ id: number; extension_number: string; pbx_name: string; site_name: string; assigned_employee: string | null }>;
+  departments: Array<{
+    id: number;
+    name: string;
+    division: string;
+    manager_name: string | null;
+    site_name: string | null;
+    cost_center_code?: string | null;
+  }>;
+  employees: Array<{
+    id: number;
+    employee_code: string;
+    full_name: string;
+    email: string | null;
+    department_name: string | null;
+    site_name: string | null;
+  }>;
+  extensions: Array<{
+    id: number;
+    extension_number: string;
+    extension_type?: string;
+    pbx_name: string;
+    site_name: string;
+    assigned_employee: string | null;
+    effective_from?: string | null;
+    history_count?: number;
+    previous_employee?: string | null;
+    previous_effective_to?: string | null;
+  }>;
   trunkGroups: Array<{
     id: number;
     group_code: string;
@@ -67,6 +119,7 @@ interface OrgData {
     tariff_plan_name: string | null;
   }>;
   areaCodes: Array<{ id: number; area_code: string; area_name: string; region: string; subscriber_length: number; status: string }>;
+  accountCodes?: Array<{ id: number; code: string; name: string; billable: number; cost_center_code?: string | null }>;
 }
 
 interface PbxOrganizationViewProps {
@@ -82,6 +135,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [pbxData, setPbxData] = useState<{
     controllers: PbxController[];
     events: Array<{ id: number; pbx_name: string; event_type: string; message: string; occurred_at: string }>;
+    coverage?: Record<number, CoverageDay[]>;
     profiles?: ProfileOption[];
     recommendedOptions: Array<{ option: string; recommended: string; rationale: string }>;
   } | null>(null);
@@ -90,12 +144,33 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  // PBX master-detail selection & live connection test result
+  const [selectedPbxId, setSelectedPbxId] = useState<number | null>(null);
+  const [lastTest, setLastTest] = useState<{
+    pbxId: number;
+    reachable: boolean;
+    latencyMs: number;
+    message: string;
+    checkedAt: string;
+  } | null>(null);
+  const [copiedProbe, setCopiedProbe] = useState(false);
+
+  // Organization sub-tab
+  const [orgTab, setOrgTab] = useState<'structure' | 'employees' | 'extensions' | 'numbering' | 'trunks'>('structure');
+
   // Enterprise profile editor
   const [entName, setEntName] = useState('');
   const [entCurrency, setEntCurrency] = useState('PHP');
   const [entTimezone, setEntTimezone] = useState('Asia/Manila');
 
-  // Add employee & extension form
+  // Add department form
+  const [deptSiteId, setDeptSiteId] = useState('');
+  const [deptName, setDeptName] = useState('');
+  const [deptDivision, setDeptDivision] = useState('Operations');
+  const [deptManager, setDeptManager] = useState('');
+  const [deptCostCenter, setDeptCostCenter] = useState('');
+
+  // Add employee & extension form + bulk import
   const [empCode, setEmpCode] = useState('');
   const [empName, setEmpName] = useState('');
   const [empEmail, setEmpEmail] = useState('');
@@ -103,38 +178,53 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [empSiteId, setEmpSiteId] = useState('');
   const [empPbxId, setEmpPbxId] = useState('');
   const [empExtension, setEmpExtension] = useState('');
+  const [bulkRowsText, setBulkRowsText] = useState('');
+  const [showBulkImport, setShowBulkImport] = useState(false);
 
-  // Inline Edit MiVB Controller state (configurable IP address, port, profile, dialing)
-  const [editingPbxId, setEditingPbxId] = useState<number | null>(null);
-  const [editForm, setEditForm] = useState({
-    siteId: '',
+  // Add standalone extension form
+  const [newExtPbxId, setNewExtPbxId] = useState('');
+  const [newExtNumber, setNewExtNumber] = useState('');
+  const [newExtLabel, setNewExtLabel] = useState('');
+  const [newExtType, setNewExtType] = useState<'station' | 'hunt' | 'fax' | 'conference' | 'hotdesk'>('station');
+
+  // Inline PBX configuration editor state (synced when selected controller changes)
+  const [pbxForm, setPbxForm] = useState({
     name: '',
+    siteName: '',
     ipAddress: '',
     smdrPort: '1752',
     systemId: '001',
     softwareVersion: '10.6',
     parserProfile: 'level2_207',
+    timezone: 'Asia/Manila',
     homeAreaCode: '02',
     trunkAccessCode: '9',
     digitInputMode: 'smdr' as 'user' | 'smdr',
+    initialReconnectSec: '5',
+    maxReconnectSec: '60',
+    defaultTariffPlanId: '',
+    collectionEnabled: true,
   });
+  const [savingPbx, setSavingPbx] = useState(false);
+  const [confirmRemovePbxId, setConfirmRemovePbxId] = useState<number | null>(null);
 
-  // Add MiVB Controller form state
-  const [showAddPbx, setShowAddPbx] = useState(false);
-  const [newPbxForm, setNewPbxForm] = useState({
-    siteId: '',
-    name: '',
-    ipAddress: '192.168.1.10',
+  // "Add a site" multi-site deployment form inside PBX view
+  const [showAddPbxSite, setShowAddPbxSite] = useState(false);
+  const [newSitePbxForm, setNewSitePbxForm] = useState({
+    siteName: '',
+    siteCode: '',
+    pbxName: '',
+    ipAddress: '192.168.20.10',
     smdrPort: '1752',
     systemId: '002',
     softwareVersion: '10.6',
     parserProfile: 'level2_207',
+    timezone: 'Asia/Manila',
     homeAreaCode: '02',
     trunkAccessCode: '9',
     digitInputMode: 'smdr' as 'user' | 'smdr',
-    defaultTariffPlanId: '',
-    collectionEnabled: true,
   });
+  const [creatingSitePbx, setCreatingSitePbx] = useState(false);
 
   // Add / Edit Site form state
   const [showAddSite, setShowAddSite] = useState(false);
@@ -170,7 +260,27 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [newAreaName, setNewAreaName] = useState('');
   const [newAreaLen, setNewAreaLen] = useState('7');
 
-  async function loadAll() {
+  function syncPbxFormFromController(pbx: PbxController) {
+    setPbxForm({
+      name: pbx.name,
+      siteName: pbx.site_name,
+      ipAddress: pbx.ip_address,
+      smdrPort: String(pbx.smdr_port),
+      systemId: pbx.system_id,
+      softwareVersion: pbx.software_version,
+      parserProfile: pbx.parser_profile,
+      timezone: pbx.site_timezone || 'Asia/Manila',
+      homeAreaCode: pbx.home_area_code,
+      trunkAccessCode: pbx.trunk_access_code,
+      digitInputMode: pbx.digit_input_mode,
+      initialReconnectSec: String(pbx.initial_reconnect_sec ?? 5),
+      maxReconnectSec: String(pbx.max_reconnect_sec ?? 60),
+      defaultTariffPlanId: pbx.default_tariff_plan_id ? String(pbx.default_tariff_plan_id) : '',
+      collectionEnabled: Boolean(pbx.collection_enabled),
+    });
+  }
+
+  async function loadAll(preferredPbxId?: number | null) {
     try {
       const [p, o, t] = await Promise.all([
         apiFetch<NonNullable<typeof pbxData>>('/api/v1/pbx'),
@@ -180,27 +290,30 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       setPbxData(p);
       setOrgData(o);
       setTariffPlans(t.plans);
+      if (p.controllers.length > 0) {
+        const resolvedId =
+          (preferredPbxId && p.controllers.some((c) => c.id === preferredPbxId) ? preferredPbxId : null) ??
+          (selectedPbxId && p.controllers.some((c) => c.id === selectedPbxId) ? selectedPbxId : null) ??
+          p.controllers[0].id;
+        setSelectedPbxId(resolvedId);
+        const chosen = p.controllers.find((c) => c.id === resolvedId) ?? p.controllers[0];
+        syncPbxFormFromController(chosen);
+        setNewSitePbxForm((prev) => ({
+          ...prev,
+          systemId: String(p.controllers.length + 1).padStart(3, '0'),
+          homeAreaCode: prev.homeAreaCode || o.sites[0]?.home_area_code || '02',
+        }));
+      }
       if (o.enterprise) {
         setEntName(o.enterprise.name);
         setEntCurrency(o.enterprise.currency);
         setEntTimezone(o.enterprise.timezone);
       }
-      if (!newPbxForm.siteId && o.sites.length > 0) {
-        setNewPbxForm((prev) => ({
-          ...prev,
-          siteId: String(o.sites[0].id),
-          homeAreaCode: o.sites[0].home_area_code,
-        }));
-      }
-      if (!empSiteId && o.sites.length > 0) {
-        setEmpSiteId(String(o.sites[0].id));
-      }
-      if (!empDeptId && o.departments.length > 0) {
-        setEmpDeptId(String(o.departments[0].id));
-      }
-      if (!empPbxId && p.controllers.length > 0) {
-        setEmpPbxId(String(p.controllers[0].id));
-      }
+      if (!empSiteId && o.sites.length > 0) setEmpSiteId(String(o.sites[0].id));
+      if (!deptSiteId && o.sites.length > 0) setDeptSiteId(String(o.sites[0].id));
+      if (!empDeptId && o.departments.length > 0) setEmpDeptId(String(o.departments[0].id));
+      if (!empPbxId && p.controllers.length > 0) setEmpPbxId(String(p.controllers[0].id));
+      if (!newExtPbxId && p.controllers.length > 0) setNewExtPbxId(String(p.controllers[0].id));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load topology and organization data');
     }
@@ -233,83 +346,86 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     };
   }, [testHomeArea, testDigitMode, testDialed]);
 
-  function openEditPbx(pbx: PbxController) {
+  async function handleSavePbxInline(pbx: PbxController) {
     setErrorMsg('');
     setNotice('');
-    setEditingPbxId(pbx.id);
-    setEditForm({
-      siteId: String(pbx.site_id),
-      name: pbx.name,
-      ipAddress: pbx.ip_address,
-      smdrPort: String(pbx.smdr_port),
-      systemId: pbx.system_id,
-      softwareVersion: pbx.software_version,
-      parserProfile: pbx.parser_profile,
-      homeAreaCode: pbx.home_area_code,
-      trunkAccessCode: pbx.trunk_access_code,
-      digitInputMode: pbx.digit_input_mode,
-    });
-  }
-
-  async function handleSavePbxConfig(e: FormEvent, pbxId: number) {
-    e.preventDefault();
-    setErrorMsg('');
+    setSavingPbx(true);
     try {
-      await apiFetch(`/api/v1/pbx/${pbxId}`, {
+      await apiFetch(`/api/v1/pbx/${pbx.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          siteId: Number(editForm.siteId),
-          name: editForm.name,
-          ipAddress: editForm.ipAddress,
-          smdrPort: Number(editForm.smdrPort),
-          systemId: editForm.systemId,
-          softwareVersion: editForm.softwareVersion,
-          parserProfile: editForm.parserProfile,
-          homeAreaCode: editForm.homeAreaCode,
-          trunkAccessCode: editForm.trunkAccessCode,
-          digitInputMode: editForm.digitInputMode,
+          name: pbxForm.name.trim(),
+          siteName: pbxForm.siteName.trim(),
+          ipAddress: pbxForm.ipAddress.trim(),
+          smdrPort: Number(pbxForm.smdrPort) || 1752,
+          systemId: pbxForm.systemId.trim(),
+          softwareVersion: pbxForm.softwareVersion.trim(),
+          parserProfile: pbxForm.parserProfile,
+          timezone: pbxForm.timezone.trim(),
+          homeAreaCode: pbxForm.homeAreaCode,
+          trunkAccessCode: pbxForm.trunkAccessCode.trim(),
+          digitInputMode: pbxForm.digitInputMode,
+          initialReconnectSec: Math.max(1, Number(pbxForm.initialReconnectSec) || 5),
+          maxReconnectSec: Math.max(5, Number(pbxForm.maxReconnectSec) || 60),
+          defaultTariffPlanId: pbxForm.defaultTariffPlanId ? Number(pbxForm.defaultTariffPlanId) : null,
+          collectionEnabled: pbxForm.collectionEnabled,
         }),
       });
-      setEditingPbxId(null);
-      setNotice(`Saved MiVB configuration for ${editForm.name} (${editForm.ipAddress}:${editForm.smdrPort}).`);
-      await loadAll();
+      setNotice(`Saved settings for ${pbxForm.name.trim()} (${pbxForm.ipAddress.trim()}:${pbxForm.smdrPort}).`);
+      onSitesChanged?.();
+      await loadAll(pbx.id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save PBX configuration.');
+    } finally {
+      setSavingPbx(false);
     }
   }
 
-  async function handleCreatePbx(e: FormEvent) {
+  async function handleCreateSiteWithPbx(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
+    setNotice('');
+    setCreatingSitePbx(true);
     try {
-      await apiFetch('/api/v1/pbx', {
+      const res = await apiFetch<{ siteId: number; pbxId: number }>('/api/v1/pbx/sites', {
         method: 'POST',
         body: JSON.stringify({
-          siteId: Number(newPbxForm.siteId),
-          name: newPbxForm.name,
-          ipAddress: newPbxForm.ipAddress,
-          smdrPort: Number(newPbxForm.smdrPort),
-          systemId: newPbxForm.systemId,
-          softwareVersion: newPbxForm.softwareVersion,
-          parserProfile: newPbxForm.parserProfile,
-          homeAreaCode: newPbxForm.homeAreaCode,
-          trunkAccessCode: newPbxForm.trunkAccessCode,
-          digitInputMode: newPbxForm.digitInputMode,
-          defaultTariffPlanId: newPbxForm.defaultTariffPlanId ? Number(newPbxForm.defaultTariffPlanId) : null,
-          collectionEnabled: newPbxForm.collectionEnabled,
+          siteName: newSitePbxForm.siteName.trim(),
+          siteCode: newSitePbxForm.siteCode.trim().toUpperCase(),
+          pbxName: newSitePbxForm.pbxName.trim(),
+          ipAddress: newSitePbxForm.ipAddress.trim(),
+          smdrPort: Number(newSitePbxForm.smdrPort) || 1752,
+          systemId: newSitePbxForm.systemId.trim(),
+          softwareVersion: newSitePbxForm.softwareVersion.trim(),
+          parserProfile: newSitePbxForm.parserProfile,
+          timezone: newSitePbxForm.timezone.trim(),
+          homeAreaCode: newSitePbxForm.homeAreaCode,
+          trunkAccessCode: newSitePbxForm.trunkAccessCode.trim(),
+          digitInputMode: newSitePbxForm.digitInputMode,
         }),
       });
-      setShowAddPbx(false);
-      setNewPbxForm((prev) => ({
-        ...prev,
-        name: '',
-        ipAddress: '192.168.1.10',
+      setShowAddPbxSite(false);
+      setNewSitePbxForm({
+        siteName: '',
+        siteCode: '',
+        pbxName: '',
+        ipAddress: '192.168.20.10',
         smdrPort: '1752',
-      }));
-      setNotice('Added new MiVoice Business PBX controller.');
-      await loadAll();
+        systemId: '002',
+        softwareVersion: '10.6',
+        parserProfile: 'level2_207',
+        timezone: 'Asia/Manila',
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+      });
+      setNotice(`Added site ${newSitePbxForm.siteName.trim()} and controller ${newSitePbxForm.pbxName.trim()}.`);
+      onSitesChanged?.();
+      await loadAll(res.pbxId);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to add PBX controller.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to add site and PBX controller.');
+    } finally {
+      setCreatingSitePbx(false);
     }
   }
 
@@ -317,8 +433,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/pbx/${id}`, { method: 'DELETE' });
+      setConfirmRemovePbxId(null);
       setNotice(`Removed PBX controller ${name}.`);
-      await loadAll();
+      setSelectedPbxId(null);
+      await loadAll(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete PBX controller.');
     }
@@ -346,7 +464,6 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     setErrorMsg('');
     setNotice('');
     setShowAddSite(false);
-    setShowAddPbx(false);
     setEditingSiteId(site.id);
     setEditSiteForm({
       name: site.name,
@@ -418,6 +535,31 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
+  async function handleCreateDepartment(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch('/api/v1/organization/departments', {
+        method: 'POST',
+        body: JSON.stringify({
+          siteId: Number(deptSiteId),
+          name: deptName,
+          division: deptDivision,
+          managerName: deptManager,
+          costCenterCode: deptCostCenter,
+        }),
+      });
+      setDeptName('');
+      setDeptManager('');
+      setDeptCostCenter('');
+      setNotice(`Added department "${deptName}".`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to create department.');
+    }
+  }
+
   async function handleCreateEmployee(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
@@ -446,6 +588,69 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
+  async function handleBulkImport(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ imported: number; skipped: number; errors: string[] }>(
+        '/api/v1/organization/employees/import',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            rowsText: bulkRowsText,
+            siteId: Number(empSiteId),
+            pbxId: empPbxId ? Number(empPbxId) : undefined,
+          }),
+        }
+      );
+      setNotice(
+        `Bulk import finished: ${res.imported} imported, ${res.skipped} skipped.${
+          res.errors.length > 0 ? ` First note: ${res.errors[0]}` : ''
+        }`
+      );
+      if (res.imported > 0) setBulkRowsText('');
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Bulk employee import failed.');
+    }
+  }
+
+  async function handleCreateExtension(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch('/api/v1/organization/extensions', {
+        method: 'POST',
+        body: JSON.stringify({
+          pbxId: Number(newExtPbxId),
+          extensionNumber: newExtNumber,
+          label: newExtLabel,
+          extensionType: newExtType,
+        }),
+      });
+      setNewExtNumber('');
+      setNewExtLabel('');
+      setNotice(`Added extension ${newExtNumber}.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to create extension.');
+    }
+  }
+
+  async function handleUnassignExtension(id: number, extNumber: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/extensions/${id}/unassign`, { method: 'POST' });
+      setNotice(`Unassigned active holder from extension ${extNumber} and archived assignment history.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to unassign extension.');
+    }
+  }
+
   async function handleTestConnectivity(id: number, name: string) {
     setErrorMsg('');
     setNotice(`Testing TCP SMDR connection to ${name}...`);
@@ -453,6 +658,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       const res = await apiFetch<{ reachable: boolean; latencyMs: number; message: string }>(`/api/v1/pbx/${id}/test`, {
         method: 'POST',
       });
+      setLastTest({ pbxId: id, ...res, checkedAt: new Date().toISOString() });
       if (res.reachable) {
         setErrorMsg('');
         setNotice(`${name}: ${res.message} (${res.latencyMs}ms)`);
@@ -466,25 +672,16 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
-  async function handleToggleCollector(id: number) {
+  async function handleAssignControllerTariffPlan(pbxId: number, tariffPlanId: number | null) {
     setErrorMsg('');
-    try {
-      await apiFetch(`/api/v1/pbx/${id}/toggle`, { method: 'POST' });
-      loadAll();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to toggle PBX collector');
-    }
-  }
-
-  async function handleAssignControllerPlan(pbxId: number, tariffPlanId: number | null) {
-    setErrorMsg('');
+    setNotice('');
     try {
       await apiFetch(`/api/v1/pbx/${pbxId}/tariff-plan`, {
         method: 'PUT',
         body: JSON.stringify({ tariffPlanId }),
       });
       setNotice('Updated default tariff plan for PBX controller.');
-      loadAll();
+      await loadAll(pbxId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign controller tariff plan');
     }
@@ -498,7 +695,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         body: JSON.stringify({ tariffPlanId }),
       });
       setNotice('Updated tariff plan assignment for trunk group.');
-      loadAll();
+      await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group tariff plan');
     }
@@ -520,7 +717,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       setNewAreaCode('');
       setNewAreaName('');
       setNotice('Area code added to Philippine numbering directory.');
-      loadAll();
+      await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add area code');
     }
@@ -528,12 +725,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   if ((!pbxData || !orgData) && errorMsg) {
     return (
-      <div className="glass-panel rounded-2xl p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
         <span>{errorMsg}</span>
         <button
           type="button"
-          onClick={loadAll}
-          className="glass-btn-secondary px-3 py-1.5 rounded-xl font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
+          onClick={() => void loadAll()}
+          className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
         </button>
@@ -541,7 +738,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     );
   }
 
-  if (!pbxData || !orgData) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading topology & directory...</div>;
+  if (!pbxData || !orgData) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading topology &amp; directory...</div>;
 
   const profileOptions = pbxData.profiles ?? [
     { code: 'level2_207', name: 'MiVB Level 2 Extended (207-char)', recordLength: 207 },
@@ -549,15 +746,17 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     { code: 'standard_90', name: 'MiVB Standard Legacy (90-char)', recordLength: 90 },
   ];
 
+  const selectedPbx =
+    pbxData.controllers.find((c) => c.id === selectedPbxId) ?? pbxData.controllers[0] ?? null;
+
   const addSiteFormCard = showAddSite && (
-    <form
-      onSubmit={handleCreateSite}
-      className="glass-panel rounded-2xl p-5 space-y-4"
-    >
+    <form onSubmit={handleCreateSite} className="glass-panel rounded-[18px] p-5 space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-sm font-semibold">Add Enterprise Site / Branch</h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400">Create an additional location with its local home area code before assigning PBX controllers</p>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Create an additional location with its local home area code before assigning PBX controllers
+          </p>
         </div>
         <button
           type="button"
@@ -576,7 +775,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             placeholder="e.g. Makati Satellite Office"
             value={siteForm.name}
             onChange={(e) => setSiteForm({ ...siteForm, name: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
           />
         </div>
         <div>
@@ -587,7 +786,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             placeholder="e.g. MKT-SAT"
             value={siteForm.siteCode}
             onChange={(e) => setSiteForm({ ...siteForm, siteCode: e.target.value.toUpperCase() })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono uppercase"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
           />
         </div>
         <div>
@@ -595,7 +794,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <select
             value={siteForm.homeAreaCode}
             onChange={(e) => setSiteForm({ ...siteForm, homeAreaCode: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
           >
             {orgData.areaCodes.map((a) => (
               <option key={a.area_code} value={a.area_code}>
@@ -611,15 +810,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             required
             value={siteForm.timezone}
             onChange={(e) => setSiteForm({ ...siteForm, timezone: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
           />
         </div>
       </div>
       <div className="flex justify-end">
-        <button
-          type="submit"
-          className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-xl"
-        >
+        <button type="submit" className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px]">
           Save Site
         </button>
       </div>
@@ -627,10 +823,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   );
 
   const editSiteFormCard = editingSiteId !== null && (
-    <form
-      onSubmit={handleSaveSiteEdit}
-      className="glass-panel rounded-2xl p-5 space-y-4"
-    >
+    <form onSubmit={handleSaveSiteEdit} className="glass-panel rounded-[18px] p-5 space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-sm font-semibold">Edit Site Location &amp; PH Area Code</h2>
@@ -654,7 +847,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             required
             value={editSiteForm.name}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, name: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
           />
         </div>
         <div>
@@ -664,7 +857,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             required
             value={editSiteForm.siteCode}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, siteCode: e.target.value.toUpperCase() })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono uppercase"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
           />
         </div>
         <div>
@@ -672,7 +865,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <select
             value={editSiteForm.homeAreaCode}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, homeAreaCode: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
           >
             {orgData.areaCodes.map((a) => (
               <option key={a.area_code} value={a.area_code}>
@@ -688,7 +881,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             required
             value={editSiteForm.timezone}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, timezone: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
+            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
           />
         </div>
       </div>
@@ -701,10 +894,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           />
           <span>Sync assigned MiVoice Business controllers at this site to area {editSiteForm.homeAreaCode}</span>
         </label>
-        <button
-          type="submit"
-          className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-xl"
-        >
+        <button type="submit" className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px]">
           Save Site Location
         </button>
       </div>
@@ -712,706 +902,786 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            {mode === 'pbx' ? 'MiVoice Business PBX Controllers' : 'Enterprise Organization & Philippine Numbering'}
+            {mode === 'pbx' ? 'PBX Systems' : 'Enterprise Organization & Philippine Numbering'}
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             {mode === 'pbx'
-              ? 'Configure MiVB IP addresses, TCP 1752 SMDR endpoints, parser profiles, and site assignments'
-              : 'Sites, departments, effective-dated extensions, NTC Philippine area codes, and interactive dialing classifier'}
+              ? pbxData.controllers.length > 1
+                ? 'Each MiVoice Business controller has its own connection profile, dialing context and parser profile.'
+                : 'Start with one site. Add more controllers when the deployment grows.'
+              : 'Sites, departments, effective-dated extensions, NTC Philippine area codes, and trunk group tariffs'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={loadAll}
-            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl whitespace-nowrap"
+            onClick={() => loadAll()}
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             title="Reload topology and collector status"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh</span>
           </button>
 
-          {canManageInfra && (
+          {mode === 'organization' && canManageInfra && (
             <button
               type="button"
               onClick={() => {
                 setShowAddSite((v) => !v);
-                setShowAddPbx(false);
                 setEditingSiteId(null);
                 setErrorMsg('');
               }}
               aria-expanded={showAddSite}
-              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl whitespace-nowrap"
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Site</span>
-            </button>
-          )}
-
-          {mode === 'pbx' && canManageInfra && (
-            <button
-              type="button"
-              onClick={() => {
-                setShowAddPbx((v) => !v);
-                setShowAddSite(false);
-                setEditingSiteId(null);
-                setErrorMsg('');
-              }}
-              aria-expanded={showAddPbx}
-              className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add MiVB Controller</span>
             </button>
           )}
         </div>
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-xl text-slate-900 dark:text-slate-100">
+        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
 
-      {canManageInfra && addSiteFormCard}
-      {canManageInfra && editSiteFormCard}
+      {mode === 'organization' && canManageInfra && addSiteFormCard}
+      {mode === 'organization' && canManageInfra && editSiteFormCard}
 
       {mode === 'pbx' ? (
-        <div className="space-y-6">
-          {/* Add MiVB Controller Form */}
-          {showAddPbx && canManageInfra && (
-            <form
-              onSubmit={handleCreatePbx}
-              className="glass-panel rounded-2xl p-5 space-y-4"
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold">Add MiVoice Business PBX Controller</h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">Connect an additional MiVB controller via IP address and TCP SMDR port</p>
-                </div>
+        <div className="space-y-5">
+          {/* Top Horizontal Site / Controller Selector Strip */}
+          <section className="glass-panel rounded-[18px] p-2">
+            <div className="flex flex-wrap items-stretch gap-2">
+              {pbxData.controllers.map((pbx) => {
+                const isSelected = selectedPbx?.id === pbx.id && !showAddPbxSite;
+                const dotColor =
+                  pbx.status === 'connected'
+                    ? 'bg-emerald-500'
+                    : pbx.status === 'disabled'
+                      ? 'bg-slate-400'
+                      : 'bg-amber-500';
+                return (
+                  <button
+                    key={pbx.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setShowAddPbxSite(false);
+                      setConfirmRemovePbxId(null);
+                      setSelectedPbxId(pbx.id);
+                      syncPbxFormFromController(pbx);
+                    }}
+                    style={
+                      isSelected
+                        ? {
+                            backgroundColor: 'var(--accent-soft)',
+                            borderColor: 'var(--accent-soft-border)',
+                          }
+                        : undefined
+                    }
+                    className={`flex items-center gap-2.5 px-3 py-2 rounded-[12px] text-left border transition-colors min-w-[200px] flex-[0_1_240px] ${
+                      isSelected ? 'border' : 'border-transparent hover:bg-[var(--glass-hover)]'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {pbx.name}
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {pbx.site_name}, {pbx.ip_address}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+
+              {canManageInfra && (
                 <button
                   type="button"
-                  onClick={() => setShowAddPbx(false)}
-                  className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
-                >
-                  Cancel
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Site</label>
-                  <select
-                    value={newPbxForm.siteId}
-                    onChange={(e) => {
-                      const s = orgData.sites.find((site) => String(site.id) === e.target.value);
-                      setNewPbxForm({
-                        ...newPbxForm,
-                        siteId: e.target.value,
-                        homeAreaCode: s?.home_area_code || newPbxForm.homeAreaCode,
-                      });
-                    }}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                  >
-                    {orgData.sites.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.site_code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Controller Name</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. MiVB-HQ-Secondary"
-                    value={newPbxForm.name}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, name: e.target.value })}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">MiVB IP Address / Host</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="192.168.10.10"
-                    value={newPbxForm.ipAddress}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, ipAddress: e.target.value })}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">SMDR TCP Port</label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    max={65535}
-                    value={newPbxForm.smdrPort}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, smdrPort: e.target.value })}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">System ID</label>
-                  <input
-                    type="text"
-                    required
-                    value={newPbxForm.systemId}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, systemId: e.target.value })}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Parser Profile</label>
-                  <select
-                    value={newPbxForm.parserProfile}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, parserProfile: e.target.value })}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                  >
-                    {profileOptions.map((pr) => (
-                      <option key={pr.code} value={pr.code}>
-                        {pr.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Home Area Code (PH NTC)</label>
-                  <select
-                    value={newPbxForm.homeAreaCode}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, homeAreaCode: e.target.value })}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                  >
-                    {!orgData.areaCodes.some((a) => a.area_code === newPbxForm.homeAreaCode) && (
-                      <option value={newPbxForm.homeAreaCode}>{newPbxForm.homeAreaCode} (Custom)</option>
-                    )}
-                    {orgData.areaCodes.map((a) => (
-                      <option key={a.area_code} value={a.area_code}>
-                        {a.area_code} — {a.area_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Default Tariff Plan</label>
-                  <select
-                    value={newPbxForm.defaultTariffPlanId}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, defaultTariffPlanId: e.target.value })}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                  >
-                    <option value="">System Default Plan</option>
-                    {tariffPlans.map((tp) => (
-                      <option key={tp.id} value={tp.id}>
-                        {tp.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="flex items-center justify-between pt-2">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={newPbxForm.collectionEnabled}
-                    onChange={(e) => setNewPbxForm({ ...newPbxForm, collectionEnabled: e.target.checked })}
-                  />
-                  <span>Enable live TCP SMDR collector immediately</span>
-                </label>
-                <button
-                  type="submit"
-                  className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-xl"
-                >
-                  Create Controller
-                </button>
-              </div>
-            </form>
-          )}
-
-          {(() => {
-            const renderControllerCard = (pbx: PbxController) => {
-              const isEditing = editingPbxId === pbx.id;
-              return (
-                <div
-                  key={pbx.id}
-                  className={`glass-panel rounded-2xl p-4 flex flex-col justify-between space-y-3.5 ${
-                    pbxData.controllers.length === 1 ? 'h-full' : ''
-                  } ${
-                    isEditing && pbxData.controllers.length > 1 ? 'md:col-span-2' : ''
+                  aria-pressed={showAddPbxSite}
+                  onClick={() => {
+                    setShowAddPbxSite(true);
+                    setErrorMsg('');
+                  }}
+                  style={
+                    showAddPbxSite
+                      ? {
+                          backgroundColor: 'var(--accent-soft)',
+                          borderColor: 'var(--accent-soft-border)',
+                        }
+                      : undefined
+                  }
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-[12px] text-left border transition-colors min-w-[200px] flex-[0_1_240px] ${
+                    showAddPbxSite ? 'border' : 'border-transparent hover:bg-[var(--glass-hover)]'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-xl glass-subsurface border flex items-center justify-center shrink-0">
-                        <Server className="w-4 h-4 text-teal-700 dark:text-teal-300" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {pbx.name}
-                        </div>
-                        <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                          {pbx.site_name} · Sys ID {pbx.system_id}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div
-                        className={`text-xs font-semibold capitalize ${
-                          pbx.status === 'connected'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {pbx.status}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {pbx.collection_enabled ? 'Collector On' : 'Paused'}
-                      </div>
-                    </div>
-                  </div>
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0 border-[1.5px] border-dashed border-slate-400 dark:border-slate-500"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Add a site
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      For a multi-site deployment
+                    </span>
+                  </span>
+                </button>
+              )}
+            </div>
+          </section>
 
-                  {isEditing ? (
-                    <form onSubmit={(e) => handleSavePbxConfig(e, pbx.id)} className="space-y-3 pt-2 border-t border-slate-200/60 dark:border-white/10 text-xs">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">MiVB IP Address / Host</label>
-                          <input
-                            type="text"
-                            required
-                            value={editForm.ipAddress}
-                            onChange={(e) => setEditForm({ ...editForm, ipAddress: e.target.value })}
-                            placeholder="e.g. 192.168.10.10"
-                            className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
+          {/* Main Workspace: either "Add a site" form or Selected Controller Configuration + Coverage */}
+          {showAddPbxSite && canManageInfra ? (
+            <form onSubmit={handleCreateSiteWithPbx} className="glass-panel rounded-[18px] overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--glass-line)]">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Add a site</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  One site is one MiVoice Business controller or cluster. Give every controller its own system ID so call identifiers never collide.
+                </p>
+              </div>
+              <div className="p-5 space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Site name</span>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Cebu Branch"
+                      value={newSitePbxForm.siteName}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, siteName: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Site code (2 to 5 letters)</span>
+                    <input
+                      type="text"
+                      required
+                      placeholder="CEB"
+                      value={newSitePbxForm.siteCode}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, siteCode: e.target.value.toUpperCase() })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX name</span>
+                    <input
+                      type="text"
+                      required
+                      placeholder="MiVB-CEB"
+                      value={newSitePbxForm.pbxName}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, pbxName: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">IP address or FQDN</span>
+                    <input
+                      type="text"
+                      required
+                      placeholder="192.168.20.10"
+                      value={newSitePbxForm.ipAddress}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, ipAddress: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">SMDR port</span>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={65535}
+                      value={newSitePbxForm.smdrPort}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, smdrPort: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX system identifier</span>
+                    <input
+                      type="text"
+                      required
+                      value={newSitePbxForm.systemId}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, systemId: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX software version</span>
+                    <input
+                      type="text"
+                      required
+                      value={newSitePbxForm.softwareVersion}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, softwareVersion: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Parser profile</span>
+                    <select
+                      value={newSitePbxForm.parserProfile}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, parserProfile: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {profileOptions.map((pr) => (
+                        <option key={pr.code} value={pr.code}>
+                          {pr.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Time zone</span>
+                    <input
+                      type="text"
+                      required
+                      value={newSitePbxForm.timezone}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, timezone: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Home area code</span>
+                    <select
+                      value={newSitePbxForm.homeAreaCode}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, homeAreaCode: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {orgData.areaCodes.map((a) => (
+                        <option key={a.area_code} value={a.area_code}>
+                          {a.area_name} ({a.area_code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Trunk access code</span>
+                    <input
+                      type="text"
+                      value={newSitePbxForm.trunkAccessCode}
+                      onChange={(e) => setNewSitePbxForm({ ...newSitePbxForm, trunkAccessCode: e.target.value })}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">SMDR digit input mode</span>
+                    <select
+                      value={newSitePbxForm.digitInputMode}
+                      onChange={(e) =>
+                        setNewSitePbxForm({ ...newSitePbxForm, digitInputMode: e.target.value as 'user' | 'smdr' })
+                      }
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      <option value="smdr">Post-ARS trunk digits</option>
+                      <option value="user">User-dialed digits</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="glass-notice px-3.5 py-2.5 rounded-[12px] text-slate-700 dark:text-slate-300">
+                  The new site has no data until its controller connects. Test the connection after you add it. Each site keeps its own home area code, so local and national calls are classified correctly per site.
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={creatingSitePbx}
+                    className="glass-btn-primary px-4 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+                  >
+                    {creatingSitePbx ? 'Adding site...' : 'Add site'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddPbxSite(false)}
+                    className="glass-btn-secondary px-4 py-2 rounded-[11px] font-medium whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            selectedPbx && (
+              <>
+                {/* Main Controller Settings Card */}
+                <section className="glass-panel rounded-[18px] overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{selectedPbx.name}</h2>
+                      <div className="text-xs flex flex-wrap items-center gap-1.5 mt-0.5 text-slate-600 dark:text-slate-400">
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-semibold ${
+                            selectedPbx.status === 'connected'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : selectedPbx.status === 'disabled'
+                                ? 'text-slate-500 dark:text-slate-400'
+                                : 'text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              selectedPbx.status === 'connected'
+                                ? 'bg-emerald-500'
+                                : selectedPbx.status === 'disabled'
+                                  ? 'bg-slate-400'
+                                  : 'bg-amber-500'
+                            }`}
+                            aria-hidden="true"
                           />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">SMDR TCP Port</label>
-                          <input
-                            type="number"
-                            required
-                            min={1}
-                            max={65535}
-                            value={editForm.smdrPort}
-                            onChange={(e) => setEditForm({ ...editForm, smdrPort: e.target.value })}
-                            className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 dark:text-slate-400 mb-1">Controller Name</label>
-                          <input
-                            type="text"
-                            required
-                            value={editForm.name}
-                            onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 dark:text-slate-400 mb-1">Site Location</label>
-                          <select
-                            value={editForm.siteId}
-                            onChange={(e) => {
-                              const nextSite = orgData.sites.find((s) => String(s.id) === e.target.value);
-                              setEditForm({
-                                ...editForm,
-                                siteId: e.target.value,
-                                homeAreaCode: nextSite?.home_area_code || editForm.homeAreaCode,
-                              });
-                            }}
-                            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                          >
-                            {orgData.sites.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name} ({s.site_code} · {s.home_area_code})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 dark:text-slate-400 mb-1">Parser Profile</label>
-                          <select
-                            value={editForm.parserProfile}
-                            onChange={(e) => setEditForm({ ...editForm, parserProfile: e.target.value })}
-                            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                          >
-                            {profileOptions.map((pr) => (
-                              <option key={pr.code} value={pr.code}>
-                                {pr.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-slate-600 dark:text-slate-400 mb-1">System ID</label>
-                            <input
-                              type="text"
-                              required
-                              value={editForm.systemId}
-                              onChange={(e) => setEditForm({ ...editForm, systemId: e.target.value })}
-                              className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-slate-600 dark:text-slate-400 mb-1">MiVB Ver.</label>
-                            <input
-                              type="text"
-                              required
-                              value={editForm.softwareVersion}
-                              onChange={(e) => setEditForm({ ...editForm, softwareVersion: e.target.value })}
-                              className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 dark:text-slate-400 mb-1">Home Area Code (PH NTC)</label>
-                          <select
-                            value={editForm.homeAreaCode}
-                            onChange={(e) => setEditForm({ ...editForm, homeAreaCode: e.target.value })}
-                            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                          >
-                            {!orgData.areaCodes.some((a) => a.area_code === editForm.homeAreaCode) && (
-                              <option value={editForm.homeAreaCode}>{editForm.homeAreaCode} (Custom)</option>
-                            )}
-                            {orgData.areaCodes.map((a) => (
-                              <option key={a.area_code} value={a.area_code}>
-                                {a.area_code} — {a.area_name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-slate-600 dark:text-slate-400 mb-1">Trunk Access</label>
-                            <input
-                              type="text"
-                              value={editForm.trunkAccessCode}
-                              onChange={(e) => setEditForm({ ...editForm, trunkAccessCode: e.target.value })}
-                              className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-slate-600 dark:text-slate-400 mb-1">Digit Input Mode</label>
-                            <select
-                              value={editForm.digitInputMode}
-                              onChange={(e) => setEditForm({ ...editForm, digitInputMode: e.target.value as 'user' | 'smdr' })}
-                              className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                            >
-                              <option value="smdr">SMDR post-ARS digits</option>
-                              <option value="user">User-dialed (strip trunk code)</option>
-                            </select>
-                          </div>
-                        </div>
+                          <span>
+                            {selectedPbx.status === 'connected'
+                              ? 'Connected'
+                              : selectedPbx.status === 'disabled'
+                                ? 'Disabled'
+                                : 'Disconnected'}
+                          </span>
+                        </span>
+                        {(selectedPbx.last_connected_at || selectedPbx.last_record_at) && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">
+                              since {formatSinceShort(selectedPbx.last_connected_at || selectedPbx.last_record_at)}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span>{selectedPbx.site_name}</span>
                       </div>
-                      <div className="flex items-center justify-end gap-2 pt-2">
+                    </div>
+
+                    {canManageInfra && (
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setEditingPbxId(null)}
-                          className="glass-btn-secondary px-3 py-1.5 rounded-lg"
+                          onClick={() => handleTestConnectivity(selectedPbx.id, selectedPbx.name)}
+                          className="glass-btn-secondary px-3.5 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap"
                         >
-                          Cancel
+                          Test connection
                         </button>
                         <button
-                          type="submit"
-                          className="glass-btn-primary px-3.5 py-1.5 rounded-lg font-semibold"
+                          type="button"
+                          disabled={savingPbx}
+                          onClick={() => handleSavePbxInline(selectedPbx)}
+                          className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50"
                         >
-                          Save MiVB IP & Settings
+                          {savingPbx ? 'Saving...' : 'Save changes'}
                         </button>
                       </div>
-                    </form>
-                  ) : (
-                    <>
-                      <div className="grid grid-cols-2 gap-2.5 text-xs">
-                        <div className="glass-subsurface border rounded-xl px-3 py-2">
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">SMDR TCP Endpoint</div>
-                          <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5 truncate">
-                            {pbx.ip_address}:{pbx.smdr_port}
-                          </div>
-                        </div>
-                        <div className="glass-subsurface border rounded-xl px-3 py-2">
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">Parser Profile</div>
-                          <div className="font-mono font-medium text-slate-800 dark:text-slate-200 mt-0.5 truncate">
-                            {pbx.parser_profile} · v{pbx.software_version}
-                          </div>
-                        </div>
-                        <div className="glass-subsurface border rounded-xl px-3 py-2">
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">Dialing Context</div>
-                          {(() => {
-                            const matchedArea =
-                              pbx.home_area_name ||
-                              orgData.areaCodes.find((a) => a.area_code === pbx.home_area_code)?.area_name;
-                            const label = `Area ${pbx.home_area_code}${matchedArea ? ` (${matchedArea})` : ''} · Trunk ${pbx.trunk_access_code || '—'} · ${pbx.digit_input_mode}`;
-                            return (
-                              <div
-                                title={label}
-                                className="font-mono font-medium text-slate-800 dark:text-slate-200 mt-0.5 truncate"
-                              >
-                                {label}
-                              </div>
-                            );
-                          })()}
-                        </div>
-                        <div className="glass-subsurface border rounded-xl px-3 py-2">
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">Telemetry</div>
-                          <div className="font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200 mt-0.5">
-                            {pbx.records_received} rec · {pbx.error_count} err
-                          </div>
-                        </div>
-                      </div>
+                    )}
+                  </div>
 
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                        Last SMDR Record: {pbx.last_record_at ? formatTimestamp(pbx.last_record_at) : 'Awaiting live feed'}
-                      </div>
+                  <div className="p-5 space-y-4 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-x-4 gap-y-4">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX name</span>
+                        <input
+                          type="text"
+                          disabled={!canManageInfra}
+                          value={pbxForm.name}
+                          onChange={(e) => setPbxForm({ ...pbxForm, name: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Site name</span>
+                        <input
+                          type="text"
+                          disabled={!canManageInfra}
+                          value={pbxForm.siteName}
+                          onChange={(e) => setPbxForm({ ...pbxForm, siteName: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">IP address or FQDN</span>
+                        <input
+                          type="text"
+                          disabled={!canManageInfra}
+                          value={pbxForm.ipAddress}
+                          onChange={(e) => setPbxForm({ ...pbxForm, ipAddress: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">SMDR port</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          disabled={!canManageInfra}
+                          value={pbxForm.smdrPort}
+                          onChange={(e) => setPbxForm({ ...pbxForm, smdrPort: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX system identifier</span>
+                        <input
+                          type="text"
+                          disabled={!canManageInfra}
+                          value={pbxForm.systemId}
+                          onChange={(e) => setPbxForm({ ...pbxForm, systemId: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX software version</span>
+                        <input
+                          type="text"
+                          disabled={!canManageInfra}
+                          value={pbxForm.softwareVersion}
+                          onChange={(e) => setPbxForm({ ...pbxForm, softwareVersion: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
 
-                      <div className="text-xs">
-                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Default Tariff Plan</label>
-                        {canAssignTariffs ? (
-                          <select
-                            value={pbx.default_tariff_plan_id ?? ''}
-                            onChange={(e) =>
-                              handleAssignControllerPlan(pbx.id, e.target.value ? Number(e.target.value) : null)
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Parser profile</span>
+                        <select
+                          disabled={!canManageInfra}
+                          value={pbxForm.parserProfile}
+                          onChange={(e) => setPbxForm({ ...pbxForm, parserProfile: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          {profileOptions.map((pr) => (
+                            <option key={pr.code} value={pr.code}>
+                              {pr.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Time zone</span>
+                        <input
+                          type="text"
+                          disabled={!canManageInfra}
+                          value={pbxForm.timezone}
+                          onChange={(e) => setPbxForm({ ...pbxForm, timezone: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Home area code</span>
+                        <select
+                          disabled={!canManageInfra}
+                          value={pbxForm.homeAreaCode}
+                          onChange={(e) => setPbxForm({ ...pbxForm, homeAreaCode: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          {orgData.areaCodes.map((a) => (
+                            <option key={a.area_code} value={a.area_code}>
+                              {a.area_name} ({a.area_code})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Trunk access code</span>
+                        <input
+                          type="text"
+                          disabled={!canManageInfra}
+                          value={pbxForm.trunkAccessCode}
+                          onChange={(e) => setPbxForm({ ...pbxForm, trunkAccessCode: e.target.value })}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">SMDR digit input mode</span>
+                        <select
+                          disabled={!canManageInfra}
+                          value={pbxForm.digitInputMode}
+                          onChange={(e) =>
+                            setPbxForm({ ...pbxForm, digitInputMode: e.target.value as 'user' | 'smdr' })
+                          }
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          <option value="smdr">Post-ARS trunk digits</option>
+                          <option value="user">User-dialed digits</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial reconnect interval</span>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min={1}
+                            max={300}
+                            disabled={!canManageInfra}
+                            value={pbxForm.initialReconnectSec}
+                            onChange={(e) => setPbxForm({ ...pbxForm, initialReconnectSec: e.target.value })}
+                            className="glass-input w-full px-2.5 pr-7 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400">
+                            s
+                          </span>
+                        </div>
+                      </label>
+
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Maximum reconnect interval</span>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min={5}
+                            max={3600}
+                            disabled={!canManageInfra}
+                            value={pbxForm.maxReconnectSec}
+                            onChange={(e) => setPbxForm({ ...pbxForm, maxReconnectSec: e.target.value })}
+                            className="glass-input w-full px-2.5 pr-7 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400">
+                            s
+                          </span>
+                        </div>
+                      </label>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Collection</span>
+                        <div className="h-[34px] flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={pbxForm.collectionEnabled}
+                            disabled={!canManageInfra}
+                            onClick={() =>
+                              setPbxForm((prev) => ({ ...prev, collectionEnabled: !prev.collectionEnabled }))
                             }
-                            className="glass-input w-full px-2.5 py-1.5 rounded-lg"
+                            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 ${
+                              pbxForm.collectionEnabled
+                                ? 'bg-teal-700 dark:bg-teal-600'
+                                : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
                           >
-                            <option value="">System Default Plan</option>
-                            {tariffPlans.map((tp) => (
-                              <option key={tp.id} value={tp.id}>
-                                {tp.name}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <div className="glass-subsurface border rounded-lg px-2.5 py-1.5 text-slate-700 dark:text-slate-300">
-                            {pbx.tariff_plan_name || 'System Default Plan'}
-                          </div>
-                        )}
+                            <span
+                              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                                pbxForm.collectionEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                          <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                            {pbxForm.collectionEnabled ? 'Enabled' : 'Disabled'}
+                          </span>
+                        </div>
                       </div>
+                      <label className="flex flex-col gap-1 sm:col-span-2">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                          Default tariff plan{!canManageInfra && canAssignTariffs ? ' (saves immediately)' : ''}
+                        </span>
+                        <select
+                          disabled={!canAssignTariffs}
+                          value={pbxForm.defaultTariffPlanId}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setPbxForm({ ...pbxForm, defaultTariffPlanId: nextVal });
+                            if (!canManageInfra && canAssignTariffs) {
+                              void handleAssignControllerTariffPlan(
+                                selectedPbx.id,
+                                nextVal ? Number(nextVal) : null
+                              );
+                            }
+                          }}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          <option value="">System Default Plan</option>
+                          {tariffPlans.map((tp) => (
+                            <option key={tp.id} value={tp.id}>
+                              {tp.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
 
-                      {canManageInfra && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/60 dark:border-white/10">
+                    {/* Live TCP probe result */}
+                    {lastTest?.pbxId === selectedPbx.id && (
+                      <div className="glass-subsurface border rounded-[14px] p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            TCP Connectivity Check ({selectedPbx.ip_address}:{selectedPbx.smdr_port})
+                          </span>
+                          <span
+                            className={`font-semibold tabular-nums ${
+                              lastTest.reachable
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {lastTest.reachable ? 'Connected' : 'Unreachable'} · {lastTest.latencyMs} ms
+                          </span>
+                        </div>
+                        <div className="text-slate-600 dark:text-slate-300">{lastTest.message}</div>
+                      </div>
+                    )}
+
+                    {/* Remove site confirmation if multi-controller */}
+                    {canManageInfra && pbxData.controllers.length > 1 && (
+                      <div className="pt-2 border-t border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                          <code className="font-mono">
+                            nc -vz {selectedPbx.ip_address} {selectedPbx.smdr_port}
+                          </code>
                           <button
                             type="button"
-                            onClick={() => openEditPbx(pbx)}
-                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg text-teal-800 dark:text-teal-300"
+                            onClick={() => {
+                              navigator.clipboard
+                                ?.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`)
+                                .then(() => {
+                                  setCopiedProbe(true);
+                                  setTimeout(() => setCopiedProbe(false), 1500);
+                                })
+                                .catch(() => {});
+                            }}
+                            className="glass-btn-secondary px-2 py-1 rounded-[8px] inline-flex items-center gap-1"
                           >
-                            <Pencil className="w-3 h-3" />
-                            <span>Configure IP</span>
+                            {copiedProbe ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedProbe ? 'Copied' : 'Copy'}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleTestConnectivity(pbx.id, pbx.name)}
-                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg"
-                          >
-                            <Play className="w-3 h-3" />
-                            <span>Test TCP</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCollector(pbx.id)}
-                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg"
-                          >
-                            <Power className="w-3 h-3" />
-                            <span>{pbx.collection_enabled ? 'Pause' : 'Enable'}</span>
-                          </button>
-                          {pbxData.controllers.length > 1 && (
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {confirmRemovePbxId === selectedPbx.id ? (
+                            <>
+                              <span className="text-amber-700 dark:text-amber-300">
+                                Remove {selectedPbx.name}? Its settings are deleted.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePbx(selectedPbx.id, selectedPbx.name)}
+                                className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold"
+                              >
+                                Remove
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemovePbxId(null)}
+                                className="glass-btn-secondary px-3 py-1 rounded-[9px]"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => handleDeletePbx(pbx.id, pbx.name)}
-                              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 rounded-lg ml-auto"
-                              title={`Remove ${pbx.name}`}
+                              onClick={() => setConfirmRemovePbxId(selectedPbx.id)}
+                              className="glass-btn-secondary px-3 py-1 rounded-[9px] text-red-700 dark:text-red-300"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              Remove this site
                             </button>
                           )}
                         </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              );
-            };
-
-            const sitesPanel = (
-              <div className="glass-panel rounded-2xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-                    <h2 className="text-sm font-semibold">Sites ({orgData.sites.length})</h2>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {pbxData.controllers.length} {pbxData.controllers.length === 1 ? 'controller' : 'controllers'} total
-                  </span>
-                </div>
-                <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {orgData.sites.map((site) => {
-                    const count = pbxData.controllers.filter((c) => c.site_id === site.id).length;
-                    const areaInfo = orgData.areaCodes.find((a) => a.area_code === site.home_area_code);
-                    return (
-                      <div
-                        key={site.id}
-                        className={`glass-subsurface border rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs ${
-                          orgData.sites.length === 1 ? 'sm:col-span-2' : ''
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {site.name}
-                          </div>
-                          <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono truncate mt-0.5">
-                            {site.site_code} · Area {site.home_area_code}
-                            {areaInfo ? ` (${areaInfo.area_name})` : ''} · {count} MiVB
-                          </div>
-                        </div>
-                        {canManageInfra && (
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => openEditSite(site)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-xs text-teal-800 dark:text-teal-300 hover:bg-teal-500/10 rounded-lg"
-                              title={`Edit ${site.name} location & PH area code`}
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>Edit</span>
-                            </button>
-                            {orgData.sites.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteSite(site.id, site.name)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 rounded-lg shrink-0"
-                                title={`Remove site ${site.name}`}
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>Remove</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-
-            const trunkGroupsPanel = (
-              <div className="glass-panel rounded-2xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold">Trunk Groups &amp; Tariff Plan Assignments</h2>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {orgData.trunkGroups.length} groups
-                  </span>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
-                      <tr>
-                        <th className="text-left px-3.5 py-2 font-medium">Code</th>
-                        <th className="text-left px-3.5 py-2 font-medium">Trunk Group</th>
-                        <th className="text-left px-3.5 py-2 font-medium">Controller</th>
-                        <th className="text-left px-3.5 py-2 font-medium">Type</th>
-                        <th className="text-left px-3.5 py-2 font-medium">Assigned Tariff Plan</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                      {orgData.trunkGroups.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                            No trunk groups configured yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        orgData.trunkGroups.map((tg) => (
-                          <tr key={tg.id} className="hover:bg-white/40 dark:hover:bg-white/5">
-                            <td className="px-3.5 py-2.5 font-mono font-semibold whitespace-nowrap">{tg.group_code}</td>
-                            <td className="px-3.5 py-2.5 font-medium">{tg.name}</td>
-                            <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300">{tg.pbx_name}</td>
-                            <td className="px-3.5 py-2.5 capitalize">{tg.trunk_type}</td>
-                            <td className="px-3.5 py-2.5">
-                              {tg.trunk_type === 'private' ? (
-                                <span className="text-slate-500 dark:text-slate-400">Private Tie Trunk (Zero-Rated)</span>
-                              ) : canAssignTariffs ? (
-                                <select
-                                  value={tg.tariff_plan_id ?? ''}
-                                  onChange={(e) =>
-                                    handleAssignTrunkPlan(tg.id, e.target.value ? Number(e.target.value) : null)
-                                  }
-                                  className="glass-input w-full max-w-[240px] px-2 py-1 rounded-lg"
-                                >
-                                  <option value="">Inherit Controller Plan</option>
-                                  {tariffPlans.map((tp) => (
-                                    <option key={tp.id} value={tp.id}>
-                                      {tp.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              ) : (
-                                <span className="text-slate-700 dark:text-slate-300">
-                                  {tg.tariff_plan_name || 'Inherit Controller Plan'}
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            );
-
-            if (pbxData.controllers.length <= 1) {
-              return (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-                  <div className="lg:col-span-5">
-                    {pbxData.controllers.map((pbx) => renderControllerCard(pbx))}
+                    )}
                   </div>
-                  <div className="lg:col-span-7 space-y-4">
-                    {sitesPanel}
-                    {trunkGroupsPanel}
-                  </div>
-                </div>
-              );
-            }
+                </section>
 
-            return (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                  <div className="lg:col-span-5">{sitesPanel}</div>
-                  <div className="lg:col-span-7">{trunkGroupsPanel}</div>
-                </div>
-                <div
-                  className={`grid grid-cols-1 gap-4 ${
-                    pbxData.controllers.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-2 xl:grid-cols-3'
-                  }`}
-                >
-                  {pbxData.controllers.map((pbx) => renderControllerCard(pbx))}
-                </div>
-              </div>
-            );
-          })()}
+                {/* Data coverage, last 7 days */}
+                {pbxData.coverage?.[selectedPbx.id] && (
+                  <section className="glass-panel rounded-[18px] overflow-hidden">
+                    <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          Data coverage, last 7 days
+                        </h2>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                          Real-time SMDR is not kept on the PBX after delivery, so gaps cannot be recovered by reconnecting.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-[2px] bg-emerald-600 dark:bg-emerald-500 inline-block" />
+                          <span>Records flowing</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-[2px] bg-red-600 dark:bg-red-500 inline-block" />
+                          <span>Gap</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-[2px] bg-slate-200/80 dark:bg-slate-800/80 border border-[var(--glass-line)] inline-block" />
+                          <span>No data</span>
+                        </span>
+                      </div>
+                    </div>
 
-          {/* Recommended MiVB SMDR Options Checklist & Collector Connection History */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-7 glass-panel rounded-2xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-                <h2 className="text-sm font-semibold">Recommended MiVoice Business SMDR Options</h2>
+                    <div className="p-5 overflow-x-auto">
+                      <div className="min-w-[540px] space-y-1.5">
+                        {pbxData.coverage[selectedPbx.id]
+                          .slice()
+                          .reverse()
+                          .map((day) => (
+                            <div
+                              key={day.date}
+                              className="grid grid-cols-[56px_repeat(24,minmax(0,1fr))] gap-[3px] items-center"
+                            >
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {formatCoverageDayLabel(day.date)}
+                              </span>
+                              {day.hours.map((h) => (
+                                <div
+                                  key={h.hour}
+                                  title={`${formatCoverageDayLabel(day.date)} ${String(h.hour).padStart(2, '0')}:00 — ${h.count} calls (${h.state === 'ok' ? 'Records flowing' : h.state === 'gap' ? 'Gap' : 'No data'})`}
+                                  className={`h-3.5 rounded-[2px] ${
+                                    h.state === 'ok'
+                                      ? 'bg-emerald-600/85 dark:bg-emerald-500/80'
+                                      : h.state === 'gap'
+                                        ? 'bg-red-600/85 dark:bg-red-500/80'
+                                        : 'bg-slate-200/75 dark:bg-slate-800/70'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          ))}
+                        <div className="grid grid-cols-[56px_repeat(24,minmax(0,1fr))] gap-[3px] items-center pt-1">
+                          <span />
+                          {Array.from({ length: 24 }, (_unused, hour) => (
+                            <span
+                              key={hour}
+                              className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
+                            >
+                              {hour % 6 === 0 ? String(hour).padStart(2, '0') : ''}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                )}
+              </>
+            )
+          )}
+
+          {/* Retained Cards: Recommended MiVoice Business SMDR Options & Collector Connection History */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <section className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Recommended MiVoice Business SMDR Options
+                </h2>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {pbxData.recommendedOptions.length} settings
                 </span>
               </div>
-              <div className="max-h-96 overflow-y-auto divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
+              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1">
                 {pbxData.recommendedOptions.map((o) => (
                   <div key={o.option} className="px-4 py-2.5 flex items-start justify-between gap-4">
                     <div>
@@ -1424,16 +1694,18 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   </div>
                 ))}
               </div>
-            </div>
+            </section>
 
-            <div className="lg:col-span-5 glass-panel rounded-2xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-                <h2 className="text-sm font-semibold">Collector Connection History</h2>
+            <section className="lg:col-span-5 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Collector Connection History
+                </h2>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {pbxData.events.length} events
                 </span>
               </div>
-              <div className="max-h-96 overflow-y-auto divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
+              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1">
                 {pbxData.events.length === 0 ? (
                   <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
                     No collector connection events recorded yet.
@@ -1456,411 +1728,768 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   ))
                 )}
               </div>
-            </div>
+            </section>
           </div>
         </div>
       ) : (
-        <div className="space-y-6">
-          {/* Enterprise Profile Configuration */}
-          <form onSubmit={handleSaveEnterprise} className="glass-panel rounded-2xl p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold">Enterprise Company Profile</h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Displayed across the header bar, PDF accounting statements, and multi-site rollups
-                </p>
-              </div>
-              {canManageInfra && (
-                <button
-                  type="submit"
-                  className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap"
-                >
-                  Save Company Profile
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-              <div className="sm:col-span-2">
-                <label className="block text-slate-600 dark:text-slate-400 mb-1">Company Name</label>
-                <input
-                  type="text"
-                  required
-                  disabled={!canManageInfra}
-                  value={entName}
-                  onChange={(e) => setEntName(e.target.value)}
-                  className="glass-input w-full px-2.5 py-1.5 rounded-lg disabled:opacity-70"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-600 dark:text-slate-400 mb-1">Currency</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={6}
-                  disabled={!canManageInfra}
-                  value={entCurrency}
-                  onChange={(e) => setEntCurrency(e.target.value.toUpperCase())}
-                  className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono uppercase disabled:opacity-70"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
-                <input
-                  type="text"
-                  required
-                  disabled={!canManageInfra}
-                  value={entTimezone}
-                  onChange={(e) => setEntTimezone(e.target.value)}
-                  className="glass-input w-full px-2.5 py-1.5 rounded-lg font-mono disabled:opacity-70"
-                />
-              </div>
-            </div>
-          </form>
-
-          {/* Sites Directory Table */}
-          <div className="glass-panel rounded-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-              <h2 className="text-sm font-semibold">Enterprise Sites ({orgData.sites.length})</h2>
-              {canManageInfra && (
-                <button
-                  type="button"
-                  onClick={() => setShowAddSite(true)}
-                  className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add Site</span>
-                </button>
-              )}
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
-                  <tr>
-                    <th className="text-left px-4 py-2 font-medium">Code</th>
-                    <th className="text-left px-4 py-2 font-medium">Site Name</th>
-                    <th className="text-left px-4 py-2 font-medium">Home Area Code</th>
-                    <th className="text-left px-4 py-2 font-medium">Timezone</th>
-                    {canManageInfra && <th className="text-right px-4 py-2 font-medium">Action</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                  {orgData.sites.map((site) => {
-                    const areaInfo = orgData.areaCodes.find((a) => a.area_code === site.home_area_code);
-                    return (
-                      <tr key={site.id} className="hover:bg-white/40 dark:hover:bg-white/5">
-                        <td className="px-4 py-2.5 font-mono font-semibold">{site.site_code}</td>
-                        <td className="px-4 py-2.5 font-medium">{site.name}</td>
-                        <td className="px-4 py-2.5">
-                          <span className="font-mono font-semibold">{site.home_area_code}</span>
-                          {areaInfo && (
-                            <span className="text-slate-500 dark:text-slate-400 ml-1.5">
-                              — {areaInfo.area_name}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">{site.timezone}</td>
-                        {canManageInfra && (
-                          <td className="px-4 py-2.5 text-right">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditSite(site)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-xs text-teal-800 dark:text-teal-300 hover:bg-teal-500/10 rounded-lg"
-                              >
-                                <Pencil className="w-3 h-3" />
-                                <span>Edit</span>
-                              </button>
-                              {orgData.sites.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteSite(site.id, site.name)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-500/10 rounded-lg"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Remove</span>
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+        <div className="space-y-5">
+          <div className="glass-seg" role="tablist" aria-label="Organization workspace tabs">
+            {(
+              [
+                ['structure', 'Structure & Sites'],
+                ['employees', 'Employees & Import'],
+                ['extensions', 'Extensions & History'],
+                ['numbering', 'PH Numbering & Classifier'],
+                ['trunks', 'Trunks & Account Codes'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={orgTab === id}
+                onClick={() => setOrgTab(id)}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
-          {/* Interactive Philippine Dialing Classifier */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 glass-panel rounded-2xl p-5 space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold">Interactive Philippine Dialing Classifier</h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Verify site-specific home area context in user-dialed vs. post-ARS SMDR digit modes
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">PBX Home Area</label>
-                  <select
-                    value={testHomeArea}
-                    onChange={(e) => setTestHomeArea(e.target.value)}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                  >
-                    {orgData.areaCodes.map((a) => (
-                      <option key={a.area_code} value={a.area_code}>
-                        {a.area_code} — {a.area_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Input Digit Source</label>
-                  <select
-                    value={testDigitMode}
-                    onChange={(e) => setTestDigitMode(e.target.value as 'user' | 'smdr')}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-lg"
-                  >
-                    <option value="user">User-dialed (requires 9)</option>
-                    <option value="smdr">SMDR trunk digits</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="text-xs">
-                <label className="block text-slate-600 dark:text-slate-400 mb-1">Dialed Number</label>
-                <input
-                  type="text"
-                  value={testDialed}
-                  onChange={(e) => setTestDialed(e.target.value)}
-                  className="glass-input w-full px-3 py-2 rounded-lg font-mono"
-                />
-                <div className="flex flex-wrap gap-1.5 mt-2">
-                  {[
-                    ['Manila', '912345678'],
-                    ['Cebu NDD', '90321234567'],
-                    ['Mobile', '909989448018'],
-                    ['IDD', '90012121234567'],
-                  ].map(([label, num]) => (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={() => setTestDialed(testDigitMode === 'user' ? num : num.slice(1))}
-                      className="glass-btn-secondary px-2 py-1 text-xs rounded-lg"
-                    >
-                      {label}
+          {orgTab === 'structure' && (
+            <div className="space-y-5">
+              {/* Enterprise Profile Configuration */}
+              <form onSubmit={handleSaveEnterprise} className="glass-panel rounded-[18px] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold">Enterprise Company Profile</h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Displayed across the header bar, PDF accounting statements, and multi-site rollups
+                    </p>
+                  </div>
+                  {canManageInfra && (
+                    <button type="submit" className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap">
+                      Save Company Profile
                     </button>
-                  ))}
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Company Name</label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!canManageInfra}
+                      value={entName}
+                      onChange={(e) => setEntName(e.target.value)}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px] disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Currency</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={6}
+                      disabled={!canManageInfra}
+                      value={entCurrency}
+                      onChange={(e) => setEntCurrency(e.target.value.toUpperCase())}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!canManageInfra}
+                      value={entTimezone}
+                      onChange={(e) => setEntTimezone(e.target.value)}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono disabled:opacity-70"
+                    />
+                  </div>
+                </div>
+              </form>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* Enterprise Sites */}
+                <div className="lg:col-span-6 glass-panel rounded-[18px] overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+                    <h2 className="text-sm font-semibold">Enterprise Sites ({orgData.sites.length})</h2>
+                    {canManageInfra && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddSite(true)}
+                        className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-[11px]"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add Site</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                        <tr>
+                          <th className="text-left px-4 py-2 font-medium">Code</th>
+                          <th className="text-left px-4 py-2 font-medium">Site Name</th>
+                          <th className="text-left px-4 py-2 font-medium">Area</th>
+                          {canManageInfra && <th className="text-right px-4 py-2 font-medium">Action</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--glass-line)]">
+                        {orgData.sites.map((site) => (
+                          <tr key={site.id} className="hover:bg-[var(--glass-hover)]">
+                            <td className="px-4 py-2.5 font-mono font-semibold">{site.site_code}</td>
+                            <td className="px-4 py-2.5 font-medium">{site.name}</td>
+                            <td className="px-4 py-2.5 font-mono">{site.home_area_code}</td>
+                            {canManageInfra && (
+                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditSite(site)}
+                                  className="text-teal-700 dark:text-teal-300 hover:underline mr-3"
+                                >
+                                  Edit
+                                </button>
+                                {orgData.sites.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSite(site.id, site.name)}
+                                    className="text-red-600 dark:text-red-400 hover:underline"
+                                  >
+                                    Remove
+                                  </button>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Departments & Cost Centers */}
+                <div className="lg:col-span-6 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+                  <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+                    <h2 className="text-sm font-semibold">Departments &amp; Cost Centers ({orgData.departments.length})</h2>
+                  </div>
+                  <div className="overflow-x-auto flex-1 max-h-64">
+                    <table className="w-full text-xs">
+                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                        <tr>
+                          <th className="text-left px-4 py-2 font-medium">Department</th>
+                          <th className="text-left px-4 py-2 font-medium">Division</th>
+                          <th className="text-left px-4 py-2 font-medium">Cost Center</th>
+                          <th className="text-left px-4 py-2 font-medium">Site</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--glass-line)]">
+                        {orgData.departments.map((d) => (
+                          <tr key={d.id} className="hover:bg-[var(--glass-hover)]">
+                            <td className="px-4 py-2 font-medium">{d.name}</td>
+                            <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{d.division}</td>
+                            <td className="px-4 py-2 font-mono">{d.cost_center_code || '—'}</td>
+                            <td className="px-4 py-2">{d.site_name || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {canManageInfra && (
+                    <form onSubmit={handleCreateDepartment} className="p-3 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                      <select
+                        value={deptSiteId}
+                        onChange={(e) => setDeptSiteId(e.target.value)}
+                        className="glass-input px-2 py-1.5 rounded-[11px]"
+                      >
+                        {orgData.sites.map((s) => (
+                          <option key={s.id} value={String(s.id)}>
+                            {s.site_code}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Dept Name"
+                        value={deptName}
+                        onChange={(e) => setDeptName(e.target.value)}
+                        className="glass-input px-2 py-1.5 rounded-[11px]"
+                      />
+                      <input
+                        type="text"
+                        required
+                        placeholder="Division"
+                        value={deptDivision}
+                        onChange={(e) => setDeptDivision(e.target.value)}
+                        className="glass-input px-2 py-1.5 rounded-[11px]"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Cost Center (CC-10)"
+                        value={deptCostCenter}
+                        onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
+                        className="glass-input px-2 py-1.5 rounded-[11px] font-mono uppercase"
+                      />
+                      <button type="submit" className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold">
+                        Add Dept
+                      </button>
+                    </form>
+                  )}
                 </div>
               </div>
-
-              {testResult && (
-                <div className="border-t border-slate-200/60 dark:border-white/10 pt-3">
-                  <div className="text-xs text-slate-600 dark:text-slate-400">Classification Result</div>
-                  <div
-                    className={`text-xl font-bold font-mono mt-0.5 ${
-                      testResult.destinationType === 'INVALID'
-                        ? 'text-red-600 dark:text-red-400'
-                        : 'text-teal-700 dark:text-teal-300'
-                    }`}
-                  >
-                    {testResult.destinationType}
-                  </div>
-                  <div className="text-xs text-slate-600 dark:text-slate-300 mt-1">{testResult.reason}</div>
-                  <div className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-1">
-                    Normalized: {testResult.normalizedDigits || '—'}
-                  </div>
-                </div>
-              )}
             </div>
+          )}
 
-            {/* NTC Area Codes Directory */}
-            <div className="lg:col-span-7 glass-panel rounded-2xl overflow-hidden flex flex-col">
-              <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold">Philippine NTC Area Code Directory</h2>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {orgData.areaCodes.length} codes
-                  </span>
+          {orgTab === 'employees' && (
+            <div className="glass-panel rounded-[18px] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold">Employee Directory ({orgData.employees.length})</h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Manage individual employees or bulk import from CSV/TSV (employeeCode, fullName, email, department, extension)
+                  </p>
                 </div>
-                <input
-                  type="text"
-                  value={areaFilter}
-                  onChange={(e) => setAreaFilter(e.target.value)}
-                  placeholder="Filter code, province, region..."
-                  className="glass-input px-2.5 py-1 text-xs rounded-lg w-48 sm:w-56"
-                />
+                {canManageInfra && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkImport((v) => !v)}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{showBulkImport ? 'Hide CSV Import' : 'Bulk CSV Import'}</span>
+                  </button>
+                )}
               </div>
-              <div className="max-h-72 overflow-y-auto">
+
+              {showBulkImport && canManageInfra && (
+                <form onSubmit={handleBulkImport} className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={empSiteId}
+                      onChange={(e) => setEmpSiteId(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {orgData.sites.map((s) => (
+                        <option key={s.id} value={String(s.id)}>
+                          Site: {s.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={empPbxId}
+                      onChange={(e) => setEmpPbxId(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {pbxData.controllers.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          PBX: {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <textarea
+                    rows={4}
+                    required
+                    value={bulkRowsText}
+                    onChange={(e) => setBulkRowsText(e.target.value)}
+                    placeholder={'employeeCode,fullName,email,department,extension\nEMP-101,Maria Santos,maria@company.ph,Finance,2045'}
+                    className="glass-input w-full px-3 py-2 font-mono rounded-[11px]"
+                  />
+                  <div className="flex justify-end">
+                    <button type="submit" className="glass-btn-primary px-4 py-1.5 rounded-[11px] font-semibold">
+                      Import Employee Rows
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="overflow-x-auto max-h-96">
                 <table className="w-full text-xs">
-                  <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0 z-10">
+                  <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
                       <th className="text-left px-4 py-2 font-medium">Code</th>
-                      <th className="text-left px-4 py-2 font-medium">Area / Coverage</th>
-                      <th className="text-left px-4 py-2 font-medium">Region</th>
-                      <th className="text-right px-4 py-2 font-medium">Digits</th>
+                      <th className="text-left px-4 py-2 font-medium">Full Name</th>
+                      <th className="text-left px-4 py-2 font-medium">Email</th>
+                      <th className="text-left px-4 py-2 font-medium">Department</th>
+                      <th className="text-left px-4 py-2 font-medium">Site</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                    {orgData.areaCodes
-                      .filter((a) => {
-                        const q = areaFilter.trim().toLowerCase();
-                        if (!q) return true;
-                        return (
-                          a.area_code.toLowerCase().includes(q) ||
-                          a.area_name.toLowerCase().includes(q) ||
-                          (a.region || '').toLowerCase().includes(q)
-                        );
-                      })
-                      .map((a) => (
-                        <tr key={a.id} className="hover:bg-white/40 dark:hover:bg-white/5">
-                          <td className="px-4 py-2 font-mono font-semibold whitespace-nowrap">{a.area_code}</td>
-                          <td className="px-4 py-2">{a.area_name}</td>
-                          <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{a.region}</td>
-                          <td className="px-4 py-2 text-right font-mono tabular-nums">{a.subscriber_length}</td>
-                        </tr>
-                      ))}
+                  <tbody className="divide-y divide-[var(--glass-line)]">
+                    {orgData.employees.map((e) => (
+                      <tr key={e.id} className="hover:bg-[var(--glass-hover)]">
+                        <td className="px-4 py-2 font-mono font-semibold">{e.employee_code}</td>
+                        <td className="px-4 py-2 font-medium">{e.full_name}</td>
+                        <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{e.email || '—'}</td>
+                        <td className="px-4 py-2">{e.department_name || '—'}</td>
+                        <td className="px-4 py-2">{e.site_name || '—'}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
+
               {canManageInfra && (
-                <form onSubmit={handleAddAreaCode} className="p-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 text-xs glass-subsurface">
+                <form
+                  onSubmit={handleCreateEmployee}
+                  className="p-4 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 text-xs"
+                >
                   <input
                     type="text"
                     required
-                    placeholder="038"
-                    value={newAreaCode}
-                    onChange={(e) => setNewAreaCode(e.target.value)}
-                    className="glass-input w-20 px-2.5 py-1.5 rounded-lg font-mono"
+                    placeholder="Emp Code (EMP-01)"
+                    value={empCode}
+                    onChange={(e) => setEmpCode(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
                   />
                   <input
                     type="text"
                     required
-                    placeholder="Bohol"
-                    value={newAreaName}
-                    onChange={(e) => setNewAreaName(e.target.value)}
-                    className="glass-input flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg"
+                    placeholder="Full Name"
+                    value={empName}
+                    onChange={(e) => setEmpName(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   />
                   <input
-                    type="number"
-                    min={5}
-                    max={9}
-                    value={newAreaLen}
-                    onChange={(e) => setNewAreaLen(e.target.value)}
-                    className="glass-input w-16 px-2.5 py-1.5 rounded-lg font-mono"
+                    type="email"
+                    placeholder="Email (optional)"
+                    value={empEmail}
+                    onChange={(e) => setEmpEmail(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  />
+                  <select
+                    value={empDeptId}
+                    onChange={(e) => setEmpDeptId(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">No Department</option>
+                    {orgData.departments.map((d) => (
+                      <option key={d.id} value={String(d.id)}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={empPbxId}
+                    onChange={(e) => setEmpPbxId(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    {pbxData.controllers.map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Ext # (e.g. 2015)"
+                    value={empExtension}
+                    onChange={(e) => setEmpExtension(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
                   />
                   <button
                     type="submit"
-                    className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-semibold"
+                    className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add Area Code</span>
+                    <span>Add Employee</span>
                   </button>
                 </form>
               )}
             </div>
-          </div>
+          )}
 
-          {/* Employees & Effective-Dated Extensions */}
-          <div className="glass-panel rounded-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold">Directory Extensions &amp; Assigned Employees</h2>
-              <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                {orgData.extensions.length} extensions · {orgData.departments.length} departments
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
-                  <tr>
-                    <th className="text-left px-4 py-2 font-medium">Extension</th>
-                    <th className="text-left px-4 py-2 font-medium">PBX Controller</th>
-                    <th className="text-left px-4 py-2 font-medium">Site</th>
-                    <th className="text-left px-4 py-2 font-medium">Assigned Employee</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                  {orgData.extensions.map((ext) => (
-                    <tr key={ext.id} className="hover:bg-white/40 dark:hover:bg-white/5">
-                      <td className="px-4 py-2.5 font-mono font-semibold">{ext.extension_number}</td>
-                      <td className="px-4 py-2.5">{ext.pbx_name}</td>
-                      <td className="px-4 py-2.5">{ext.site_name}</td>
-                      <td className="px-4 py-2.5">{ext.assigned_employee || 'Unassigned'}</td>
+          {orgTab === 'extensions' && (
+            <div className="glass-panel rounded-[18px] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">Directory Extensions &amp; Assignment History</h2>
+                <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                  {orgData.extensions.length} extensions
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-[440px]">
+                <table className="w-full text-xs">
+                  <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
+                    <tr>
+                      <th className="text-left px-4 py-2 font-medium">Extension</th>
+                      <th className="text-left px-4 py-2 font-medium">Type</th>
+                      <th className="text-left px-4 py-2 font-medium">PBX Controller</th>
+                      <th className="text-left px-4 py-2 font-medium">Current Holder</th>
+                      <th className="text-left px-4 py-2 font-medium">Past Holder History</th>
+                      {canManageInfra && <th className="text-right px-4 py-2 font-medium">Action</th>}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--glass-line)]">
+                    {orgData.extensions.map((ext) => (
+                      <tr key={ext.id} className="hover:bg-[var(--glass-hover)]">
+                        <td className="px-4 py-2.5 font-mono font-semibold">{ext.extension_number}</td>
+                        <td className="px-4 py-2.5 capitalize">{ext.extension_type || 'station'}</td>
+                        <td className="px-4 py-2.5">
+                          {ext.pbx_name} <span className="text-slate-500">({ext.site_name})</span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {ext.assigned_employee ? (
+                            <span>
+                              {ext.assigned_employee}
+                              {ext.effective_from ? (
+                                <span className="text-slate-500 dark:text-slate-400 font-mono ml-1.5">
+                                  (since {ext.effective_from})
+                                </span>
+                              ) : null}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500 dark:text-slate-400">Unassigned</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">
+                          {ext.previous_employee
+                            ? `${ext.previous_employee} (ended ${ext.previous_effective_to || '—'})${
+                                (ext.history_count ?? 0) > 1 ? ` +${(ext.history_count ?? 1) - 1} more` : ''
+                              }`
+                            : 'No prior holder'}
+                        </td>
+                        {canManageInfra && (
+                          <td className="px-4 py-2.5 text-right">
+                            {ext.assigned_employee && (
+                              <button
+                                type="button"
+                                onClick={() => handleUnassignExtension(ext.id, ext.extension_number)}
+                                className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 hover:underline"
+                              >
+                                <UserMinus className="w-3 h-3" />
+                                <span>Unassign</span>
+                              </button>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {canManageInfra && (
+                <form
+                  onSubmit={handleCreateExtension}
+                  className="p-4 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs"
+                >
+                  <select
+                    value={newExtPbxId}
+                    onChange={(e) => setNewExtPbxId(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    {pbxData.controllers.map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Extension # (e.g. 2099)"
+                    value={newExtNumber}
+                    onChange={(e) => setNewExtNumber(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Label (e.g. Boardroom A)"
+                    value={newExtLabel}
+                    onChange={(e) => setNewExtLabel(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  />
+                  <select
+                    value={newExtType}
+                    onChange={(e) => setNewExtType(e.target.value as typeof newExtType)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="station">Station</option>
+                    <option value="hunt">Hunt Group</option>
+                    <option value="conference">Conference</option>
+                    <option value="hotdesk">Hot Desk</option>
+                    <option value="fax">Fax / Analog</option>
+                  </select>
+                  <button type="submit" className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold">
+                    Add Extension
+                  </button>
+                </form>
+              )}
             </div>
-            {canManageInfra && (
-              <form
-                onSubmit={handleCreateEmployee}
-                className="p-4 border-t border-slate-200/60 dark:border-white/10 glass-subsurface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 text-xs"
-              >
-                <input
-                  type="text"
-                  required
-                  placeholder="Emp Code (EMP-01)"
-                  value={empCode}
-                  onChange={(e) => setEmpCode(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-lg font-mono"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Full Name"
-                  value={empName}
-                  onChange={(e) => setEmpName(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-lg"
-                />
-                <input
-                  type="email"
-                  placeholder="Email (optional)"
-                  value={empEmail}
-                  onChange={(e) => setEmpEmail(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-lg"
-                />
-                <select
-                  value={empDeptId}
-                  onChange={(e) => setEmpDeptId(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-lg"
-                >
-                  <option value="">No Department</option>
-                  {orgData.departments.map((d) => (
-                    <option key={d.id} value={String(d.id)}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={empPbxId}
-                  onChange={(e) => setEmpPbxId(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-lg"
-                >
-                  {pbxData.controllers.map((c) => (
-                    <option key={c.id} value={String(c.id)}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  placeholder="Ext # (e.g. 2015)"
-                  value={empExtension}
-                  onChange={(e) => setEmpExtension(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-lg font-mono"
-                />
-                <button
-                  type="submit"
-                  className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Employee</span>
-                </button>
-              </form>
-            )}
-          </div>
+          )}
+
+          {orgTab === 'numbering' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-5 glass-panel rounded-[18px] p-5 space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold">Interactive Philippine Dialing Classifier</h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Verify site-specific home area context in user-dialed vs. post-ARS SMDR digit modes
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block text-slate-600 dark:text-slate-400 mb-1">PBX Home Area</label>
+                    <select
+                      value={testHomeArea}
+                      onChange={(e) => setTestHomeArea(e.target.value)}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {orgData.areaCodes.map((a) => (
+                        <option key={a.area_code} value={a.area_code}>
+                          {a.area_code} — {a.area_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Input Digit Source</label>
+                    <select
+                      value={testDigitMode}
+                      onChange={(e) => setTestDigitMode(e.target.value as 'user' | 'smdr')}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      <option value="user">User-dialed (requires 9)</option>
+                      <option value="smdr">SMDR trunk digits</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="text-xs">
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Dialed Number</label>
+                  <input
+                    type="text"
+                    value={testDialed}
+                    onChange={(e) => setTestDialed(e.target.value)}
+                    className="glass-input w-full px-3 py-2 rounded-[11px] font-mono"
+                  />
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {[
+                      ['Manila', '912345678'],
+                      ['Cebu NDD', '90321234567'],
+                      ['Mobile', '909989448018'],
+                      ['IDD', '90012121234567'],
+                    ].map(([label, num]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => setTestDialed(testDigitMode === 'user' ? num : num.slice(1))}
+                        className="glass-btn-secondary px-2 py-1 text-xs rounded-[11px]"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {testResult && (
+                  <div className="border-t border-[var(--glass-line)] pt-3">
+                    <div className="text-xs text-slate-600 dark:text-slate-400">Classification Result</div>
+                    <div
+                      className={`text-xl font-bold font-mono mt-0.5 ${
+                        testResult.destinationType === 'INVALID'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-teal-700 dark:text-teal-300'
+                      }`}
+                    >
+                      {testResult.destinationType}
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 mt-1">{testResult.reason}</div>
+                    <div className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-1">
+                      Normalized: {testResult.normalizedDigits || '—'}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold">Philippine NTC Area Code Directory</h2>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {orgData.areaCodes.length} codes
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={areaFilter}
+                    onChange={(e) => setAreaFilter(e.target.value)}
+                    placeholder="Filter code, province, region..."
+                    className="glass-input px-2.5 py-1 text-xs rounded-[11px] w-48 sm:w-56"
+                  />
+                </div>
+                <div className="max-h-80 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0 z-10">
+                      <tr>
+                        <th className="text-left px-4 py-2 font-medium">Code</th>
+                        <th className="text-left px-4 py-2 font-medium">Area / Coverage</th>
+                        <th className="text-left px-4 py-2 font-medium">Region</th>
+                        <th className="text-right px-4 py-2 font-medium">Digits</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--glass-line)]">
+                      {orgData.areaCodes
+                        .filter((a) => {
+                          const q = areaFilter.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            a.area_code.toLowerCase().includes(q) ||
+                            a.area_name.toLowerCase().includes(q) ||
+                            (a.region || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((a) => (
+                          <tr key={a.id} className="hover:bg-[var(--glass-hover)]">
+                            <td className="px-4 py-2 font-mono font-semibold whitespace-nowrap">{a.area_code}</td>
+                            <td className="px-4 py-2">{a.area_name}</td>
+                            <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{a.region}</td>
+                            <td className="px-4 py-2 text-right font-mono tabular-nums">{a.subscriber_length}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+                {canManageInfra && (
+                  <form
+                    onSubmit={handleAddAreaCode}
+                    className="p-3 border-t border-[var(--glass-line)] flex flex-wrap gap-2 text-xs glass-subsurface"
+                  >
+                    <input
+                      type="text"
+                      required
+                      placeholder="038"
+                      value={newAreaCode}
+                      onChange={(e) => setNewAreaCode(e.target.value)}
+                      className="glass-input w-20 px-2.5 py-1.5 rounded-[11px] font-mono"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Bohol"
+                      value={newAreaName}
+                      onChange={(e) => setNewAreaName(e.target.value)}
+                      className="glass-input flex-1 min-w-[140px] px-2.5 py-1.5 rounded-[11px]"
+                    />
+                    <input
+                      type="number"
+                      min={5}
+                      max={9}
+                      value={newAreaLen}
+                      onChange={(e) => setNewAreaLen(e.target.value)}
+                      className="glass-input w-16 px-2.5 py-1.5 rounded-[11px] font-mono"
+                    />
+                    <button
+                      type="submit"
+                      className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Area Code</span>
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+          )}
+
+          {orgTab === 'trunks' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+                  <h2 className="text-sm font-semibold">Trunk Groups &amp; Tariff Assignments</h2>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {orgData.trunkGroups.length} groups
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                      <tr>
+                        <th className="text-left px-3.5 py-2 font-medium">Code</th>
+                        <th className="text-left px-3.5 py-2 font-medium">Trunk Group</th>
+                        <th className="text-left px-3.5 py-2 font-medium">Controller</th>
+                        <th className="text-left px-3.5 py-2 font-medium">Type</th>
+                        <th className="text-left px-3.5 py-2 font-medium">Tariff Plan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--glass-line)]">
+                      {orgData.trunkGroups.map((tg) => (
+                        <tr key={tg.id} className="hover:bg-[var(--glass-hover)]">
+                          <td className="px-3.5 py-2.5 font-mono font-semibold whitespace-nowrap">{tg.group_code}</td>
+                          <td className="px-3.5 py-2.5 font-medium">{tg.name}</td>
+                          <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300">{tg.pbx_name}</td>
+                          <td className="px-3.5 py-2.5 capitalize">{tg.trunk_type}</td>
+                          <td className="px-3.5 py-2.5">
+                            {tg.trunk_type === 'private' ? (
+                              <span className="text-slate-500 dark:text-slate-400">Private Tie Trunk (Zero-Rated)</span>
+                            ) : canAssignTariffs ? (
+                              <select
+                                value={tg.tariff_plan_id ?? ''}
+                                onChange={(e) =>
+                                  handleAssignTrunkPlan(tg.id, e.target.value ? Number(e.target.value) : null)
+                                }
+                                className="glass-input w-full max-w-[220px] px-2 py-1 rounded-[11px]"
+                              >
+                                <option value="">Inherit Controller Plan</option>
+                                {tariffPlans.map((tp) => (
+                                  <option key={tp.id} value={tp.id}>
+                                    {tp.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span>{tg.tariff_plan_name || 'Inherit Controller Plan'}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 glass-panel rounded-[18px] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+                  <h2 className="text-sm font-semibold">Project &amp; Account Codes</h2>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {(orgData.accountCodes ?? []).length} codes
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                      <tr>
+                        <th className="text-left px-4 py-2 font-medium">Account Code</th>
+                        <th className="text-left px-4 py-2 font-medium">Project / Label</th>
+                        <th className="text-left px-4 py-2 font-medium">Cost Center</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--glass-line)]">
+                      {(orgData.accountCodes ?? []).length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                            No project account codes configured.
+                          </td>
+                        </tr>
+                      ) : (
+                        (orgData.accountCodes ?? []).map((ac) => (
+                          <tr key={ac.id} className="hover:bg-[var(--glass-hover)]">
+                            <td className="px-4 py-2 font-mono font-semibold">{ac.code}</td>
+                            <td className="px-4 py-2">{ac.name}</td>
+                            <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400">
+                              {ac.cost_center_code || '—'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

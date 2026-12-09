@@ -1,14 +1,44 @@
-import { Check, Download, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw } from 'lucide-react';
+import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
-import type { UserRole } from '../types/smdr.ts';
+import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 
 interface ReportItem {
   id: string;
   name: string;
-  priority: string;
+  priority: 'P0' | 'P1' | 'P2';
+  tierLabel?: 'Core' | 'Standard' | 'Advanced';
   category: string;
+  defaultGroup?: string;
   description: string;
+}
+
+interface ReportGroupOption {
+  id: string;
+  label: string;
+}
+
+interface ReportSiteOption {
+  id: number;
+  name: string;
+  site_code: string;
+}
+
+interface ReportDepartmentOption {
+  id: number;
+  name: string;
+  division: string;
+}
+
+interface ReportPreviewData {
+  title: string;
+  priority?: 'P0' | 'P1' | 'P2';
+  tierLabel?: 'Core' | 'Standard' | 'Advanced';
+  groupBy: string;
+  totalCalls: number;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+  footer: Array<string | number> | null;
 }
 
 interface ReportJob {
@@ -19,6 +49,28 @@ interface ReportJob {
   row_count: number;
   generated_by: string;
   created_at: string;
+}
+
+interface ReportSchedule {
+  id: number;
+  name: string;
+  report_type: string;
+  frequency: string;
+  format: string;
+  recipients: string;
+  enabled: number;
+}
+
+interface AlertRule {
+  id: number;
+  name: string;
+  rule_type: string;
+  threshold_value: number;
+  severity: string;
+  enabled: number;
+  description: string;
+  matchingCount?: number;
+  sampleTarget?: string | null;
 }
 
 interface AlertEvent {
@@ -32,76 +84,282 @@ interface AlertEvent {
   created_at: string;
 }
 
+interface DepartmentSpend {
+  departmentId: number;
+  departmentName: string;
+  division: string;
+  callCount: number;
+  baseCostCentavos: number;
+  subscriberChargeCentavos: number;
+}
+
+export interface ReportsAlertsViewProps {
+  mode: 'reports' | 'alerts';
+  siteFilter: string;
+  userRole?: UserRole;
+  onAlertsChanged?: () => void;
+  onNavigateCalls?: (preset: CallFilterPreset) => void;
+}
+
+function ruleUnitLabel(ruleType: string): 'PHP' | 'Minutes' | 'Calls' | null {
+  if (ruleType === 'high_cost_centavos' || ruleType === 'dept_spend_limit') return 'PHP';
+  if (ruleType === 'long_duration_sec') return 'Minutes';
+  if (ruleType === 'repeated_destination') return 'Calls';
+  return null;
+}
+
+function ruleToDisplayThreshold(rule: AlertRule): string {
+  if (rule.rule_type === 'high_cost_centavos' || rule.rule_type === 'dept_spend_limit') {
+    const php = rule.threshold_value / 100;
+    return Number.isInteger(php) ? String(php) : php.toFixed(2);
+  }
+  if (rule.rule_type === 'long_duration_sec') {
+    return String(Math.max(1, Math.round(rule.threshold_value / 60)));
+  }
+  if (rule.rule_type === 'repeated_destination') {
+    return String(Math.max(2, rule.threshold_value));
+  }
+  return String(rule.threshold_value);
+}
+
+function displayToRawThreshold(rule: AlertRule, rawInput: string): number | null {
+  const num = Number(rawInput);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  if (rule.rule_type === 'high_cost_centavos' || rule.rule_type === 'dept_spend_limit') {
+    return Math.max(100, Math.round(num * 100));
+  }
+  if (rule.rule_type === 'long_duration_sec') {
+    return Math.max(60, Math.round(num * 60));
+  }
+  if (rule.rule_type === 'repeated_destination') {
+    return Math.max(2, Math.round(num));
+  }
+  return Math.round(num);
+}
+
+function getCallPresetForAlertRule(rule: AlertRule): CallFilterPreset {
+  if (rule.rule_type === 'high_cost_centavos') {
+    return { direction: 'OUTBOUND', minCost: rule.threshold_value };
+  }
+  if (rule.rule_type === 'long_duration_sec') {
+    return { minDur: rule.threshold_value };
+  }
+  if (rule.rule_type === 'idd_call') {
+    return { destinationType: 'IDD' };
+  }
+  if (rule.rule_type === 'after_hours') {
+    return { direction: 'OUTBOUND', afterHours: true };
+  }
+  if (rule.rule_type === 'repeated_destination') {
+    return rule.sampleTarget
+      ? { direction: 'OUTBOUND', search: rule.sampleTarget, searchField: 'party' }
+      : { direction: 'OUTBOUND' };
+  }
+  if (rule.rule_type === 'unrated_call') {
+    return { billingStatus: 'UNRATED' };
+  }
+  return {};
+}
+
+function getCallPresetForEvent(ev: AlertEvent): CallFilterPreset {
+  const lower = `${ev.title} ${ev.details}`.toLowerCase();
+  if (lower.includes('idd') || lower.includes('international')) return { destinationType: 'IDD' };
+  if (lower.includes('unrated')) return { billingStatus: 'UNRATED' };
+  if (lower.includes('after-hours') || lower.includes('after hours') || lower.includes('outside business hours')) {
+    return { direction: 'OUTBOUND', afterHours: true };
+  }
+  if (lower.includes('duration') || lower.includes('long')) return { direction: 'OUTBOUND' };
+  return { direction: 'OUTBOUND' };
+}
+
 export function ReportsAlertsView({
   mode,
   siteFilter,
   userRole,
-}: {
-  mode: 'reports' | 'alerts';
-  siteFilter: string;
-  userRole?: UserRole;
-}) {
+  onAlertsChanged,
+  onNavigateCalls,
+}: ReportsAlertsViewProps) {
   const canAckAlerts =
     !userRole ||
     ['Super Administrator', 'System Administrator', 'Billing Administrator', 'Department Manager', 'Supervisor'].includes(
       userRole
     );
+  const canManageSchedules =
+    !userRole || ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(userRole);
+
+  // Reports state
   const [catalog, setCatalog] = useState<ReportItem[]>([]);
+  const [groupOptions, setGroupOptions] = useState<ReportGroupOption[]>([]);
+  const [reportSites, setReportSites] = useState<ReportSiteOption[]>([]);
+  const [departments, setDepartments] = useState<ReportDepartmentOption[]>([]);
   const [jobs, setJobs] = useState<ReportJob[]>([]);
+  const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
+  const [tierFilter, setTierFilter] = useState<'ALL' | 'P0' | 'P1' | 'P2'>('ALL');
   const [selectedReport, setSelectedReport] = useState('department_summary');
+  const [groupBy, setGroupBy] = useState('dept');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [preview, setPreview] = useState<{ title: string; columns: string[]; rows: Array<Array<string | number>> } | null>(null);
+  const [departmentFilter, setDepartmentFilter] = useState('');
+  const [directionFilter, setDirectionFilter] = useState('');
+  const [destinationFilter, setDestinationFilter] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
+  const [preview, setPreview] = useState<ReportPreviewData | null>(null);
+  const [runningReport, setRunningReport] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [errorMsg, setErrorMsg] = useState('');
-  const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
+  const [copiedCsv, setCopiedCsv] = useState(false);
+  const [showAddSchedule, setShowAddSchedule] = useState(false);
+  const [schedName, setSchedName] = useState('');
+  const [schedFrequency, setSchedFrequency] = useState('1st of month, 06:00');
+  const [schedFormat, setSchedFormat] = useState<'pdf' | 'xlsx' | 'csv'>('pdf');
+  const [schedRecipients, setSchedRecipients] = useState('');
 
-  const [alerts, setAlerts] = useState<{ rules: Array<{ id: number; name: string; description: string; severity: string }>; events: AlertEvent[] }>({
+  // Alerts state
+  const [alertTab, setAlertTab] = useState<'feed' | 'rules'>('feed');
+  const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
+  const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
+  const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
+  const [ackingAll, setAckingAll] = useState(false);
+  const [alerts, setAlerts] = useState<{
+    rules: AlertRule[];
+    events: AlertEvent[];
+    departmentSpend?: DepartmentSpend[];
+  }>({
     rules: [],
     events: [],
+    departmentSpend: [],
   });
+
+  const [notice, setNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const catalogSectionRef = useRef<HTMLElement | null>(null);
+  const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
 
+  useLayoutEffect(() => {
+    if (mode !== 'reports') {
+      setCatalogHeight(null);
+      return;
+    }
+
+    let rafId = 0;
+    const measure = () => {
+      rafId = 0;
+      const el = catalogSectionRef.current;
+      if (!el || window.innerWidth < 1024) {
+        setCatalogHeight((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const sidebarEl = document.querySelector<HTMLElement>('[data-app-sidebar="desktop"]');
+      const targetBottom = sidebarEl
+        ? sidebarEl.getBoundingClientRect().bottom
+        : window.innerHeight - 12;
+      const gridEl = el.parentElement ?? el;
+      const naturalTop = gridEl.getBoundingClientRect().top + window.scrollY;
+      const nextHeight = Math.max(320, Math.floor(targetBottom - naturalTop));
+      setCatalogHeight((prev) => (prev !== null && Math.abs(prev - nextHeight) < 1 ? prev : nextHeight));
+    };
+
+    const scheduleMeasure = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(measure);
+    };
+
+    measure();
+
+    const ro = new ResizeObserver(scheduleMeasure);
+    ro.observe(document.documentElement);
+    const sidebarEl = document.querySelector<HTMLElement>('[data-app-sidebar="desktop"]');
+    if (sidebarEl) ro.observe(sidebarEl);
+    if (catalogSectionRef.current?.parentElement?.parentElement) {
+      ro.observe(catalogSectionRef.current.parentElement.parentElement);
+    }
+
+    window.addEventListener('resize', scheduleMeasure);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+      window.removeEventListener('resize', scheduleMeasure);
+    };
+  }, [mode, notice, errorMsg]);
+
   async function loadReports() {
     try {
-      const res = await apiFetch<{ catalog: ReportItem[]; jobs: ReportJob[] }>('/api/v1/reports/catalog');
+      const res = await apiFetch<{
+        catalog: ReportItem[];
+        groupOptions?: ReportGroupOption[];
+        sites?: ReportSiteOption[];
+        departments?: ReportDepartmentOption[];
+        jobs: ReportJob[];
+        schedules?: ReportSchedule[];
+      }>('/api/v1/reports/catalog');
       setCatalog(res.catalog);
+      setGroupOptions(res.groupOptions ?? []);
+      setReportSites(res.sites ?? []);
+      setDepartments(res.departments ?? []);
       setJobs(res.jobs);
+      setSchedules(res.schedules ?? []);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load report catalog');
     }
   }
 
-  async function loadPreview(reportType: string, range?: { start?: string; end?: string }) {
+  async function loadPreview(
+    reportType: string,
+    overrides?: {
+      start?: string;
+      end?: string;
+      group?: string;
+      departmentId?: string;
+      direction?: string;
+      destinationType?: string;
+      search?: string;
+    }
+  ) {
     setErrorMsg('');
-    const sDate = range ? range.start : startDate;
-    const eDate = range ? range.end : endDate;
+    setRunningReport(true);
+    const sDate = overrides && overrides.start !== undefined ? overrides.start : startDate;
+    const eDate = overrides && overrides.end !== undefined ? overrides.end : endDate;
+    const gBy = overrides && overrides.group !== undefined ? overrides.group : groupBy;
+    const dId = overrides && overrides.departmentId !== undefined ? overrides.departmentId : departmentFilter;
+    const dir = overrides && overrides.direction !== undefined ? overrides.direction : directionFilter;
+    const dest = overrides && overrides.destinationType !== undefined ? overrides.destinationType : destinationFilter;
+    const q = overrides && overrides.search !== undefined ? overrides.search : searchFilter;
+
     try {
-      const res = await apiFetch<{ title: string; columns: string[]; rows: Array<Array<string | number>> }>(
-        '/api/v1/reports/preview',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            reportType,
-            siteId: numericSiteId,
-            startDate: sDate || undefined,
-            endDate: eDate || undefined,
-          }),
-        }
-      );
+      const res = await apiFetch<ReportPreviewData>('/api/v1/reports/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          reportType,
+          groupBy: gBy || undefined,
+          siteId: numericSiteId,
+          departmentId: dId ? Number(dId) : undefined,
+          startDate: sDate || undefined,
+          endDate: eDate || undefined,
+          direction: dir || undefined,
+          destinationType: dest || undefined,
+          search: q.trim() || undefined,
+        }),
+      });
       setPreview(res);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to preview report');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to run report preview');
+    } finally {
+      setRunningReport(false);
     }
   }
 
   async function loadAlerts() {
     setErrorMsg('');
     try {
-      const res = await apiFetch<typeof alerts>('/api/v1/alerts');
+      const qs = numericSiteId ? `?siteId=${numericSiteId}` : '';
+      const res = await apiFetch<typeof alerts>(`/api/v1/alerts${qs}`);
       setAlerts(res);
+      const nextDrafts: Record<number, string> = {};
+      for (const r of res.rules) {
+        nextDrafts[r.id] = ruleToDisplayThreshold(r);
+      }
+      setRuleDrafts(nextDrafts);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load alerts');
     }
@@ -128,9 +386,14 @@ export function ReportsAlertsView({
         body: JSON.stringify({
           reportType: selectedReport,
           format,
+          groupBy: groupBy || undefined,
           siteId: numericSiteId,
+          departmentId: departmentFilter ? Number(departmentFilter) : undefined,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
+          direction: directionFilter || undefined,
+          destinationType: destinationFilter || undefined,
+          search: searchFilter.trim() || undefined,
         }),
       });
       await apiDownload(`/api/v1/reports/${res.jobId}/download`, res.fileName);
@@ -143,193 +406,649 @@ export function ReportsAlertsView({
     }
   }
 
+  function handleCopyCsv() {
+    if (!preview) return;
+    const csvEscape = (v: string | number) => {
+      let s = String(v);
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const allRows = preview.footer ? [...preview.rows, preview.footer] : preview.rows;
+    const csvText = [
+      preview.columns.map(csvEscape).join(','),
+      ...allRows.map((row) => row.map(csvEscape).join(',')),
+    ].join('\n');
+    navigator.clipboard
+      ?.writeText(csvText)
+      .then(() => {
+        setCopiedCsv(true);
+        setTimeout(() => setCopiedCsv(false), 1800);
+      })
+      .catch(() => {
+        setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
+      });
+  }
+
+  async function handleToggleSchedule(s: ReportSchedule) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ ok: boolean; enabled: boolean }>(`/api/v1/reports/schedules/${s.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: !s.enabled }),
+      });
+      setNotice(`Scheduled report "${s.name}" ${res.enabled ? 'activated' : 'paused'}.`);
+      await loadReports();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update scheduled report');
+    }
+  }
+
+  async function handleCreateSchedule(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch('/api/v1/reports/schedules', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: schedName,
+          reportType: selectedReport,
+          frequency: schedFrequency,
+          format: schedFormat,
+          recipients: schedRecipients,
+          enabled: true,
+        }),
+      });
+      setSchedName('');
+      setSchedRecipients('');
+      setShowAddSchedule(false);
+      setNotice(`Added scheduled report "${schedName}".`);
+      await loadReports();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to add scheduled report');
+    }
+  }
+
   async function handleAckAlert(id: number) {
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
-      loadAlerts();
+      await loadAlerts();
+      onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
     }
   }
 
+  async function handleAckAllAlerts() {
+    setAckingAll(true);
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ ok: boolean; updated: number }>('/api/v1/alerts/acknowledge-all', {
+        method: 'POST',
+        body: JSON.stringify({ siteId: numericSiteId }),
+      });
+      setNotice(
+        res.updated > 0
+          ? `Acknowledged ${res.updated} open alert${res.updated === 1 ? '' : 's'}.`
+          : 'No open alerts remaining.'
+      );
+      await loadAlerts();
+      onAlertsChanged?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge open alerts');
+    } finally {
+      setAckingAll(false);
+    }
+  }
+
+  async function handleToggleRule(rule: AlertRule) {
+    setSavingRuleId(rule.id);
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/alerts/rules/${rule.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: !rule.enabled }),
+      });
+      setNotice(`${rule.name} ${rule.enabled ? 'disabled' : 'enabled'}.`);
+      await loadAlerts();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update alert rule');
+    } finally {
+      setSavingRuleId(null);
+    }
+  }
+
+  async function handleSaveRuleThreshold(rule: AlertRule) {
+    setErrorMsg('');
+    setNotice('');
+    const draft = ruleDrafts[rule.id] ?? ruleToDisplayThreshold(rule);
+    const rawThreshold = displayToRawThreshold(rule, draft);
+    if (rawThreshold === null) {
+      const unit = ruleUnitLabel(rule.rule_type) ?? 'value';
+      setErrorMsg(`Enter a positive ${unit} threshold for ${rule.name}.`);
+      return;
+    }
+    setSavingRuleId(rule.id);
+    try {
+      await apiFetch(`/api/v1/alerts/rules/${rule.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ thresholdValue: rawThreshold }),
+      });
+      setNotice(`Updated threshold for ${rule.name}.`);
+      await loadAlerts();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update threshold');
+    } finally {
+      setSavingRuleId(null);
+    }
+  }
+
   if (mode === 'alerts') {
+    const openCount = alerts.events.filter((ev) => !ev.acknowledged).length;
     const filteredEvents = alerts.events.filter((ev) => {
       if (alertFilter === 'open') return !ev.acknowledged;
       if (alertFilter === 'ack') return Boolean(ev.acknowledged);
       return true;
     });
+    const gridRules = alerts.rules.filter((r) => r.rule_type !== 'dept_spend_limit');
+    const deptRule = alerts.rules.find((r) => r.rule_type === 'dept_spend_limit') ?? null;
+    const deptSpendList = alerts.departmentSpend ?? [];
+    const maxDeptSpend = Math.max(...deptSpendList.map((d) => d.subscriberChargeCentavos), 1);
+    const deptLimitCentavos =
+      deptRule && deptRule.threshold_value > 0 ? deptRule.threshold_value : maxDeptSpend;
+    const deptDraft = deptRule ? ruleDrafts[deptRule.id] ?? ruleToDisplayThreshold(deptRule) : '25000';
+    const deptSavedDisplay = deptRule ? ruleToDisplayThreshold(deptRule) : '25000';
+    const deptDirty = Boolean(deptRule && deptDraft !== deptSavedDisplay);
 
     return (
-      <div className="space-y-6">
+      <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Toll Fraud &amp; Operational Alerts</h1>
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Alerts</h1>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Automated thresholds for high-cost calls, international IDD bursts, long durations, and SMDR clock events
+              {openCount} open {openCount === 1 ? 'alert needs' : 'alerts need'} attention · Call accounting rules
+              evaluate completed SMDR records
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={loadAlerts}
-              className="glass-btn-secondary p-2 rounded-xl shrink-0"
+              className="glass-btn-secondary p-2 rounded-[11px] shrink-0"
               title="Refresh alerts"
               aria-label="Refresh alerts"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
-            <div className="flex items-center gap-1 p-1 glass-subsurface border rounded-xl text-xs">
-              {(
-                [
-                  ['all', 'All Events'],
-                  ['open', 'Open'],
-                  ['ack', 'Acknowledged'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setAlertFilter(id)}
-                  className={`px-2.5 py-1 font-medium rounded-lg transition-colors whitespace-nowrap ${
-                    alertFilter === id
-                      ? 'glass-btn-primary'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            {openCount > 0 && canAckAlerts && (
+              <button
+                type="button"
+                disabled={ackingAll}
+                onClick={handleAckAllAlerts}
+                className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{ackingAll ? 'Acknowledging...' : 'Acknowledge all open'}</span>
+              </button>
+            )}
+            <div className="glass-seg" role="tablist" aria-label="Alerts workspace view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={alertTab === 'feed'}
+                onClick={() => setAlertTab('feed')}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                Alert Feed
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={alertTab === 'rules'}
+                onClick={() => setAlertTab('rules')}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                Call Accounting Rules
+              </button>
             </div>
           </div>
         </div>
 
+        {notice && (
+          <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+            {notice}
+          </div>
+        )}
+
         {errorMsg && (
-          <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
             {errorMsg}
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {alerts.rules.map((r) => (
-            <div key={r.id} className="glass-panel rounded-2xl p-4">
-              <div className="text-sm font-semibold">{r.name}</div>
-              <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">{r.description}</div>
-            </div>
-          ))}
-        </div>
+        {alertTab === 'feed' ? (
+          <div className="space-y-4">
+            <div className="glass-panel rounded-[18px] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Alert Events</h2>
+                  <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                    {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}
+                  </span>
+                </div>
 
-        <div className="glass-panel rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-            <h2 className="text-sm font-semibold">Alert Events</h2>
-            <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{filteredEvents.length} events</span>
-          </div>
-          <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
-            {filteredEvents.length === 0 ? (
-              <div className="p-6 text-center text-slate-500 dark:text-slate-400">No matching alert events recorded.</div>
-            ) : (
-              filteredEvents.map((ev) => (
-                <div key={ev.id} className="px-4 py-3 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="font-semibold text-slate-900 dark:text-slate-100">
-                      {ev.title} · {ev.pbx_name || 'System'}
-                    </div>
-                    <div className="text-slate-600 dark:text-slate-400 mt-0.5">{ev.details}</div>
-                    <div className="text-slate-500 dark:text-slate-400 font-mono mt-0.5 tabular-nums">{formatTimestamp(ev.created_at)}</div>
-                  </div>
-                  {ev.acknowledged ? (
-                    <span className="text-emerald-700 dark:text-emerald-400 font-medium shrink-0">
-                      Ack by {ev.acknowledged_by}
-                    </span>
-                  ) : canAckAlerts ? (
+                <div className="glass-seg" role="group" aria-label="Filter events">
+                  {(
+                    [
+                      ['all', 'All Events'],
+                      ['open', 'Open'],
+                      ['ack', 'Acknowledged'],
+                    ] as const
+                  ).map(([id, label]) => (
                     <button
-                      onClick={() => handleAckAlert(ev.id)}
-                      className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-medium shrink-0 whitespace-nowrap"
+                      key={id}
+                      type="button"
+                      aria-pressed={alertFilter === id}
+                      onClick={() => setAlertFilter(id)}
+                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
                     >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Acknowledge</span>
+                      {label}
                     </button>
-                  ) : (
-                    <span className="text-amber-700 dark:text-amber-300 font-medium shrink-0">Open</span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="divide-y divide-[var(--glass-line)] text-xs">
+                {filteredEvents.length === 0 ? (
+                  <div className="p-6 text-center text-slate-500 dark:text-slate-400">
+                    No matching alert events recorded.
+                  </div>
+                ) : (
+                  filteredEvents.map((ev) => (
+                    <div key={ev.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          <span
+                            className={`mr-2 font-mono uppercase ${
+                              ev.severity === 'critical'
+                                ? 'text-red-600 dark:text-red-400'
+                                : ev.severity === 'high' || ev.severity === 'warning'
+                                  ? 'text-amber-700 dark:text-amber-300'
+                                  : 'text-teal-700 dark:text-teal-300'
+                            }`}
+                          >
+                            [{ev.severity}]
+                          </span>
+                          {ev.title} · {ev.pbx_name || 'System'}
+                        </div>
+                        <div className="text-slate-600 dark:text-slate-400 mt-0.5">{ev.details}</div>
+                        <div className="text-slate-500 dark:text-slate-400 font-mono mt-0.5 tabular-nums">
+                          {formatTimestamp(ev.created_at)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {onNavigateCalls && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateCalls(getCallPresetForEvent(ev))}
+                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>View calls</span>
+                          </button>
+                        )}
+                        {ev.acknowledged ? (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                            Ack by {ev.acknowledged_by}
+                          </span>
+                        ) : canAckAlerts ? (
+                          <button
+                            type="button"
+                            onClick={() => handleAckAlert(ev.id)}
+                            className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Acknowledge</span>
+                          </button>
+                        ) : (
+                          <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="glass-panel rounded-[14px] px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+              These are post-call alerts based on completed SMDR records. They flag activity after it ends and cannot
+              block a call in progress.
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {/* Call Accounting Rules Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {gridRules.map((r) => {
+                const unit = ruleUnitLabel(r.rule_type);
+                const draftVal = ruleDrafts[r.id] ?? ruleToDisplayThreshold(r);
+                const savedDisplay = ruleToDisplayThreshold(r);
+                const isDirty = draftVal !== savedDisplay;
+                const matches = r.matchingCount ?? 0;
+                const matchLabel =
+                  r.rule_type === 'repeated_destination'
+                    ? `${matches} flagged ${matches === 1 ? 'number' : 'numbers'}`
+                    : `${matches} matching ${matches === 1 ? 'call' : 'calls'}`;
+
+                return (
+                  <div key={r.id} className="glass-panel rounded-[18px] p-4 flex flex-col justify-between gap-3">
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{r.name}</div>
+                          <div className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{r.description}</div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={Boolean(r.enabled)}
+                          aria-label={`Enable ${r.name}`}
+                          disabled={!canManageSchedules || savingRuleId === r.id}
+                          onClick={() => handleToggleRule(r)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
+                            r.enabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                              r.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {unit && (
+                        <div className="flex flex-wrap items-end gap-2 text-xs">
+                          <label className="flex flex-col gap-1">
+                            <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">{unit}</span>
+                            <input
+                              type="number"
+                              min={r.rule_type === 'repeated_destination' ? 2 : 1}
+                              step={unit === 'PHP' ? '1' : '1'}
+                              disabled={!canManageSchedules}
+                              value={draftVal}
+                              onChange={(e) =>
+                                setRuleDrafts((prev) => ({
+                                  ...prev,
+                                  [r.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && canManageSchedules && isDirty) {
+                                  e.preventDefault();
+                                  handleSaveRuleThreshold(r);
+                                }
+                              }}
+                              className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              aria-label={`${r.name} (${unit})`}
+                            />
+                          </label>
+                          {canManageSchedules && isDirty && (
+                            <button
+                              type="button"
+                              disabled={savingRuleId === r.id}
+                              onClick={() => handleSaveRuleThreshold(r)}
+                              className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
+                            >
+                              {savingRuleId === r.id ? 'Saving...' : 'Save'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--glass-line)] text-xs">
+                      <span
+                        className={`font-medium tabular-nums ${
+                          matches > 0
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {matchLabel}
+                      </span>
+                      {onNavigateCalls && matches > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateCalls(getCallPresetForAlertRule(r))}
+                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>View calls</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Department Spending Limit */}
+            <div className="glass-panel rounded-[18px] p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {deptRule ? deptRule.name : 'Department spending limit'}
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    {deptRule
+                      ? deptRule.description
+                      : 'Cumulative billable call spend compared against departmental spending threshold'}
+                  </p>
+                </div>
+                {deptRule && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(deptRule.enabled)}
+                    aria-label={`Enable ${deptRule.name}`}
+                    disabled={!canManageSchedules || savingRuleId === deptRule.id}
+                    onClick={() => handleToggleRule(deptRule)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
+                      deptRule.enabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
+                        deptRule.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                )}
+              </div>
+
+              {deptRule && (
+                <div className="flex flex-wrap items-end gap-2 text-xs">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Limit (PHP)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step="100"
+                      disabled={!canManageSchedules}
+                      value={deptDraft}
+                      onChange={(e) =>
+                        setRuleDrafts((prev) => ({
+                          ...prev,
+                          [deptRule.id]: e.target.value,
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && canManageSchedules && deptDirty) {
+                          e.preventDefault();
+                          handleSaveRuleThreshold(deptRule);
+                        }
+                      }}
+                      className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                      aria-label="Department spending limit (PHP)"
+                    />
+                  </label>
+                  {canManageSchedules && deptDirty && (
+                    <button
+                      type="button"
+                      disabled={savingRuleId === deptRule.id}
+                      onClick={() => handleSaveRuleThreshold(deptRule)}
+                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
+                    >
+                      {savingRuleId === deptRule.id ? 'Saving...' : 'Save'}
+                    </button>
                   )}
                 </div>
-              ))
-            )}
+              )}
+
+              {deptSpendList.length === 0 ? (
+                <div className="text-xs text-slate-500 dark:text-slate-400">No departmental spend recorded yet.</div>
+              ) : (
+                <div className="space-y-3 pt-1">
+                  {deptSpendList.map((dept) => {
+                    const rawPct = Math.round((dept.subscriberChargeCentavos / deptLimitCentavos) * 100);
+                    const pct = Math.min(100, Math.max(dept.subscriberChargeCentavos > 0 ? 3 : 0, rawPct));
+                    const isOver = dept.subscriberChargeCentavos > deptLimitCentavos;
+                    const isWarn = !isOver && rawPct >= 80;
+                    return (
+                      <div key={dept.departmentId} className="space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                            {dept.departmentName}{' '}
+                            <span className="text-slate-500 dark:text-slate-400 font-normal">({dept.division})</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {dept.callCount.toLocaleString()} calls ·{' '}
+                            <strong
+                              className={
+                                isOver
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : isWarn
+                                    ? 'text-amber-700 dark:text-amber-300'
+                                    : 'text-teal-700 dark:text-teal-300'
+                              }
+                            >
+                              ₱
+                              {(dept.subscriberChargeCentavos / 100).toLocaleString('en-PH', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </strong>{' '}
+                            <span className="text-slate-500 dark:text-slate-400">
+                              of ₱
+                              {(deptLimitCentavos / 100).toLocaleString('en-PH', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="glass-track h-2 w-full">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              isOver ? 'bg-red-600 dark:bg-red-500' : isWarn ? 'bg-amber-500' : ''
+                            }`}
+                            style={{
+                              width: `${pct}%`,
+                              ...(!isOver && !isWarn ? { background: 'var(--accent-primary)' } : {}),
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     );
   }
 
+  const filteredCatalog =
+    tierFilter === 'ALL' ? catalog : catalog.filter((item) => item.priority === tierFilter);
+  const currentDef = catalog.find((item) => item.id === selectedReport);
+  const tierDisplay: Record<string, string> = { P0: 'Core', P1: 'Standard', P2: 'Advanced' };
+  const currentSiteLabel =
+    siteFilter === 'all'
+      ? 'all sites'
+      : reportSites.find((s) => String(s.id) === siteFilter)?.name ?? `Site #${siteFilter}`;
+  const dateRangeLabel =
+    startDate && endDate
+      ? `${startDate} to ${endDate}`
+      : startDate
+        ? `from ${startDate}`
+        : endDate
+          ? `through ${endDate}`
+          : 'all recorded dates';
+  const hasExtraFilters = Boolean(
+    startDate || endDate || departmentFilter || directionFilter || destinationFilter || searchFilter.trim()
+  );
+
+  const isRightAlignedCol = (colName: string, idx: number, isCallMode: boolean) => {
+    if (isCallMode) {
+      return idx >= 5 || colName === 'Duration' || colName === 'Cost' || colName === 'Billed price';
+    }
+    return idx > 0;
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Accounting Reports &amp; Exports</h1>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Reports</h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            On-demand call accounting summaries, detail logs, and CSV / Excel / PDF exports
+            Run any report against the selected date range, site, and filters. Scheduling, CSV, Excel, and PDF export run against live records.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs">
-            <input
-              type="date"
-              aria-label="Report start date"
-              value={startDate}
-              onChange={(e) => {
-                const v = e.target.value;
-                setStartDate(v);
-                loadPreview(selectedReport, { start: v, end: endDate });
-              }}
-              className="glass-input px-2.5 py-1.5 rounded-xl font-mono text-xs"
-            />
-            <span className="text-slate-500 dark:text-slate-400">to</span>
-            <input
-              type="date"
-              aria-label="Report end date"
-              value={endDate}
-              onChange={(e) => {
-                const v = e.target.value;
-                setEndDate(v);
-                loadPreview(selectedReport, { start: startDate, end: v });
-              }}
-              className="glass-input px-2.5 py-1.5 rounded-xl font-mono text-xs"
-            />
-            {(startDate || endDate) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setStartDate('');
-                  setEndDate('');
-                  loadPreview(selectedReport, { start: '', end: '' });
-                }}
-                className="glass-btn-secondary px-2 py-1.5 rounded-xl text-xs"
-              >
-                Clear
-              </button>
-            )}
-          </div>
           <button
+            type="button"
+            onClick={() => {
+              loadReports();
+              loadPreview(selectedReport);
+            }}
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
+            title="Refresh reports catalog and preview"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
             disabled={exporting}
             onClick={() => handleExport('csv')}
-            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <Download className="w-3.5 h-3.5" />
             <span>CSV</span>
           </button>
           <button
+            type="button"
             disabled={exporting}
             onClick={() => handleExport('xlsx')}
-            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Excel (.xlsx)</span>
           </button>
           <button
+            type="button"
             disabled={exporting}
             onClick={() => handleExport('pdf')}
-            className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <FileText className="w-3.5 h-3.5" />
             <span>{exporting ? 'Exporting...' : 'Download PDF'}</span>
@@ -338,115 +1057,591 @@ export function ReportsAlertsView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-xl text-slate-900 dark:text-slate-100">
+        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-xl border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-4 glass-panel rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 text-sm font-semibold">
-            Report Catalog
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,340px)_minmax(0,1fr)] gap-5 items-start">
+        {/* Left Sidebar: Report Catalog */}
+        <section
+          ref={catalogSectionRef}
+          style={catalogHeight !== null ? { height: `${catalogHeight}px` } : undefined}
+          className="glass-panel rounded-[18px] overflow-hidden flex flex-col lg:sticky lg:top-[84px]"
+        >
+          <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Report catalog</h2>
+            <div className="glass-seg" role="group" aria-label="Filter report tiers">
+              {(
+                [
+                  ['ALL', 'All'],
+                  ['P0', 'Core'],
+                  ['P1', 'Standard'],
+                  ['P2', 'Advanced'],
+                ] as const
+              ).map(([tier, label]) => (
+                <button
+                  key={tier}
+                  type="button"
+                  aria-pressed={tierFilter === tier}
+                  onClick={() => setTierFilter(tier)}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="max-h-[460px] overflow-y-auto divide-y divide-slate-200/50 dark:divide-white/10">
-            {catalog.map((item) => {
+
+          <div className="p-2 flex-1 min-h-0 max-h-[420px] lg:max-h-none overflow-y-auto space-y-0.5">
+            {filteredCatalog.map((item) => {
               const selected = selectedReport === item.id;
+              const tier = item.tierLabel || tierDisplay[item.priority] || item.priority;
               return (
                 <button
                   key={item.id}
+                  type="button"
+                  aria-pressed={selected}
                   onClick={() => {
+                    const nextGroup = item.defaultGroup || groupBy;
                     setSelectedReport(item.id);
-                    loadPreview(item.id);
+                    setGroupBy(nextGroup);
+                    loadPreview(item.id, { group: nextGroup });
                   }}
-                  style={selected ? { backgroundColor: 'var(--accent-soft)' } : undefined}
-                  className={`w-full text-left px-4 py-3 transition-colors ${
+                  style={
+                    selected
+                      ? {
+                          backgroundColor: 'var(--accent-soft)',
+                          borderColor: 'var(--accent-soft-border)',
+                        }
+                      : undefined
+                  }
+                  className={`w-full flex items-center gap-2.5 text-left px-3 py-2.5 rounded-[12px] border transition-colors ${
                     selected
                       ? 'text-slate-950 dark:text-white'
-                      : 'hover:bg-white/45 dark:hover:bg-white/5'
+                      : 'border-transparent hover:bg-[var(--glass-hover)] text-slate-800 dark:text-slate-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-xs font-semibold">
-                    <span>{item.name}</span>
-                    <span className="font-mono text-slate-500 dark:text-slate-400">{item.priority}</span>
-                  </div>
-                  <div className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{item.description}</div>
+                  <span
+                    className="px-2 py-0.5 rounded-[6px] text-[11px] font-medium shrink-0"
+                    style={{
+                      backgroundColor: 'var(--accent-soft)',
+                      color: 'var(--accent-primary)',
+                    }}
+                  >
+                    {tier}
+                  </span>
+                  <span className="text-xs font-medium leading-snug truncate" title={item.description}>
+                    {item.name}
+                  </span>
                 </button>
               );
             })}
           </div>
-        </div>
+        </section>
 
-        <div className="lg:col-span-8 space-y-4">
-          <div className="glass-panel rounded-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-              <h2 className="text-sm font-semibold">{preview?.title || 'Preview'}</h2>
-              <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{preview?.rows.length ?? 0} rows</span>
+        {/* Right Stack: Active Report Runner + Scheduled Reports + Export Archive */}
+        <div className="space-y-5 min-w-0">
+          {/* Active Report Runner */}
+          <section className="glass-panel rounded-[18px] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {currentDef?.name || preview?.title || 'Report'}
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  {(currentDef?.tierLabel || tierDisplay[currentDef?.priority || 'P0'] || 'Core')} report
+                  {currentDef?.description ? ` · ${currentDef.description}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={runningReport}
+                onClick={() => loadPreview(selectedReport)}
+                className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                {runningReport ? 'Running...' : 'Run report'}
+              </button>
             </div>
-            <div className="overflow-x-auto max-h-80">
-              {preview && (
-                <table className="w-full text-xs">
-                  <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
-                    <tr>
-                      {preview.columns.map((c) => (
-                        <th key={c} className="text-left px-3 py-2 font-medium whitespace-nowrap">
-                          {c}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                    {preview.rows.length === 0 ? (
-                      <tr>
-                        <td colSpan={preview.columns.length} className="px-3 py-6 text-center text-slate-500 dark:text-slate-400">
-                          No matching records for this report.
-                        </td>
-                      </tr>
-                    ) : (
-                      preview.rows.slice(0, 50).map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-white/40 dark:hover:bg-white/5">
-                          {row.map((cell, cIdx) => (
-                            <td key={cIdx} className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
-                              {String(cell)}
-                            </td>
+
+            <div className="p-5 space-y-4 text-xs">
+              {/* Filter & Grouping Toolbar */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3 items-end">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Group by</span>
+                  <select
+                    value={groupBy}
+                    onChange={(e) => {
+                      const nextGroup = e.target.value;
+                      setGroupBy(nextGroup);
+                      loadPreview(selectedReport, { group: nextGroup });
+                    }}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    {(groupOptions.length > 0
+                      ? groupOptions
+                      : [
+                          { id: 'ext', label: 'Extension' },
+                          { id: 'emp', label: 'Employee' },
+                          { id: 'dept', label: 'Department' },
+                          { id: 'site', label: 'Site' },
+                          { id: 'dest', label: 'Destination type' },
+                          { id: 'day', label: 'Day' },
+                          { id: 'hour', label: 'Hour' },
+                          { id: 'tg', label: 'Trunk group' },
+                          { id: 'acct', label: 'Account code' },
+                          { id: 'div', label: 'Division' },
+                          { id: 'num', label: 'Called number' },
+                          { id: 'call', label: 'Call' },
+                        ]
+                    ).map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Start date</span>
+                  <input
+                    type="date"
+                    aria-label="Report start date"
+                    value={startDate}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setStartDate(v);
+                      loadPreview(selectedReport, { start: v });
+                    }}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">End date</span>
+                  <input
+                    type="date"
+                    aria-label="Report end date"
+                    value={endDate}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setEndDate(v);
+                      loadPreview(selectedReport, { end: v });
+                    }}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Department</span>
+                  <select
+                    value={departmentFilter}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setDepartmentFilter(v);
+                      loadPreview(selectedReport, { departmentId: v });
+                    }}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">All departments</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Direction / Dest</span>
+                  <select
+                    value={directionFilter || (destinationFilter ? `DEST:${destinationFilter}` : '')}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v.startsWith('DEST:')) {
+                        const destVal = v.slice(5);
+                        setDirectionFilter('');
+                        setDestinationFilter(destVal);
+                        loadPreview(selectedReport, { direction: '', destinationType: destVal });
+                      } else {
+                        setDirectionFilter(v);
+                        setDestinationFilter('');
+                        loadPreview(selectedReport, { direction: v, destinationType: '' });
+                      }
+                    }}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">All traffic</option>
+                    <option value="OUTBOUND">Outbound</option>
+                    <option value="INBOUND">Inbound</option>
+                    <option value="INTERNAL">Internal</option>
+                    <option value="DEST:LOCAL">Dest: Local</option>
+                    <option value="DEST:NDD">Dest: NDD</option>
+                    <option value="DEST:MOBILE">Dest: Mobile</option>
+                    <option value="DEST:IDD">Dest: IDD</option>
+                    <option value="DEST:TOLL_FREE">Dest: Toll-Free</option>
+                    <option value="DEST:PRIVATE_NETWORK">Dest: Private / Tie</option>
+                  </select>
+                </label>
+
+                <div className="flex items-end gap-1.5">
+                  <label className="flex flex-col gap-1 flex-1 min-w-0">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Filter party / acct</span>
+                    <input
+                      type="text"
+                      placeholder="Ext, number, code..."
+                      value={searchFilter}
+                      onChange={(e) => setSearchFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          loadPreview(selectedReport);
+                        }
+                      }}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] w-full"
+                    />
+                  </label>
+                  {hasExtraFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStartDate('');
+                        setEndDate('');
+                        setDepartmentFilter('');
+                        setDirectionFilter('');
+                        setDestinationFilter('');
+                        setSearchFilter('');
+                        loadPreview(selectedReport, {
+                          start: '',
+                          end: '',
+                          departmentId: '',
+                          direction: '',
+                          destinationType: '',
+                          search: '',
+                        });
+                      }}
+                      className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] whitespace-nowrap shrink-0"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Scope summary line */}
+              <div className="text-slate-600 dark:text-slate-400">
+                <span>
+                  {currentDef?.name || preview?.title}, {dateRangeLabel}, {currentSiteLabel}.{' '}
+                  <strong className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {(preview?.totalCalls ?? 0).toLocaleString()}
+                  </strong>{' '}
+                  calls in scope
+                  {preview?.groupBy === 'call' ? ', showing up to 500.' : '.'}
+                </span>
+              </div>
+
+              {/* Output Table */}
+              <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
+                <div className="overflow-x-auto max-h-[380px]">
+                  {preview ? (
+                    <table className="w-full text-xs">
+                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
+                        <tr>
+                          {preview.columns.map((col, idx) => (
+                            <th
+                              key={col}
+                              className={`px-3 py-2 font-medium whitespace-nowrap ${
+                                isRightAlignedCol(col, idx, preview.groupBy === 'call') ? 'text-right' : 'text-left'
+                              }`}
+                            >
+                              {col}
+                            </th>
                           ))}
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--glass-line)]">
+                        {preview.rows.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={preview.columns.length}
+                              className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
+                            >
+                              No calls in scope for this report and filter combination.
+                            </td>
+                          </tr>
+                        ) : (
+                          preview.rows.slice(0, 100).map((row, rIdx) => (
+                            <tr key={rIdx} className="hover:bg-[var(--glass-hover)]">
+                              {row.map((cell, cIdx) => {
+                                const right = isRightAlignedCol(
+                                  preview.columns[cIdx] || '',
+                                  cIdx,
+                                  preview.groupBy === 'call'
+                                );
+                                return (
+                                  <td
+                                    key={cIdx}
+                                    className={`px-3 py-2 whitespace-nowrap ${
+                                      right ? 'text-right font-mono tabular-nums' : 'text-left'
+                                    } ${cIdx === 0 ? 'font-medium text-slate-900 dark:text-slate-100' : ''}`}
+                                  >
+                                    {String(cell)}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                      {preview.footer && preview.rows.length > 0 && (
+                        <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
+                          <tr>
+                            {preview.footer.map((cell, cIdx) => (
+                              <td
+                                key={cIdx}
+                                className={`px-3 py-2 whitespace-nowrap ${
+                                  cIdx > 0 ? 'text-right font-mono tabular-nums' : 'text-left'
+                                }`}
+                              >
+                                {String(cell)}
+                              </td>
+                            ))}
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  ) : (
+                    <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                      Press Run report to see results for the selected filters.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Action row below table */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!preview || preview.rows.length === 0}
+                  onClick={handleCopyCsv}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                >
+                  {copiedCsv ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedCsv ? 'Copied CSV' : 'Copy CSV'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleExport('csv')}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleExport('xlsx')}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleExport('pdf')}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Export PDF</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Scheduled Reports Card */}
+          <section className="glass-panel rounded-[18px] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Scheduled reports</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Delivered by email through your SMTP server
+                </p>
+              </div>
+              {canManageSchedules && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddSchedule((v) => !v)}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{showAddSchedule ? 'Close' : 'Add schedule'}</span>
+                </button>
               )}
             </div>
-          </div>
 
-          <div className="glass-panel rounded-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 text-sm font-semibold">
-              Export Archive
+            {showAddSchedule && canManageSchedules && (
+              <form
+                onSubmit={handleCreateSchedule}
+                className="p-4 border-b border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs items-end"
+              >
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Monthly Department Rollup"
+                    value={schedName}
+                    onChange={(e) => setSchedName(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Cadence</span>
+                  <input
+                    type="text"
+                    required
+                    value={schedFrequency}
+                    onChange={(e) => setSchedFrequency(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Format</span>
+                  <select
+                    value={schedFormat}
+                    onChange={(e) => setSchedFormat(e.target.value as 'pdf' | 'xlsx' | 'csv')}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="pdf">PDF</option>
+                    <option value="xlsx">Excel (.xlsx)</option>
+                    <option value="csv">CSV</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Recipients</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="finance@example.com"
+                    value={schedRecipients}
+                    onChange={(e) => setSchedRecipients(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                >
+                  Save schedule
+                </button>
+              </form>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
+                  <tr>
+                    <th className="text-left px-4 py-2 font-medium">Report</th>
+                    <th className="text-left px-4 py-2 font-medium">Schedule</th>
+                    <th className="text-left px-4 py-2 font-medium">Format</th>
+                    <th className="text-left px-4 py-2 font-medium">Recipients</th>
+                    <th className="text-right px-4 py-2 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--glass-line)]">
+                  {schedules.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                        No scheduled deliveries configured.
+                      </td>
+                    </tr>
+                  ) : (
+                    schedules.map((s) => (
+                      <tr key={s.id} className="hover:bg-[var(--glass-hover)]">
+                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{s.name}</td>
+                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.frequency}</td>
+                        <td className="px-4 py-2.5 font-mono uppercase text-slate-600 dark:text-slate-300">
+                          {s.format}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.recipients}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          {canManageSchedules ? (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSchedule(s)}
+                              className={`font-semibold hover:underline ${
+                                s.enabled
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                              title="Click to toggle schedule Active / Paused"
+                            >
+                              {s.enabled ? 'Active' : 'Paused'}
+                            </button>
+                          ) : (
+                            <span
+                              className={`font-semibold ${
+                                s.enabled
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {s.enabled ? 'Active' : 'Paused'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
-            <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
+          </section>
+
+          {/* Export Archive Card (Retained for re-downloading past CSV / XLSX / PDF artifacts) */}
+          <section className="glass-panel rounded-[18px] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--glass-line)] flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Export archive</h2>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {jobs.length} files
+              </span>
+            </div>
+            <div className="divide-y divide-[var(--glass-line)] text-xs max-h-60 overflow-y-auto">
               {jobs.length === 0 ? (
-                <div className="p-4 text-slate-500 dark:text-slate-400">No exported reports yet.</div>
+                <div className="p-4 text-slate-500 dark:text-slate-400">
+                  No exported report files yet. Use CSV, Excel, or PDF export above to generate one.
+                </div>
               ) : (
-                jobs.slice(0, 8).map((j) => (
-                  <div key={j.id} className="px-4 py-2.5 flex items-center justify-between">
-                    <div>
-                      <div className="font-mono font-medium">{j.file_name}</div>
+                jobs.slice(0, 10).map((j) => (
+                  <div key={j.id} className="px-5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-mono font-medium truncate text-slate-900 dark:text-slate-100">
+                        {j.file_name}
+                      </div>
                       <div className="text-slate-600 dark:text-slate-400 tabular-nums">
-                        {j.row_count} rows · {j.format.toUpperCase()} · {formatTimestamp(j.created_at)}
+                        {j.row_count} rows · {j.format.toUpperCase()} · {j.generated_by} · {formatTimestamp(j.created_at)}
                       </div>
                     </div>
                     <button
+                      type="button"
                       onClick={() =>
                         apiDownload(`/api/v1/reports/${j.id}/download`, j.file_name).catch((err) =>
                           setErrorMsg(err instanceof Error ? err.message : 'Download failed')
                         )
                       }
-                      className="text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                      className="text-teal-700 dark:text-teal-300 font-semibold hover:underline shrink-0"
                     >
                       Download
                     </button>
@@ -454,7 +1649,7 @@ export function ReportsAlertsView({
                 ))
               )}
             </div>
-          </div>
+          </section>
         </div>
       </div>
     </div>

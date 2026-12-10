@@ -448,11 +448,12 @@ export function ReportsAlertsView({
     e.preventDefault();
     setErrorMsg('');
     setNotice('');
+    const createdName = schedName.trim();
     try {
       await apiFetch('/api/v1/reports/schedules', {
         method: 'POST',
         body: JSON.stringify({
-          name: schedName,
+          name: createdName,
           reportType: selectedReport,
           frequency: schedFrequency,
           format: schedFormat,
@@ -463,7 +464,7 @@ export function ReportsAlertsView({
       setSchedName('');
       setSchedRecipients('');
       setShowAddSchedule(false);
-      setNotice(`Added scheduled report "${schedName}".`);
+      setNotice(`Added scheduled report "${createdName}".`);
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add scheduled report');
@@ -631,7 +632,7 @@ export function ReportsAlertsView({
         )}
 
         {alertTab === 'feed' ? (
-          <div className="space-y-4">
+          <div key="feed" className="space-y-4 ui-view-enter">
             <div className="glass-panel rounded-[18px] overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -731,7 +732,7 @@ export function ReportsAlertsView({
             </div>
           </div>
         ) : (
-          <div className="space-y-5">
+          <div key="rules" className="space-y-5 ui-view-enter">
             {/* Call Accounting Rules Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {gridRules.map((r) => {
@@ -1494,7 +1495,7 @@ export function ReportsAlertsView({
             {showAddSchedule && canManageSchedules && (
               <form
                 onSubmit={handleCreateSchedule}
-                className="p-4 border-b border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs items-end"
+                className="p-4 border-b border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs items-end ui-notice-enter"
               >
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>

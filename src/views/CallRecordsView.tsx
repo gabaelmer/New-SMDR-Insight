@@ -301,7 +301,7 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
       </div>
 
       {exportOpen && (
-        <div className="glass-panel p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="glass-panel p-3.5 flex flex-wrap items-center justify-between gap-3 ui-notice-enter">
           <div className="text-xs text-slate-700 dark:text-slate-300">
             Export {calls.length} visible row(s) on page {page}:
           </div>

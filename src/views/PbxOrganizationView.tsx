@@ -683,6 +683,15 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       setNotice('Updated default tariff plan for PBX controller.');
       await loadAll(pbxId);
     } catch (err) {
+      const savedController = pbxData?.controllers.find((c) => c.id === pbxId);
+      if (savedController) {
+        setPbxForm((prev) => ({
+          ...prev,
+          defaultTariffPlanId: savedController.default_tariff_plan_id
+            ? String(savedController.default_tariff_plan_id)
+            : '',
+        }));
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign controller tariff plan');
     }
   }
@@ -1049,7 +1058,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
           {/* Main Workspace: either "Add a site" form or Selected Controller Configuration + Coverage */}
           {showAddPbxSite && canManageInfra ? (
-            <form onSubmit={handleCreateSiteWithPbx} className="glass-panel rounded-[18px] overflow-hidden">
+            <form onSubmit={handleCreateSiteWithPbx} className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
               <div className="px-5 py-4 border-b border-[var(--glass-line)]">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Add a site</h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
@@ -1220,7 +1229,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             </form>
           ) : (
             selectedPbx && (
-              <>
+              <div key={selectedPbx.id} className="space-y-5 ui-view-enter">
                 {/* Main Controller Settings Card */}
                 <section className="glass-panel rounded-[18px] overflow-hidden">
                   <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
@@ -1666,7 +1675,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </div>
                   </section>
                 )}
-              </>
+              </div>
             )
           )}
 
@@ -1756,7 +1765,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             ))}
           </div>
 
-          {orgTab === 'structure' && (
+          <div key={orgTab} className="ui-view-enter">
+            {orgTab === 'structure' && (
             <div className="space-y-5">
               {/* Enterprise Profile Configuration */}
               <form onSubmit={handleSaveEnterprise} className="glass-panel rounded-[18px] p-5 space-y-3">
@@ -2490,6 +2500,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
               </div>
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

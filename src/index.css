@@ -102,12 +102,23 @@ select option {
     box-shadow:
       inset 0 1px 0 var(--glass-hi),
       var(--glass-shadow);
-    transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition:
+      background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   button.glass-panel:hover:not(:disabled),
   .glass-panel-interactive:hover {
     background-color: var(--glass-hover);
+    border-color: var(--accent-soft-border);
+    transform: translateY(-1px);
+  }
+
+  button.glass-panel:active:not(:disabled),
+  .glass-panel-interactive:active {
+    transform: translateY(0);
   }
 
   .dark .glass-panel {
@@ -154,6 +165,8 @@ select option {
     width: 3px;
     border-radius: 3px;
     background: var(--accent-primary);
+    transform-origin: center;
+    animation: ui-indicator-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   /* Floating frosted top header bar */
@@ -217,7 +230,15 @@ select option {
     white-space: nowrap;
     flex-shrink: 0;
     cursor: pointer;
-    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    transition:
+      background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 140ms ease,
+      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 100ms ease;
+  }
+
+  .glass-seg-btn:active:not(:disabled) {
+    transform: scale(0.985);
   }
 
   .glass-seg-btn[aria-pressed="true"],
@@ -310,11 +331,18 @@ select option {
     color: #1e293b;
     box-shadow: inset 0 1px 0 var(--glass-hi);
     backdrop-filter: blur(8px);
-    transition: background-color 150ms ease, border-color 150ms ease;
+    transition:
+      background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .glass-btn-secondary:hover:not(:disabled) {
     background-color: rgba(255, 255, 255, 0.88);
+  }
+
+  .glass-btn-secondary:active:not(:disabled) {
+    transform: translateY(0.5px);
   }
 
   .dark .glass-btn-secondary {
@@ -334,6 +362,7 @@ select option {
     backdrop-filter: blur(12px);
     border: 1px solid var(--accent-soft-border);
     box-shadow: inset 0 1px 0 var(--glass-hi);
+    animation: ui-notice-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   /* Sunken progress & bar tracks */
@@ -344,8 +373,43 @@ select option {
     overflow: hidden;
   }
 
+  .glass-track > div,
+  .glass-track > span,
+  .glass-track > button {
+    transition: width 280ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms ease;
+  }
+
   .dark .glass-track {
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  }
+
+  tbody tr {
+    transition: background-color 120ms ease;
+  }
+
+  /* Subtle, GPU-composited UI entrance utilities */
+  .ui-view-enter {
+    animation: ui-view-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ui-card-enter {
+    animation: ui-card-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ui-drawer-enter {
+    animation: ui-drawer-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ui-drawer-left-enter {
+    animation: ui-drawer-left-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ui-backdrop-enter {
+    animation: ui-fade-in 160ms ease-out both;
+  }
+
+  .ui-notice-enter {
+    animation: ui-notice-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   /* Raw fixed-width ruler and highlight spans */
@@ -431,6 +495,81 @@ select option {
   .dark.ui-solid .glass-drawer {
     background-color: #0f172a;
     border-color: #1e293b;
+  }
+}
+
+@keyframes ui-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ui-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ui-drawer-left-in {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ui-indicator-in {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
   }
 }
 

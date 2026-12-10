@@ -83,7 +83,13 @@ function formatStreamTime(iso: string): string {
   return Number.isNaN(dt.getTime()) ? iso : dt.toTimeString().slice(0, 8);
 }
 
-export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
+export function SmdrInspectorView({
+  userRole,
+  onAlertsChanged,
+}: {
+  userRole?: UserRole;
+  onAlertsChanged?: () => void;
+}) {
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>('raw');
   const [errors, setErrors] = useState<QuarantineError[]>([]);
@@ -209,6 +215,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       setTimeout(() => {
         loadStream(true);
         loadData();
+        onAlertsChanged?.();
       }, 250);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to emit sample SMDR burst');
@@ -236,6 +243,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       );
       setPasteContent('');
       loadData();
+      onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'SMDR import failed');
     }
@@ -258,6 +266,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
           : `Uploaded ${file.name}: ${res.imported} parsed, ${res.quarantined} quarantined.`
       );
       loadData();
+      onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'File upload failed');
     }
@@ -273,6 +282,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       });
       setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       loadData();
+      onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Reprocessing failed');
     }
@@ -405,7 +415,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       )}
 
       {subTab === 'raw' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter">
           <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col">
             <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
               <h2 className="text-sm font-semibold">Recent Raw Captures</h2>
@@ -544,7 +554,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       )}
 
       {subTab === 'quarantine' && (
-        <div className="glass-panel rounded-[18px] overflow-hidden">
+        <div className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
           <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">Quarantined SMDR Records</h2>
             <div className="flex items-center gap-2 text-xs">
@@ -598,7 +608,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       )}
 
       {subTab === 'stream' && (
-        <div className="glass-panel rounded-[18px] overflow-hidden">
+        <div className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
           <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -693,7 +703,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       )}
 
       {subTab === 'import' && canManageSmdr && (
-        <div className="glass-panel rounded-[18px] p-5 space-y-4">
+        <div className="glass-panel rounded-[18px] p-5 space-y-4 ui-view-enter">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold">Import Historical SMDR Capture</h2>
@@ -745,7 +755,7 @@ export function SmdrInspectorView({ userRole }: { userRole?: UserRole }) {
       )}
 
       {subTab === 'map' && activeSpec && (
-        <div className="glass-panel rounded-[18px] overflow-hidden">
+        <div className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
           <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">{activeSpec.name} — Byte Offset Map</h2>

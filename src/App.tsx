@@ -116,8 +116,8 @@ export default function App() {
     }
   }, [authStatus?.enterpriseName]);
 
-  useEffect(() => {
-    apiFetch<{
+  const refreshAuthStatus = useCallback(() => {
+    return apiFetch<{
       needsBootstrap: boolean;
       envPasscodeActive: boolean;
       enterpriseName: string;
@@ -137,9 +137,13 @@ export default function App() {
       .catch(() => setAuthStatus({ needsBootstrap: false, envPasscodeActive: false, enterpriseName: 'SMDR Insight' }));
   }, []);
 
+  useEffect(() => {
+    refreshAuthStatus();
+  }, [refreshAuthStatus]);
+
   const loadSites = useCallback(() => {
-    if (!user) return;
-    apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization')
+    if (!user) return Promise.resolve();
+    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization')
       .then((res) => {
         setSites(res.sites);
         setSiteFilter((prev) =>
@@ -150,12 +154,16 @@ export default function App() {
   }, [user]);
 
   const refreshOpenAlerts = useCallback(() => {
-    if (!user) return;
+    if (!user) return Promise.resolve();
     const q = siteFilter !== 'all' ? `?siteId=${encodeURIComponent(siteFilter)}` : '';
-    apiFetch<{ openAlerts?: number }>(`/api/v1/dashboard/summary${q}`)
+    return apiFetch<{ openAlerts?: number }>(`/api/v1/dashboard/summary${q}`)
       .then((res) => setOpenAlertsCount(res.openAlerts ?? 0))
       .catch(() => {});
   }, [user, siteFilter]);
+
+  const handleDatabaseRestored = useCallback(async () => {
+    await Promise.all([refreshAuthStatus(), loadSites(), refreshOpenAlerts()]);
+  }, [refreshAuthStatus, loadSites, refreshOpenAlerts]);
 
   useEffect(() => {
     loadSites();
@@ -194,7 +202,7 @@ export default function App() {
         });
         updateThemeState(res);
       } catch {
-        // Keep local preference if transient error
+        updateThemeState(current);
       }
     }
   }
@@ -369,10 +377,10 @@ export default function App() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs ui-backdrop-enter"
             onClick={() => setMobileNavOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[80vw] glass-sidebar rounded-r-[22px] flex flex-col h-full">
+          <aside className="relative z-10 w-64 max-w-[80vw] glass-sidebar rounded-r-[22px] flex flex-col h-full ui-drawer-left-enter">
             {renderSidebarContent(true, user)}
           </aside>
         </div>
@@ -424,71 +432,77 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 md:px-1 md:py-1 max-w-[1600px] w-full mx-auto">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              siteFilter={siteFilter}
-              darkMode={darkMode}
-              accentHue={uiTheme.accentHue}
-              userRole={user.role}
-              onNavigate={(t, preset) => navigateToModule(t as NavModuleId, preset)}
-            />
-          )}
-          {activeTab === 'calls' && (
-            <CallRecordsView
-              siteFilter={siteFilter}
-              initialFilters={callFilterPreset}
-              onClearInitialFilters={() => setCallFilterPreset(null)}
-            />
-          )}
-          {activeTab === 'accounting' && (
-            <AccountingTariffsView
-              mode="accounting"
-              userRole={user.role}
-            />
-          )}
-          {activeTab === 'tariffs' && (
-            <AccountingTariffsView
-              mode="tariffs"
-              userRole={user.role}
-              simulatorPreset={simulatorPreset}
-              onClearSimulatorPreset={() => setSimulatorPreset(null)}
-            />
-          )}
-          {activeTab === 'pbx' && (
-            <PbxOrganizationView
-              mode="pbx"
-              userRole={user.role}
-              onSitesChanged={loadSites}
-            />
-          )}
-          {activeTab === 'organization' && (
-            <PbxOrganizationView
-              mode="organization"
-              userRole={user.role}
-              onSitesChanged={loadSites}
-              onEnterpriseUpdated={(name) =>
-                setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: name } : prev))
-              }
-            />
-          )}
-          {activeTab === 'reports' && <ReportsAlertsView mode="reports" siteFilter={siteFilter} userRole={user.role} />}
-          {activeTab === 'alerts' && (
-            <ReportsAlertsView
-              mode="alerts"
-              siteFilter={siteFilter}
-              userRole={user.role}
-              onAlertsChanged={refreshOpenAlerts}
-              onNavigateCalls={(preset) => navigateToModule('calls', preset)}
-            />
-          )}
-          {activeTab === 'inspector' && <SmdrInspectorView userRole={user.role} />}
-          {activeTab === 'admin' && (
-            <AdminLinuxView
-              uiTheme={uiTheme ?? FALLBACK_UI_THEME}
-              userRole={user.role}
-              onThemeChange={updateThemeState}
-            />
-          )}
+          <div key={activeTab} className="ui-view-enter">
+            {activeTab === 'dashboard' && (
+              <DashboardView
+                siteFilter={siteFilter}
+                darkMode={darkMode}
+                accentHue={uiTheme.accentHue}
+                userRole={user.role}
+                onNavigate={(t, preset) => navigateToModule(t as NavModuleId, preset)}
+                onAlertsChanged={refreshOpenAlerts}
+              />
+            )}
+            {activeTab === 'calls' && (
+              <CallRecordsView
+                siteFilter={siteFilter}
+                initialFilters={callFilterPreset}
+                onClearInitialFilters={() => setCallFilterPreset(null)}
+              />
+            )}
+            {activeTab === 'accounting' && (
+              <AccountingTariffsView
+                mode="accounting"
+                userRole={user.role}
+              />
+            )}
+            {activeTab === 'tariffs' && (
+              <AccountingTariffsView
+                mode="tariffs"
+                userRole={user.role}
+                simulatorPreset={simulatorPreset}
+                onClearSimulatorPreset={() => setSimulatorPreset(null)}
+              />
+            )}
+            {activeTab === 'pbx' && (
+              <PbxOrganizationView
+                mode="pbx"
+                userRole={user.role}
+                onSitesChanged={loadSites}
+              />
+            )}
+            {activeTab === 'organization' && (
+              <PbxOrganizationView
+                mode="organization"
+                userRole={user.role}
+                onSitesChanged={loadSites}
+                onEnterpriseUpdated={(name) =>
+                  setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: name } : prev))
+                }
+              />
+            )}
+            {activeTab === 'reports' && <ReportsAlertsView mode="reports" siteFilter={siteFilter} userRole={user.role} />}
+            {activeTab === 'alerts' && (
+              <ReportsAlertsView
+                mode="alerts"
+                siteFilter={siteFilter}
+                userRole={user.role}
+                onAlertsChanged={refreshOpenAlerts}
+                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+              />
+            )}
+            {activeTab === 'inspector' && (
+              <SmdrInspectorView userRole={user.role} onAlertsChanged={refreshOpenAlerts} />
+            )}
+            {activeTab === 'admin' && (
+              <AdminLinuxView
+                uiTheme={uiTheme ?? FALLBACK_UI_THEME}
+                userRole={user.role}
+                onThemeChange={updateThemeState}
+                onDatabaseRestored={handleDatabaseRestored}
+              />
+            )}
+          </div>
         </main>
       </div>
     </div>

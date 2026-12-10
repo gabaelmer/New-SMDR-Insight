@@ -64,6 +64,7 @@ interface DashboardViewProps {
   accentHue?: UiThemeSettings['accentHue'];
   userRole?: UserRole;
   onNavigate: (tab: string, preset?: CallFilterPreset) => void;
+  onAlertsChanged?: () => void;
 }
 
 type DateWindow = 'all' | 'today' | '7d' | '30d';
@@ -78,7 +79,14 @@ function getDateWindowRange(windowId: DateWindow): { startDate?: string; endDate
   return { startDate: start.toISOString().slice(0, 10), endDate };
 }
 
-export function DashboardView({ siteFilter, darkMode, accentHue = 'teal', userRole, onNavigate }: DashboardViewProps) {
+export function DashboardView({
+  siteFilter,
+  darkMode,
+  accentHue = 'teal',
+  userRole,
+  onNavigate,
+  onAlertsChanged,
+}: DashboardViewProps) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [volumeMode, setVolumeMode] = useState<'day' | 'hour'>('day');
@@ -122,7 +130,10 @@ export function DashboardView({ siteFilter, darkMode, accentHue = 'teal', userRo
       setSimNotice(
         `Streamed ${res.sentCount} fixed-width SMDR records over TCP port ${data?.simulator.port ?? 11752} (${fragmented ? 'fragmented packet test' : 'standard framing'}).`
       );
-      setTimeout(() => loadDashboard(), 280);
+      setTimeout(() => {
+        loadDashboard();
+        onAlertsChanged?.();
+      }, 280);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Simulator burst failed');
     } finally {

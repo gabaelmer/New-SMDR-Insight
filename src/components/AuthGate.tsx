@@ -192,7 +192,7 @@ export function AuthGate({
 
   return (
     <div className="min-h-screen glass-canvas flex items-center justify-center p-6">
-      <div className={`w-full ${mode === 'bootstrap' ? 'max-w-lg' : 'max-w-md'} glass-panel rounded-2xl p-8`}>
+      <div className={`w-full ${mode === 'bootstrap' ? 'max-w-lg' : 'max-w-md'} glass-panel rounded-2xl p-8 ui-card-enter`}>
         <div className="flex items-center gap-3.5 mb-6">
           <img
             src="/src/assets/images/smdr_app_logo_1796549504432.jpg"
@@ -239,7 +239,7 @@ export function AuthGate({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form key={mode} onSubmit={handleSubmit} className="space-y-4 ui-view-enter">
           {mode === 'bootstrap' && (
             <>
               <div className="glass-subsurface border rounded-xl p-3.5 space-y-3">

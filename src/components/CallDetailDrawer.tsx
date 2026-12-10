@@ -171,12 +171,12 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[4px] flex justify-end"
+      className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[4px] flex justify-end ui-backdrop-enter"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl glass-drawer h-full flex flex-col">
+      <div className="w-full max-w-3xl glass-drawer h-full flex flex-col ui-drawer-enter">
         <div className="px-6 py-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -231,7 +231,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
           ) : loading || !data ? (
             <div className="text-sm text-slate-600 dark:text-slate-400">Loading correlated call record...</div>
           ) : (
-            <>
+            <div key={tab} className="ui-view-enter">
               {tab === 'overview' && (
                 <div className="space-y-5">
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-4 glass-subsurface border rounded-[14px] p-4">
@@ -500,7 +500,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
                   </ol>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       </div>

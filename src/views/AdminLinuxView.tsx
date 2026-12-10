@@ -360,9 +360,10 @@ interface AdminLinuxViewProps {
   uiTheme: UiThemeSettings;
   userRole?: UserRole;
   onThemeChange: (next: UiThemeSettings) => void;
+  onDatabaseRestored?: () => void | Promise<void>;
 }
 
-export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxViewProps) {
+export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRestored }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
   const [subTab, setSubTab] = useState<'users' | 'appearance' | 'backups' | 'linux' | 'commissioning'>('users');
@@ -538,6 +539,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
         `Database restored from "${res.restoredFrom}" (${res.counts.calls.toLocaleString()} call records, ${res.counts.pbxSystems} PBX systems, ${res.counts.users} users). Pre-restore checkpoint saved as ${res.preRestoreFileName}.`
       );
       await loadOverview();
+      await onDatabaseRestored?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Database backup restore failed');
     } finally {
@@ -588,6 +590,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
   async function toggleCommissioning(kind: 'wizard' | 'acceptance', key: string) {
     if (isAuditor) return;
     setErrorMsg('');
+    const previousCommissioning = commissioning;
     const nextState = {
       wizard: kind === 'wizard' ? { ...commissioning.wizard, [key]: !commissioning.wizard[key] } : commissioning.wizard,
       acceptance:
@@ -603,6 +606,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
       });
       setCommissioning(saved);
     } catch (err) {
+      setCommissioning(previousCommissioning);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save commissioning checklist');
     }
   }
@@ -709,7 +713,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
       )}
 
       {subTab === 'users' && (
-        <div className="space-y-5">
+        <div className="space-y-5 ui-view-enter">
           <div className="glass-panel rounded-[18px] overflow-hidden">
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Operator Accounts &amp; Roles
@@ -872,7 +876,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
       )}
 
       {subTab === 'appearance' && (
-        <div className="glass-panel rounded-[18px] p-5 space-y-5">
+        <div className="glass-panel rounded-[18px] p-5 space-y-5 ui-view-enter">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-teal-700 dark:text-teal-300" />
@@ -1031,7 +1035,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
       )}
 
       {subTab === 'backups' && (
-        <div className="space-y-5">
+        <div className="space-y-5 ui-view-enter">
           {/* Services Overview (from runtime services) */}
           <div className="glass-panel rounded-[18px] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
@@ -1341,7 +1345,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
       )}
 
       {subTab === 'linux' && (
-        <div className="space-y-5">
+        <div className="space-y-5 ui-view-enter">
           {/* Live System Doctor */}
           <div className="glass-panel rounded-[18px] p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1489,7 +1493,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange }: AdminLinuxV
         const optionalCount = MIVB_SMDR_GOLDEN_RULES.filter((r) => r.requiredVal === '').length;
 
         return (
-          <div className="space-y-5">
+          <div className="space-y-5 ui-view-enter">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">

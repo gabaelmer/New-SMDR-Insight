@@ -21,6 +21,7 @@ import {
 import { BACKUPS_DIR, db, DB_PATH, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, SPOOL_DIR } from './db.ts';
 import {
   buildReportDataset,
+  escapeCsvCell,
   REPORT_CATALOG,
   REPORT_GROUP_OPTIONS,
   REPORT_GROUP_SET,
@@ -382,10 +383,23 @@ apiRouter.post('/auth/login', (req, res) => {
   if (username.trim().toLowerCase() === 'admin' && passcodeMatches) {
     clearLoginFailures(clientIp, username);
     let adminRow = db
-      .prepare("SELECT id, username, full_name, email, role, department_id FROM users WHERE username = 'admin'")
+      .prepare("SELECT id, username, full_name, email, role, department_id, active FROM users WHERE username = 'admin'")
       .get() as
-      | { id: number; username: string; full_name: string; email: string; role: UserRole; department_id: number | null }
+      | {
+          id: number;
+          username: string;
+          full_name: string;
+          email: string;
+          role: UserRole;
+          department_id: number | null;
+          active: number;
+        }
       | undefined;
+    if (adminRow && !adminRow.active) {
+      recordLoginFailure(clientIp, username);
+      res.status(401).json({ error: 'Invalid credentials or inactive account.' });
+      return;
+    }
     if (!adminRow) {
       const ins = db
         .prepare(
@@ -399,6 +413,7 @@ apiRouter.post('/auth/login', (req, res) => {
         email: 'admin@localhost',
         role: 'Super Administrator',
         department_id: null,
+        active: 1,
       };
     }
     const sessionUser = {
@@ -785,20 +800,71 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   }
 
   const baseWhereSql = baseWhere.join(' AND ');
-  const directionAgg = db
+  const directionAggRows = db
     .prepare(
-      `SELECT COUNT(*) as total,
-              SUM(CASE WHEN lc.direction = 'OUTBOUND' THEN 1 ELSE 0 END) as outbound,
-              SUM(CASE WHEN lc.direction = 'INBOUND' THEN 1 ELSE 0 END) as inbound,
-              SUM(CASE WHEN lc.direction = 'INTERNAL' THEN 1 ELSE 0 END) as internal
+      `SELECT lc.direction as direction,
+              COUNT(*) as count,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answeredCount,
+              COALESCE(SUM(lc.total_duration_sec), 0) as durationSec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as baseCostCentavos,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos,
+              COALESCE(SUM(lc.tax_centavos), 0) as taxCentavos
        FROM logical_calls lc LEFT JOIN employees emp ON emp.id = lc.employee_id
-       WHERE ${baseWhereSql}`
+       WHERE ${baseWhereSql}
+       GROUP BY lc.direction`
     )
-    .get(...baseParams) as { total: number; outbound: number; inbound: number; internal: number };
+    .all(...baseParams) as Array<{
+    direction: string;
+    count: number;
+    answeredCount: number;
+    durationSec: number;
+    baseCostCentavos: number;
+    subscriberChargeCentavos: number;
+    taxCentavos: number;
+  }>;
+
+  const emptyBucket = () => ({
+    count: 0,
+    answeredCount: 0,
+    durationSec: 0,
+    baseCostCentavos: 0,
+    subscriberChargeCentavos: 0,
+    taxCentavos: 0,
+  });
+  const directionSummary = {
+    ALL: emptyBucket(),
+    OUTBOUND: emptyBucket(),
+    INBOUND: emptyBucket(),
+    INTERNAL: emptyBucket(),
+  };
+  for (const row of directionAggRows) {
+    const bucket = {
+      count: Number(row.count ?? 0),
+      answeredCount: Number(row.answeredCount ?? 0),
+      durationSec: Number(row.durationSec ?? 0),
+      baseCostCentavos: Number(row.baseCostCentavos ?? 0),
+      subscriberChargeCentavos: Number(row.subscriberChargeCentavos ?? 0),
+      taxCentavos: Number(row.taxCentavos ?? 0),
+    };
+    directionSummary.ALL.count += bucket.count;
+    directionSummary.ALL.answeredCount += bucket.answeredCount;
+    directionSummary.ALL.durationSec += bucket.durationSec;
+    directionSummary.ALL.baseCostCentavos += bucket.baseCostCentavos;
+    directionSummary.ALL.subscriberChargeCentavos += bucket.subscriberChargeCentavos;
+    directionSummary.ALL.taxCentavos += bucket.taxCentavos;
+    if (row.direction === 'OUTBOUND' || row.direction === 'INBOUND' || row.direction === 'INTERNAL') {
+      directionSummary[row.direction] = bucket;
+    }
+  }
 
   const where = [...baseWhere];
   const params = [...baseParams];
   if (typeof req.query.direction === 'string' && req.query.direction !== 'ALL') {
+    const allowedDirections = new Set(['OUTBOUND', 'INBOUND', 'INTERNAL']);
+    if (!allowedDirections.has(req.query.direction)) {
+      res.status(400).json({ error: 'Invalid direction query parameter' });
+      return;
+    }
     where.push('lc.direction = ?');
     params.push(req.query.direction);
   }
@@ -846,11 +912,12 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     page,
     limit,
     directionCounts: {
-      ALL: directionAgg?.total ?? 0,
-      OUTBOUND: directionAgg?.outbound ?? 0,
-      INBOUND: directionAgg?.inbound ?? 0,
-      INTERNAL: directionAgg?.internal ?? 0,
+      ALL: directionSummary.ALL.count,
+      OUTBOUND: directionSummary.OUTBOUND.count,
+      INBOUND: directionSummary.INBOUND.count,
+      INTERNAL: directionSummary.INTERNAL.count,
     },
+    directionSummary,
   });
 });
 
@@ -5449,3 +5516,294 @@ apiRouter.put('/admin/commissioning', requireAuth, requireRole('System Administr
   logAudit(req.user!.username, 'UPDATE_COMMISSIONING', 'system_settings', 'commissioning_state', 'Updated commissioning and acceptance checklist');
   res.json(next);
 });
+
+const AUDIT_CATEGORY_FILTERS: Record<string, string> = {
+  users: "al.entity_type IN ('users', 'user')",
+  tariffs: "al.entity_type IN ('tariff_plans', 'digit_patterns', 'rate_versions')",
+  accounting: "al.entity_type IN ('billing_periods', 'billing_adjustments', 'logical_calls')",
+  pbx: "al.entity_type IN ('pbx_system', 'smdr_parse_errors', 'simulator')",
+  organization:
+    "al.entity_type IN ('enterprises', 'sites', 'trunk_groups', 'trunks', 'account_codes', 'area_codes', 'employees', 'departments', 'cost_centers', 'extensions')",
+  reports: "al.entity_type IN ('report_jobs', 'report_schedules')",
+  alerts: "al.entity_type IN ('alert_rules', 'alert_events')",
+  system: "al.entity_type IN ('system_settings', 'backup', 'audit_logs')",
+  auth: "(al.entity_type = 'session' OR al.action IN ('LOGIN', 'ADMIN_BOOTSTRAP'))",
+};
+
+function parseAuditQueryFilters(req: Request, res: Response): {
+  contextWhereSql: string;
+  contextParams: unknown[];
+  whereSql: string;
+  params: unknown[];
+  scope: 'all' | 'others' | 'mine';
+  excludeLogins: boolean;
+  category: string;
+  usernameFilter: string;
+} | null {
+  const rawScope = typeof req.query.scope === 'string' && req.query.scope !== '' ? req.query.scope : 'all';
+  if (rawScope !== 'all' && rawScope !== 'others' && rawScope !== 'mine') {
+    res.status(400).json({ error: 'Invalid scope query parameter (expected all, others, or mine)' });
+    return null;
+  }
+  const scope = rawScope as 'all' | 'others' | 'mine';
+
+  const rawCategory =
+    typeof req.query.category === 'string' && req.query.category !== '' ? req.query.category.trim().toLowerCase() : 'all';
+  if (rawCategory !== 'all' && !AUDIT_CATEGORY_FILTERS[rawCategory]) {
+    res.status(400).json({ error: 'Invalid category query parameter' });
+    return null;
+  }
+
+  const startDate = typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
+  if (startDate !== '' && !isValidIsoDate(startDate)) {
+    res.status(400).json({ error: 'Invalid startDate query parameter (expected YYYY-MM-DD)' });
+    return null;
+  }
+  const endDate = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
+  if (endDate !== '' && !isValidIsoDate(endDate)) {
+    res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
+    return null;
+  }
+
+  const contextWhere: string[] = ['1=1'];
+  const contextParams: unknown[] = [];
+  if (startDate !== '') {
+    contextWhere.push('substr(al.created_at, 1, 10) >= ?');
+    contextParams.push(startDate);
+  }
+  if (endDate !== '') {
+    contextWhere.push('substr(al.created_at, 1, 10) <= ?');
+    contextParams.push(endDate);
+  }
+  if (rawCategory !== 'all') {
+    contextWhere.push(AUDIT_CATEGORY_FILTERS[rawCategory]);
+  }
+  if (typeof req.query.search === 'string' && req.query.search.trim() !== '') {
+    const term = `%${req.query.search.trim()}%`;
+    contextWhere.push(
+      "(al.username LIKE ? OR COALESCE(u.full_name, '') LIKE ? OR al.action LIKE ? OR al.entity_type LIKE ? OR COALESCE(al.entity_id, '') LIKE ? OR al.details LIKE ?)"
+    );
+    contextParams.push(term, term, term, term, term, term);
+  }
+
+  const where = [...contextWhere];
+  const params = [...contextParams];
+  const currentUsername = req.user!.username;
+
+  if (scope === 'others') {
+    where.push('LOWER(TRIM(al.username)) != LOWER(TRIM(?))');
+    params.push(currentUsername);
+  } else if (scope === 'mine') {
+    where.push('LOWER(TRIM(al.username)) = LOWER(TRIM(?))');
+    params.push(currentUsername);
+  }
+
+  const usernameFilter = typeof req.query.username === 'string' ? req.query.username.trim() : '';
+  if (usernameFilter !== '' && usernameFilter.toLowerCase() !== 'all') {
+    where.push('LOWER(TRIM(al.username)) = LOWER(TRIM(?))');
+    params.push(usernameFilter);
+  }
+
+  const excludeLogins = req.query.excludeLogins === '1' || req.query.excludeLogins === 'true';
+  if (excludeLogins) {
+    where.push("al.action != 'LOGIN'");
+  }
+
+  return {
+    contextWhereSql: contextWhere.join(' AND '),
+    contextParams,
+    whereSql: where.join(' AND '),
+    params,
+    scope,
+    excludeLogins,
+    category: rawCategory,
+    usernameFilter,
+  };
+}
+
+apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'Auditor'), (req, res) => {
+  let page = 1;
+  if (req.query.page !== undefined && req.query.page !== '') {
+    const parsedPage = parsePositiveInt(req.query.page);
+    if (!parsedPage) {
+      res.status(400).json({ error: 'Invalid page query parameter' });
+      return;
+    }
+    page = parsedPage;
+  }
+  let limit = 30;
+  if (req.query.limit !== undefined && req.query.limit !== '') {
+    const parsedLimit = parsePositiveInt(req.query.limit);
+    if (!parsedLimit) {
+      res.status(400).json({ error: 'Invalid limit query parameter' });
+      return;
+    }
+    limit = Math.min(100, Math.max(10, parsedLimit));
+  }
+  const offset = (page - 1) * limit;
+
+  const filters = parseAuditQueryFilters(req, res);
+  if (!filters) return;
+
+  const currentUsername = req.user!.username;
+  const currentUserNorm = currentUsername.trim().toLowerCase();
+
+  const summaryRow = db
+    .prepare(
+      `SELECT COUNT(*) as totalEvents,
+              COALESCE(SUM(CASE WHEN LOWER(TRIM(al.username)) != LOWER(TRIM(?)) THEN 1 ELSE 0 END), 0) as otherUsersEvents,
+              COALESCE(SUM(CASE WHEN al.action != 'LOGIN' THEN 1 ELSE 0 END), 0) as changeEvents,
+              COALESCE(SUM(CASE WHEN LOWER(TRIM(al.username)) != LOWER(TRIM(?)) AND al.action != 'LOGIN' THEN 1 ELSE 0 END), 0) as otherUsersChangeEvents,
+              COUNT(DISTINCT LOWER(TRIM(al.username))) as distinctActors
+       FROM audit_logs al
+       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+       WHERE ${filters.contextWhereSql}`
+    )
+    .get(currentUsername, currentUsername, ...filters.contextParams) as {
+    totalEvents: number;
+    otherUsersEvents: number;
+    changeEvents: number;
+    otherUsersChangeEvents: number;
+    distinctActors: number;
+  };
+
+  const total = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt
+         FROM audit_logs al
+         LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+         WHERE ${filters.whereSql}`
+      )
+      .get(...filters.params) as { cnt: number }
+  ).cnt;
+
+  const rawItems = db
+    .prepare(
+      `SELECT al.id, al.username, u.full_name as actor_full_name, u.role as actor_role,
+              al.action, al.entity_type, al.entity_id, al.details, al.created_at
+       FROM audit_logs al
+       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+       WHERE ${filters.whereSql}
+       ORDER BY al.created_at DESC, al.id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...filters.params, limit, offset) as Array<{
+    id: number;
+    username: string;
+    actor_full_name: string | null;
+    actor_role: UserRole | null;
+    action: string;
+    entity_type: string;
+    entity_id: string | null;
+    details: string;
+    created_at: string;
+  }>;
+
+  const items = rawItems.map((row) => ({
+    ...row,
+    is_other_user: row.username.trim().toLowerCase() !== currentUserNorm,
+  }));
+
+  const rawActors = db
+    .prepare(
+      `SELECT MIN(TRIM(al.username)) as username,
+              MAX(u.full_name) as fullName,
+              MAX(u.role) as role,
+              COUNT(*) as eventCount
+       FROM audit_logs al
+       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+       GROUP BY LOWER(TRIM(al.username))
+       ORDER BY eventCount DESC, username ASC`
+    )
+    .all() as Array<{
+    username: string;
+    fullName: string | null;
+    role: UserRole | null;
+    eventCount: number;
+  }>;
+
+  const actors = rawActors.map((a) => ({
+    ...a,
+    isOtherUser: a.username.trim().toLowerCase() !== currentUserNorm,
+  }));
+
+  res.json({
+    items,
+    total,
+    page,
+    limit,
+    currentUsername,
+    summary: {
+      totalEvents: Number(summaryRow?.totalEvents ?? 0),
+      otherUsersEvents: Number(summaryRow?.otherUsersEvents ?? 0),
+      changeEvents: Number(summaryRow?.changeEvents ?? 0),
+      otherUsersChangeEvents: Number(summaryRow?.otherUsersChangeEvents ?? 0),
+      distinctActors: Number(summaryRow?.distinctActors ?? 0),
+    },
+    actors,
+  });
+});
+
+apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrator', 'Auditor'), (req, res) => {
+  const filters = parseAuditQueryFilters(req, res);
+  if (!filters) return;
+
+  const currentUserNorm = req.user!.username.trim().toLowerCase();
+  const rows = db
+    .prepare(
+      `SELECT al.id, al.created_at, al.username, u.full_name as actor_full_name, u.role as actor_role,
+              al.action, al.entity_type, al.entity_id, al.details
+       FROM audit_logs al
+       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+       WHERE ${filters.whereSql}
+       ORDER BY al.created_at DESC, al.id DESC
+       LIMIT 5000`
+    )
+    .all(...filters.params) as Array<{
+    id: number;
+    created_at: string;
+    username: string;
+    actor_full_name: string | null;
+    actor_role: string | null;
+    action: string;
+    entity_type: string;
+    entity_id: string | null;
+    details: string;
+  }>;
+
+  const header = ['Event ID', 'Timestamp (UTC)', 'Username', 'Operator Name', 'Role', 'Other User', 'Action', 'Target Type', 'Target ID', 'Details'];
+  const csvLines = [
+    header.map(escapeCsvCell).join(','),
+    ...rows.map((r) =>
+      [
+        r.id,
+        r.created_at,
+        r.username,
+        r.actor_full_name || '',
+        r.actor_role || '',
+        r.username.trim().toLowerCase() !== currentUserNorm ? 'Yes' : 'No',
+        r.action,
+        r.entity_type,
+        r.entity_id || '',
+        r.details,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    ),
+  ];
+
+  logAudit(
+    req.user!.username,
+    'EXPORT_AUDIT_LOGS',
+    'audit_logs',
+    null,
+    `Exported ${rows.length} audit event(s) (scope=${filters.scope}, category=${filters.category}, excludeLogins=${filters.excludeLogins})`
+  );
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="smdr-audit-logs-${stamp}.csv"`);
+  res.send(csvLines.join('\n'));
+});
+

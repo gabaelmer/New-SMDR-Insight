@@ -332,9 +332,16 @@ interface AdminLinuxViewProps {
   userRole?: UserRole;
   onThemeChange: (next: UiThemeSettings) => void;
   onDatabaseRestored?: () => void | Promise<void>;
+  onOpenAuditLogs?: () => void;
 }
 
-export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRestored }: AdminLinuxViewProps) {
+export function AdminLinuxView({
+  uiTheme,
+  userRole,
+  onThemeChange,
+  onDatabaseRestored,
+  onOpenAuditLogs,
+}: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
   const [subTab, setSubTab] = useState<'users' | 'appearance' | 'system' | 'commissioning'>('users');
@@ -1339,8 +1346,17 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
           </div>
 
           <div className="glass-panel rounded-[18px] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
-              Security &amp; Configuration Audit Log
+            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold">Security &amp; Configuration Audit Log</span>
+              {onOpenAuditLogs && (
+                <button
+                  type="button"
+                  onClick={onOpenAuditLogs}
+                  className="glass-btn-secondary px-2.5 py-1 text-xs font-medium whitespace-nowrap"
+                >
+                  Filter &amp; Export Full Log
+                </button>
+              )}
             </div>
             <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
               {data.auditLogs.map((log) => (

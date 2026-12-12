@@ -8,6 +8,7 @@ import {
   Moon,
   Network,
   PhoneCall,
+  ScrollText,
   Settings,
   ShieldAlert,
   Sun,
@@ -22,6 +23,7 @@ import { applyUiThemeToDocument, DEFAULT_CLIENT_UI_THEME, normalizeUiTheme } fro
 import type { CallFilterPreset, SessionUser, UiThemeSettings } from './types/smdr.ts';
 import { AccountingTariffsView } from './views/AccountingTariffsView.tsx';
 import { AdminLinuxView } from './views/AdminLinuxView.tsx';
+import { AuditLogsView } from './views/AuditLogsView.tsx';
 import { CallRecordsView } from './views/CallRecordsView.tsx';
 import { DashboardView } from './views/DashboardView.tsx';
 import { PbxOrganizationView } from './views/PbxOrganizationView.tsx';
@@ -38,6 +40,7 @@ export type NavModuleId =
   | 'reports'
   | 'alerts'
   | 'inspector'
+  | 'audit'
   | 'admin';
 
 const NAV_ITEMS: Array<{ id: NavModuleId; label: string; icon: typeof LayoutDashboard }> = [
@@ -50,6 +53,7 @@ const NAV_ITEMS: Array<{ id: NavModuleId; label: string; icon: typeof LayoutDash
   { id: 'reports', label: 'Reports', icon: FileBarChart2 },
   { id: 'alerts', label: 'Alerts', icon: ShieldAlert },
   { id: 'inspector', label: 'SMDR Inspector', icon: Terminal },
+  { id: 'audit', label: 'Audit Logs', icon: ScrollText },
   { id: 'admin', label: 'Administration', icon: Settings },
 ];
 
@@ -97,7 +101,7 @@ export default function App() {
     if (!user) return;
     const isAdminTabAllowed =
       user.role === 'Super Administrator' || user.role === 'System Administrator' || user.role === 'Auditor';
-    if (activeTab === 'admin' && !isAdminTabAllowed) {
+    if ((activeTab === 'admin' || activeTab === 'audit') && !isAdminTabAllowed) {
       setActiveTab('dashboard');
     }
   }, [user, activeTab]);
@@ -241,7 +245,7 @@ export default function App() {
   }
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
-    if (item.id === 'admin') {
+    if (item.id === 'admin' || item.id === 'audit') {
       return user.role === 'Super Administrator' || user.role === 'System Administrator' || user.role === 'Auditor';
     }
     return true;
@@ -494,12 +498,14 @@ export default function App() {
             {activeTab === 'inspector' && (
               <SmdrInspectorView userRole={user.role} onAlertsChanged={refreshOpenAlerts} />
             )}
+            {activeTab === 'audit' && <AuditLogsView currentUsername={user.username} />}
             {activeTab === 'admin' && (
               <AdminLinuxView
                 uiTheme={uiTheme ?? FALLBACK_UI_THEME}
                 userRole={user.role}
                 onThemeChange={updateThemeState}
                 onDatabaseRestored={handleDatabaseRestored}
+                onOpenAuditLogs={() => setActiveTab('audit')}
               />
             )}
           </div>

@@ -78,3 +78,57 @@ export interface CallRecordRow {
   subscriber_charge_centavos: number;
   tax_centavos: number;
 }
+
+export interface CallDirectionBucket {
+  count: number;
+  answeredCount: number;
+  durationSec: number;
+  baseCostCentavos: number;
+  subscriberChargeCentavos: number;
+  taxCentavos: number;
+}
+
+export interface CallDirectionSummary {
+  ALL: CallDirectionBucket;
+  OUTBOUND: CallDirectionBucket;
+  INBOUND: CallDirectionBucket;
+  INTERNAL: CallDirectionBucket;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  username: string;
+  actor_full_name: string | null;
+  actor_role: UserRole | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  details: string;
+  created_at: string;
+  is_other_user: boolean;
+}
+
+export interface AuditLogActorOption {
+  username: string;
+  fullName: string | null;
+  role: UserRole | null;
+  eventCount: number;
+  isOtherUser: boolean;
+}
+
+export interface AuditLogResponse {
+  items: AuditLogEntry[];
+  total: number;
+  page: number;
+  limit: number;
+  currentUsername: string;
+  summary: {
+    totalEvents: number;
+    otherUsersEvents: number;
+    changeEvents: number;
+    otherUsersChangeEvents: number;
+    distinctActors: number;
+  };
+  actors: AuditLogActorOption[];
+}
+

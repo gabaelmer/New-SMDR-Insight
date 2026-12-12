@@ -1939,7 +1939,250 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('returns Inbound/Outbound/Internal directionSummary in /calls and enforces Audit Logs RBAC, other-user filtering, and CSV export', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    const suffix = Date.now();
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+    const pbxRow = db.prepare('SELECT id FROM pbx_systems ORDER BY id LIMIT 1').get() as { id: number };
+
+    const insertTestUser = (username: string, fullName: string, role: 'Super Administrator' | 'Auditor' | 'Billing Administrator') => {
+      const id = Number(
+        db
+          .prepare(
+            'INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, ?, ?, ?, NULL, ?, 1)'
+          )
+          .run(username, fullName, `${username}@example.com`, role, hashPassword('AuditPass123!')).lastInsertRowid
+      );
+      return {
+        id,
+        token: signToken({
+          id,
+          username,
+          fullName,
+          email: `${username}@example.com`,
+          role,
+          departmentId: null,
+        }),
+      };
+    };
+
+    const superAdmin = insertTestUser(`audit_admin_${suffix}`, 'Primary Audit Admin', 'Super Administrator');
+    const peerAdmin = insertTestUser(`audit_peer_${suffix}`, 'Peer Operator', 'Super Administrator');
+    const auditor = insertTestUser(`audit_auditor_${suffix}`, 'External Auditor', 'Auditor');
+    const billingUser = insertTestUser(`audit_billing_${suffix}`, 'Billing User', 'Billing Administrator');
+
+    const insertedCallIds: number[] = [];
+    const insertedAuditIds: number[] = [];
+
+    try {
+      // Insert controlled INBOUND, OUTBOUND, and INTERNAL calls with a unique search marker
+      const tag = `DIRTAG${suffix}`;
+      const callRows = [
+        {
+          dir: 'INBOUND',
+          dest: 'LOCAL',
+          outcome: 'ANSWERED',
+          dur: 90,
+          base: 0,
+          charge: 0,
+          calling: '09171112222',
+          called: '2101',
+        },
+        {
+          dir: 'OUTBOUND',
+          dest: 'MOBILE',
+          outcome: 'ANSWERED',
+          dur: 120,
+          base: 650,
+          charge: 780,
+          calling: '2101',
+          called: '09173334444',
+        },
+        {
+          dir: 'INTERNAL',
+          dest: 'PRIVATE_NETWORK',
+          outcome: 'UNANSWERED',
+          dur: 15,
+          base: 0,
+          charge: 0,
+          calling: '2101',
+          called: '2102',
+        },
+      ];
+
+      for (let i = 0; i < callRows.length; i++) {
+        const r = callRows[i];
+        const ins = db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, started_at, ended_at,
+              total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+              billing_status, calling_party, called_party, dialed_digits, normalized_number,
+              base_cost_centavos, subscriber_charge_centavos, tax_centavos, call_identifier
+            ) VALUES (?, ?, ?, '2026-12-10T10:00:00Z', '2026-12-10T10:02:00Z', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+          )
+          .run(
+            `dir-test-${suffix}-${i}`,
+            pbxRow.id,
+            siteRow.id,
+            r.dur,
+            r.dur,
+            r.dir,
+            r.dest,
+            r.outcome,
+            r.charge > 0 ? 'RATED' : 'FREE',
+            r.calling,
+            r.called,
+            r.called,
+            r.called,
+            r.base,
+            r.charge,
+            `${tag}-${i}`
+          );
+        insertedCallIds.push(Number(ins.lastInsertRowid));
+      }
+
+      // 1. Call Records directionSummary aggregates INBOUND, OUTBOUND, INTERNAL across active filters
+      const callsRes = await fetch(`${baseUrl}/calls?search=${encodeURIComponent(tag)}&direction=OUTBOUND`, {
+        headers: { Authorization: `Bearer ${superAdmin.token}` },
+      });
+      expect(callsRes.status).toBe(200);
+      const callsJson = (await callsRes.json()) as {
+        total: number;
+        items: Array<{ direction: string }>;
+        directionCounts: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number };
+        directionSummary: {
+          ALL: { count: number; answeredCount: number; durationSec: number; subscriberChargeCentavos: number };
+          INBOUND: { count: number; answeredCount: number; durationSec: number; subscriberChargeCentavos: number };
+          OUTBOUND: { count: number; answeredCount: number; durationSec: number; baseCostCentavos: number; subscriberChargeCentavos: number };
+          INTERNAL: { count: number; answeredCount: number; durationSec: number; subscriberChargeCentavos: number };
+        };
+      };
+      expect(callsJson.total).toBe(1);
+      expect(callsJson.items.every((c) => c.direction === 'OUTBOUND')).toBe(true);
+      expect(callsJson.directionSummary.ALL.count).toBe(3);
+      expect(callsJson.directionSummary.ALL.answeredCount).toBe(2);
+      expect(callsJson.directionSummary.ALL.durationSec).toBe(225);
+      expect(callsJson.directionSummary.INBOUND.count).toBe(1);
+      expect(callsJson.directionSummary.INBOUND.durationSec).toBe(90);
+      expect(callsJson.directionSummary.OUTBOUND.count).toBe(1);
+      expect(callsJson.directionSummary.OUTBOUND.baseCostCentavos).toBe(650);
+      expect(callsJson.directionSummary.OUTBOUND.subscriberChargeCentavos).toBe(780);
+      expect(callsJson.directionSummary.INTERNAL.count).toBe(1);
+      expect(callsJson.directionSummary.INTERNAL.answeredCount).toBe(0);
+      expect(callsJson.directionSummary.INTERNAL.durationSec).toBe(15);
+
+      const badDirRes = await fetch(`${baseUrl}/calls?direction=INVALID_DIR`, {
+        headers: { Authorization: `Bearer ${superAdmin.token}` },
+      });
+      expect(badDirRes.status).toBe(400);
+
+      // 2. Audit Logs RBAC enforcement
+      const billingAuditRes = await fetch(`${baseUrl}/audit-logs`, {
+        headers: { Authorization: `Bearer ${billingUser.token}` },
+      });
+      expect(billingAuditRes.status).toBe(403);
+
+      const auditorRes = await fetch(`${baseUrl}/audit-logs`, {
+        headers: { Authorization: `Bearer ${auditor.token}` },
+      });
+      expect(auditorRes.status).toBe(200);
+
+      // 3. Seed audit entries from superAdmin & peerAdmin (including LOGIN and formula-prefixed detail for export test)
+      const insAudit = db.prepare(
+        "INSERT INTO audit_logs (username, action, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, '2026-12-10 08:15:00')"
+      );
+      insertedAuditIds.push(
+        Number(insAudit.run(`audit_admin_${suffix}`, 'LOGIN', 'session', String(superAdmin.id), `Self sign-in ${suffix}`).lastInsertRowid),
+        Number(insAudit.run(`audit_admin_${suffix}`, 'UPDATE_ENTERPRISE', 'enterprises', '1', `Self config change ${suffix}`).lastInsertRowid),
+        Number(insAudit.run(`audit_peer_${suffix}`, 'LOGIN', 'session', String(peerAdmin.id), `Peer sign-in ${suffix}`).lastInsertRowid),
+        Number(insAudit.run(`audit_peer_${suffix}`, 'CREATE_TARIFF_PLAN', 'tariff_plans', '99', `=SUM(1,2) Peer tariff change ${suffix}`).lastInsertRowid)
+      );
+
+      // scope=others returns only peerAdmin rows (none from superAdmin)
+      const othersRes = await fetch(
+        `${baseUrl}/audit-logs?scope=others&search=${encodeURIComponent(String(suffix))}&startDate=2026-12-10&endDate=2026-12-10`,
+        { headers: { Authorization: `Bearer ${superAdmin.token}` } }
+      );
+      expect(othersRes.status).toBe(200);
+      const othersJson = (await othersRes.json()) as {
+        total: number;
+        currentUsername: string;
+        items: Array<{ username: string; actor_full_name: string | null; is_other_user: boolean; action: string }>;
+        summary: { totalEvents: number; otherUsersEvents: number; changeEvents: number; otherUsersChangeEvents: number };
+      };
+      expect(othersJson.currentUsername).toBe(`audit_admin_${suffix}`);
+      expect(othersJson.total).toBe(2);
+      expect(othersJson.items.every((item) => item.username === `audit_peer_${suffix}` && item.is_other_user)).toBe(true);
+      expect(othersJson.items[0].actor_full_name).toBe('Peer Operator');
+      expect(othersJson.summary.totalEvents).toBe(4);
+      expect(othersJson.summary.otherUsersEvents).toBe(2);
+      expect(othersJson.summary.changeEvents).toBe(2);
+      expect(othersJson.summary.otherUsersChangeEvents).toBe(1);
+
+      // excludeLogins + category=tariffs isolates only the tariff change by peerAdmin
+      const changesOnlyRes = await fetch(
+        `${baseUrl}/audit-logs?scope=others&excludeLogins=1&category=tariffs&search=${encodeURIComponent(String(suffix))}`,
+        { headers: { Authorization: `Bearer ${superAdmin.token}` } }
+      );
+      expect(changesOnlyRes.status).toBe(200);
+      const changesOnlyJson = (await changesOnlyRes.json()) as {
+        total: number;
+        items: Array<{ action: string }>;
+      };
+      expect(changesOnlyJson.total).toBe(1);
+      expect(changesOnlyJson.items[0].action).toBe('CREATE_TARIFF_PLAN');
+
+      // Invalid audit filter values reject with 400
+      const badScopeRes = await fetch(`${baseUrl}/audit-logs?scope=unknown`, {
+        headers: { Authorization: `Bearer ${superAdmin.token}` },
+      });
+      expect(badScopeRes.status).toBe(400);
+
+      const badDateAuditRes = await fetch(`${baseUrl}/audit-logs?startDate=2026-02-30`, {
+        headers: { Authorization: `Bearer ${superAdmin.token}` },
+      });
+      expect(badDateAuditRes.status).toBe(400);
+
+      // Export CSV neutralizes leading '=' formulas and writes an EXPORT_AUDIT_LOGS entry
+      const exportRes = await fetch(
+        `${baseUrl}/audit-logs/export?scope=others&excludeLogins=1&search=${encodeURIComponent(String(suffix))}`,
+        { headers: { Authorization: `Bearer ${superAdmin.token}` } }
+      );
+      expect(exportRes.status).toBe(200);
+      expect(exportRes.headers.get('content-type')).toContain('text/csv');
+      const csvText = await exportRes.text();
+      expect(csvText).toContain('CREATE_TARIFF_PLAN');
+      expect(csvText).toContain(`'=SUM(1,2) Peer tariff change ${suffix}`);
+
+      const exportLogged = db
+        .prepare("SELECT id FROM audit_logs WHERE username = ? AND action = 'EXPORT_AUDIT_LOGS' ORDER BY id DESC LIMIT 1")
+        .get(`audit_admin_${suffix}`) as { id: number } | undefined;
+      expect(exportLogged?.id).toBeGreaterThan(0);
+      if (exportLogged) insertedAuditIds.push(exportLogged.id);
+    } finally {
+      for (const id of insertedAuditIds) {
+        db.prepare('DELETE FROM audit_logs WHERE id = ?').run(id);
+      }
+      for (const id of insertedCallIds) {
+        db.prepare('DELETE FROM logical_calls WHERE id = ?').run(id);
+      }
+      for (const u of [superAdmin.id, peerAdmin.id, auditor.id, billingUser.id]) {
+        db.prepare('DELETE FROM users WHERE id = ?').run(u);
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
+
 
 
 

@@ -155,7 +155,8 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'acct':
       return {
         label: 'Account code',
-        sqlExpr: "COALESCE(NULLIF(TRIM(lc.account_code), ''), 'None')",
+        sqlExpr:
+          "CASE WHEN NULLIF(TRIM(lc.account_code), '') IS NULL THEN 'None' WHEN ac.description IS NOT NULL AND TRIM(ac.description) != '' THEN TRIM(lc.account_code) || ' — ' || ac.description ELSE TRIM(lc.account_code) END",
         ascSort: false,
       };
     case 'div':
@@ -371,6 +372,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+       LEFT JOIN account_codes ac ON LOWER(TRIM(ac.code)) = LOWER(TRIM(lc.account_code))
        WHERE ${whereSql}
        GROUP BY group_key
        ORDER BY ${orderClause}`
@@ -489,6 +491,8 @@ export async function writeReportExportFile(params: {
       const accentHex = ACCENT_HEX_MAP[theme.accentHue]?.primary ?? '#0f766e';
       doc.pipe(stream);
 
+      const pdfSafeText = (val: unknown): string => String(val ?? '').replace(/₱/g, 'PHP ');
+
       const margin = 32;
       const usableWidth = doc.page.width - margin * 2;
       const colCount = Math.max(1, dataset.columns.length);
@@ -496,7 +500,7 @@ export async function writeReportExportFile(params: {
       const weights = dataset.columns.map((col, idx) => {
         let maxLen = col.length;
         for (let r = 0; r < Math.min(allExportRows.length, 40); r++) {
-          const valLen = String(allExportRows[r]?.[idx] ?? '').length;
+          const valLen = pdfSafeText(allExportRows[r]?.[idx] ?? '').length;
           if (valLen > maxLen) maxLen = valLen;
         }
         return Math.min(28, Math.max(7, maxLen));
@@ -563,7 +567,7 @@ export async function writeReportExportFile(params: {
           }
           doc.font('Helvetica').fontSize(fontSize).fillColor('#334155');
           row.slice(0, colCount).forEach((cell, i) => {
-            doc.text(String(cell), colOffsets[i] + 3, y + 2, {
+            doc.text(pdfSafeText(cell), colOffsets[i] + 3, y + 2, {
               width: Math.max(20, colWidths[i] - 6),
               height: rowHeight - 2,
               ellipsis: true,
@@ -587,7 +591,7 @@ export async function writeReportExportFile(params: {
           y += 3;
           doc.font('Helvetica-Bold').fontSize(fontSize).fillColor('#0f172a');
           dataset.footer.slice(0, colCount).forEach((cell, i) => {
-            doc.text(String(cell), colOffsets[i] + 3, y + 2, {
+            doc.text(pdfSafeText(cell), colOffsets[i] + 3, y + 2, {
               width: Math.max(20, colWidths[i] - 6),
               height: rowHeight - 2,
               ellipsis: true,

@@ -18,8 +18,8 @@ import {
   signToken,
   verifyPassword,
 } from '../src/server/auth.ts';
-import { db, initSchema, openVerifiedDatabase } from '../src/server/db.ts';
-import { buildReportDataset, escapeCsvCell } from '../src/server/reports.ts';
+import { db, initSchema, openVerifiedDatabase, REPORTS_DIR } from '../src/server/db.ts';
+import { buildReportDataset, escapeCsvCell, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
@@ -554,7 +554,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
           smdrPort: 1753,
           systemId: '003',
           softwareVersion: '10.7',
-          parserProfile: 'level2_207',
+          parserProfile: 'auto',
           timezone: 'Asia/Manila',
           homeAreaCode: '032',
           trunkAccessCode: '9',
@@ -576,21 +576,65 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
           name: string;
           site_name: string;
           site_timezone: string;
+          parser_profile: string;
           initial_reconnect_sec: number;
           max_reconnect_sec: number;
           collection_enabled: number;
         }>;
+        profiles: Array<{ code: string; name: string; recordLength: number }>;
         coverage: Record<number, Array<{ date: string; hours: Array<{ hour: number; count: number; state: string }> }>>;
       };
+      expect(pbxListJson.profiles[0]?.code).toBe('auto');
       const updatedController = pbxListJson.controllers.find((c) => c.id === createdPbxSite.pbxId);
       expect(updatedController?.name).toBe('MiVB-CEB-Updated');
       expect(updatedController?.site_name).toBe('Cebu South Branch');
       expect(updatedController?.site_timezone).toBe('Asia/Manila');
+      expect(updatedController?.parser_profile).toBe('auto');
       expect(updatedController?.initial_reconnect_sec).toBe(8);
       expect(updatedController?.max_reconnect_sec).toBe(120);
       expect(updatedController?.collection_enabled).toBe(0);
       expect(pbxListJson.coverage[createdPbxSite.pbxId]?.length).toBe(7);
       expect(pbxListJson.coverage[createdPbxSite.pbxId]?.[0]?.hours.length).toBe(24);
+
+      // Verify auto-detection on mixed 90, 101, 169, and 207-char SMDR import lines
+      const mixedLines = [
+        encodeFixedWidthRecord('standard_90', {
+          date: '12/06', start_time: '08:10', duration: '00:01:30', calling_party: '3001',
+          time_to_answer: '002', called_party: 'T001', completion_status: 'A', dialed_digits: '09175551001',
+          system_id: '003',
+        }),
+        encodeFixedWidthRecord('extended_101', {
+          date: '12/06', start_time: '08:12', duration: '00:02:00', calling_party: '3002',
+          time_to_answer: '0003', called_party: 'T001', completion_status: 'A', dialed_digits: '09175551002',
+          system_id: '003',
+        }),
+        encodeFixedWidthRecord('level1_169', {
+          date: '12/06', start_time: '08:15:10', duration: '00:01:45', calling_party: '3003',
+          time_to_answer: '0004', called_party: 'T001', completion_status: 'A', dialed_digits: '09175551003',
+          system_id: '003', call_identifier: 'CEB10001',
+        }),
+        encodeFixedWidthRecord('level2_207', {
+          date: '12/06', start_time: '08:18:20', duration: '00:03:00', calling_party: '3004',
+          time_to_answer: '0002', called_party: 'T001', completion_status: 'A', dialed_digits: '09175551004',
+          system_id: '003', call_identifier: 'CEB10002', calling_location: 'CEB-FL1',
+        }),
+      ].join('\n');
+
+      const mixedImportRes = await fetch(`${baseUrl}/smdr/import`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pbxId: createdPbxSite.pbxId, content: mixedLines }),
+      });
+      expect(mixedImportRes.status).toBe(200);
+      const mixedImportJson = (await mixedImportRes.json()) as { imported: number; quarantined: number };
+      expect(mixedImportJson.imported).toBe(4);
+      expect(mixedImportJson.quarantined).toBe(0);
+      const detectedProfiles = (
+        db
+          .prepare('SELECT detected_profile FROM raw_smdr_records WHERE pbx_id = ? ORDER BY id ASC')
+          .all(createdPbxSite.pbxId) as Array<{ detected_profile: string }>
+      ).map((r) => r.detected_profile);
+      expect(detectedProfiles).toEqual(['standard_90', 'extended_101', 'level1_169', 'level2_207']);
 
       // Reports endpoints: 25-report catalog, dynamic groupBy preview/export, and report schedule persistence
       const repCatalogRes = await fetch(`${baseUrl}/reports/catalog`, {
@@ -892,5 +936,1010 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
       recovered.close();
     }
   });
+
+  it('configures SIP trunk groups, SMDR trunk mappings, and account codes with RBAC and open-call synchronization', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, () => resolve(s));
+    });
+
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+      const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+      const getOrCreateTestUser = (
+        username: string,
+        fullName: string,
+        email: string,
+        role: 'System Administrator' | 'Billing Administrator' | 'Report Viewer'
+      ) => {
+        const existing = db
+          .prepare(
+            'SELECT id, username, full_name as fullName, email, role, department_id as departmentId FROM users WHERE role = ? AND active = 1 LIMIT 1'
+          )
+          .get(role) as
+          | {
+              id: number;
+              username: string;
+              fullName: string;
+              email: string;
+              role: 'System Administrator' | 'Billing Administrator' | 'Report Viewer';
+              departmentId: number | null;
+            }
+          | undefined;
+        if (existing) return existing;
+        const id = Number(
+          db
+            .prepare(
+              'INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, ?, ?, ?, NULL, ?, 1)'
+            )
+            .run(username, fullName, email, role, hashPassword('TestPass123!')).lastInsertRowid
+        );
+        return { id, username, fullName, email, role, departmentId: null };
+      };
+
+      const adminToken = signToken(
+        getOrCreateTestUser('sys_admin_test', 'System Admin Test', 'sysadmin@example.com', 'System Administrator')
+      );
+      const billingToken = signToken(
+        getOrCreateTestUser('bill_admin_test', 'Billing Admin Test', 'billing@example.com', 'Billing Administrator')
+      );
+      const viewerToken = signToken(
+        getOrCreateTestUser('viewer_ro_test', 'Viewer User', 'viewer@example.com', 'Report Viewer')
+      );
+
+      const pbxRow = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+      const planRow = db.prepare('SELECT id FROM tariff_plans ORDER BY id ASC LIMIT 1').get() as { id: number };
+      const ccRow = db.prepare('SELECT id FROM cost_centers ORDER BY id ASC LIMIT 1').get() as { id: number };
+
+      // 1. RBAC checks: viewer cannot create trunk groups, trunks, or account codes; billing cannot mutate trunk topology
+      const viewerTgRes = await fetch(`${baseUrl}/organization/trunk-groups`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${viewerToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pbxId: pbxRow.id, groupCode: 'TG50', name: 'Blocked SIP', trunkType: 'public' }),
+      });
+      expect(viewerTgRes.status).toBe(403);
+
+      const billingTgRes = await fetch(`${baseUrl}/organization/trunk-groups`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${billingToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pbxId: pbxRow.id, groupCode: 'TG50', name: 'Blocked SIP', trunkType: 'public' }),
+      });
+      expect(billingTgRes.status).toBe(403);
+
+      // 2. Create & Update SIP Trunk Group with carrier SBC metadata
+      const createTgRes = await fetch(`${baseUrl}/organization/trunk-groups`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pbxId: pbxRow.id,
+          groupCode: 'tg88',
+          name: 'Carrier SIP Primary Route',
+          trunkType: 'public',
+          tariffPlanId: planRow.id,
+          sipHost: '10.88.1.5:5061',
+          pilotDid: '0288881000',
+          channelCount: 60,
+          transport: 'TLS',
+          notes: 'Primary TLS SIP Trunk',
+        }),
+      });
+      expect(createTgRes.status).toBe(201);
+      const createdTg = (await createTgRes.json()) as { id: number };
+
+      // Duplicate group code returns 409
+      const dupTgRes = await fetch(`${baseUrl}/organization/trunk-groups`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pbxId: pbxRow.id,
+          groupCode: 'TG88',
+          name: 'Duplicate SIP',
+          trunkType: 'public',
+        }),
+      });
+      expect(dupTgRes.status).toBe(409);
+
+      // 3. Detect unmapped SMDR trunk identifier in open-period call and map it cleanly
+      const openCallId = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+              direction, destination_type, outcome, billing_status, calling_party, called_party,
+              dialed_digits, normalized_number, trunk_identifier, trunk_group_id, account_code
+            ) VALUES ('TEST-SIP-SYNC-1', ?, 1, '2026-12-10T10:00:00Z', '2026-12-10T10:02:00Z', 120, 120,
+              'OUTBOUND', 'NDD', 'ANSWERED', 'RATED', '2001', 'T088', '0325551234', '0325551234', 'T088', NULL, 'AC-900')`
+          )
+          .run(pbxRow.id).lastInsertRowid
+      );
+
+      const orgBeforeMap = await fetch(`${baseUrl}/organization`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(orgBeforeMap.status).toBe(200);
+      const orgBeforeJson = (await orgBeforeMap.json()) as {
+        unmappedTrunks: Array<{ trunk_identifier: string; call_count: number }>;
+      };
+      expect(orgBeforeJson.unmappedTrunks.some((u) => u.trunk_identifier === 'T088')).toBe(true);
+
+      const createTrunkRes = await fetch(`${baseUrl}/organization/trunks`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pbxId: pbxRow.id,
+          trunkGroupId: createdTg.id,
+          trunkIdentifier: 't088',
+          description: 'SIP SBC Channel 88',
+        }),
+      });
+      expect(createTrunkRes.status).toBe(201);
+      const createdTrunk = (await createTrunkRes.json()) as { id: number; syncedCalls: number };
+      expect(createdTrunk.syncedCalls).toBe(1);
+
+      const linkedCall = db.prepare('SELECT trunk_group_id FROM logical_calls WHERE id = ?').get(openCallId) as {
+        trunk_group_id: number | null;
+      };
+      expect(linkedCall.trunk_group_id).toBe(createdTg.id);
+
+      // Verify update to trunk group (SIP host / transport) persists and updates org listing
+      const updateTgRes = await fetch(`${baseUrl}/organization/trunk-groups/${createdTg.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pbxId: pbxRow.id,
+          groupCode: 'TG88',
+          name: 'Carrier SIP Primary Updated',
+          trunkType: 'public',
+          tariffPlanId: planRow.id,
+          sipHost: '10.88.1.99:5060',
+          pilotDid: '0288881999',
+          channelCount: 120,
+          transport: 'UDP',
+          notes: 'Updated SIP trunk config',
+        }),
+      });
+      expect(updateTgRes.status).toBe(200);
+
+      // 4. Billing Administrator can create/edit/delete Project & Account Codes
+      const createAcRes = await fetch(`${baseUrl}/organization/account-codes`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${billingToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: 'AC-900',
+          description: 'SIP Migration Rollout',
+          costCenterId: ccRow.id,
+          billable: true,
+        }),
+      });
+      expect(createAcRes.status).toBe(201);
+      const createdAc = (await createAcRes.json()) as { id: number };
+
+      const updateAcRes = await fetch(`${baseUrl}/organization/account-codes/${createdAc.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${billingToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: 'AC-900',
+          description: 'SIP Migration Rollout Phase 2',
+          costCenterId: ccRow.id,
+          billable: false,
+        }),
+      });
+      expect(updateAcRes.status).toBe(200);
+
+      const orgAfterRes = await fetch(`${baseUrl}/organization`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const orgAfterJson = (await orgAfterRes.json()) as {
+        trunkGroups: Array<{ id: number; group_code: string; sip_host: string; channel_count: number; trunk_count: number }>;
+        trunks: Array<{ id: number; trunk_identifier: string; trunk_group_id: number | null }>;
+        unmappedTrunks: Array<{ trunk_identifier: string }>;
+        accountCodes: Array<{ id: number; code: string; description: string; billable: number }>;
+      };
+
+      const tgItem = orgAfterJson.trunkGroups.find((g) => g.id === createdTg.id);
+      expect(tgItem?.sip_host).toBe('10.88.1.99:5060');
+      expect(tgItem?.channel_count).toBe(120);
+      expect(tgItem?.trunk_count).toBe(1);
+      expect(orgAfterJson.trunks.some((t) => t.id === createdTrunk.id && t.trunk_identifier === 'T088')).toBe(true);
+      expect(orgAfterJson.unmappedTrunks.some((u) => u.trunk_identifier === 'T088')).toBe(false);
+      const acItem = orgAfterJson.accountCodes.find((a) => a.id === createdAc.id);
+      expect(acItem?.description).toBe('SIP Migration Rollout Phase 2');
+      expect(acItem?.billable).toBe(0);
+
+      // 5. Clean up / verify foreign-key-safe deletions
+      const delAcRes = await fetch(`${baseUrl}/organization/account-codes/${createdAc.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${billingToken}` },
+      });
+      expect(delAcRes.status).toBe(200);
+
+      const delTrunkRes = await fetch(`${baseUrl}/organization/trunks/${createdTrunk.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(delTrunkRes.status).toBe(200);
+
+      const delTgRes = await fetch(`${baseUrl}/organization/trunk-groups/${createdTg.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(delTgRes.status).toBe(200);
+
+      const callAfterDel = db.prepare('SELECT trunk_group_id FROM logical_calls WHERE id = ?').get(openCallId) as {
+        trunk_group_id: number | null;
+      };
+      expect(callAfterDel.trunk_group_id).toBeNull();
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(openCallId);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('detects unmapped SMDR account codes from captured calls, syncs cost center assignments, and supports Super Admin + Dept/Cost Center/Ext CRUD', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    try {
+      const getOrCreateRoleUser = (
+        username: string,
+        fullName: string,
+        email: string,
+        role: 'Super Administrator' | 'System Administrator'
+      ) => {
+        const existing = db
+          .prepare('SELECT id, username, full_name as fullName, email, role, department_id as departmentId FROM users WHERE username = ?')
+          .get(username) as
+          | {
+              id: number;
+              username: string;
+              fullName: string;
+              email: string;
+              role: 'Super Administrator' | 'System Administrator';
+              departmentId: number | null;
+            }
+          | undefined;
+        if (existing) return existing;
+        const id = Number(
+          db
+            .prepare(
+              'INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, ?, ?, ?, NULL, ?, 1)'
+            )
+            .run(username, fullName, email, role, hashPassword('TestPass123!')).lastInsertRowid
+        );
+        return { id, username, fullName, email, role, departmentId: null };
+      };
+
+      const superUser = getOrCreateRoleUser('sec_superadmin', 'Primary Super Admin', 'super1@smdr.local', 'Super Administrator');
+      const sysUser = getOrCreateRoleUser('sec_sysadmin', 'System Admin Operator', 'sys@smdr.local', 'System Administrator');
+      const superToken = signToken(superUser);
+      const sysToken = signToken(sysUser);
+
+      // 1. Super Administrator can create another Super Administrator; System Administrator cannot
+      const nonSuperCreate = await fetch(`${baseUrl}/admin/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'blocked_super',
+          fullName: 'Blocked Super',
+          email: 'blocked@smdr.local',
+          role: 'Super Administrator',
+          password: 'SuperUser!123',
+        }),
+      });
+      expect(nonSuperCreate.status).toBe(403);
+
+      const uniqueSuffix = Date.now().toString().slice(-6);
+      const createdSuperRes = await fetch(`${baseUrl}/admin/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: `co_super_${uniqueSuffix}`,
+          fullName: 'Co Super Administrator',
+          email: `cosuper_${uniqueSuffix}@smdr.local`,
+          role: 'Super Administrator',
+          password: 'CoSuperAdmin!123',
+        }),
+      });
+      expect(createdSuperRes.status).toBe(201);
+      const createdSuper = (await createdSuperRes.json()) as { id: number };
+      const createdRow = db.prepare('SELECT role, active FROM users WHERE id = ?').get(createdSuper.id) as {
+        role: string;
+        active: number;
+      };
+      expect(createdRow.role).toBe('Super Administrator');
+      expect(createdRow.active).toBe(1);
+
+      // Self-deactivation and last active Super Admin deactivation protection
+      const selfToggleRes = await fetch(`${baseUrl}/admin/users/${superUser.id}/toggle`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${superToken}` },
+      });
+      expect(selfToggleRes.status).toBe(409);
+
+      // 2. Department & Cost Center full CRUD + Extension assignment history
+      const siteRow = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+      const pbxRow = db.prepare('SELECT id FROM pbx_systems ORDER BY id LIMIT 1').get() as { id: number };
+
+      const createDeptRes = await fetch(`${baseUrl}/organization/departments`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          siteId: siteRow.id,
+          name: `Legal Ops ${uniqueSuffix}`,
+          division: 'Corporate',
+          costCenterCode: `CC-${uniqueSuffix}`,
+        }),
+      });
+      expect(createDeptRes.status).toBe(201);
+      const { id: deptId } = (await createDeptRes.json()) as { id: number };
+
+      const updateDeptRes = await fetch(`${baseUrl}/organization/departments/${deptId}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          siteId: siteRow.id,
+          name: `Legal & Compliance ${uniqueSuffix}`,
+          division: 'Governance',
+          costCenterCode: `CC-${uniqueSuffix}`,
+        }),
+      });
+      expect(updateDeptRes.status).toBe(200);
+
+      const createCcRes = await fetch(`${baseUrl}/organization/cost-centers`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: `CC-PROJ-${uniqueSuffix}`,
+          name: 'Special Project Center',
+          departmentId: deptId,
+        }),
+      });
+      expect(createCcRes.status).toBe(201);
+      const { id: customCcId } = (await createCcRes.json()) as { id: number };
+
+      const empRes = await fetch(`${baseUrl}/organization/employees`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employeeCode: `EMP-${uniqueSuffix}`,
+          fullName: 'Rafael Mendoza',
+          email: `rafael_${uniqueSuffix}@company.ph`,
+          departmentId: deptId,
+          siteId: siteRow.id,
+        }),
+      });
+      expect(empRes.status).toBe(201);
+      const { id: empId } = (await empRes.json()) as { id: number };
+
+      const extRes = await fetch(`${baseUrl}/organization/extensions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pbxId: pbxRow.id,
+          extensionNumber: `8${uniqueSuffix.slice(-3)}`,
+          label: 'Legal Desk',
+          extensionType: 'station',
+        }),
+      });
+      expect(extRes.status).toBe(201);
+      const { id: extId } = (await extRes.json()) as { id: number };
+
+      const assignExtRes = await fetch(`${baseUrl}/organization/extensions/${extId}/assign`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ employeeId: empId }),
+      });
+      expect(assignExtRes.status).toBe(200);
+
+      const unassignExtRes = await fetch(`${baseUrl}/organization/extensions/${extId}/unassign`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      expect(unassignExtRes.status).toBe(200);
+
+      // 3. Unmapped Account Code detection from open-period call -> configure -> syncs cost_center_id
+      const detectedAc = `AC-DET-${uniqueSuffix}`;
+      const callId = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+              direction, destination_type, outcome, billing_status, calling_party, called_party,
+              dialed_digits, normalized_number, account_code, cost_center_id
+            ) VALUES (?, ?, ?, '2026-12-10T11:00:00Z', '2026-12-10T11:01:00Z', 60, 60,
+              'OUTBOUND', 'LOCAL', 'ANSWERED', 'RATED', '2001', '988881111', '88881111', '88881111', ?, NULL)`
+          )
+          .run(`DET-AC-${uniqueSuffix}`, pbxRow.id, siteRow.id, detectedAc).lastInsertRowid
+      );
+
+      const orgBefore = (await (
+        await fetch(`${baseUrl}/organization`, { headers: { Authorization: `Bearer ${sysToken}` } })
+      ).json()) as {
+        unmappedAccountCodes: Array<{ code: string; call_count: number }>;
+      };
+      expect(orgBefore.unmappedAccountCodes.some((u) => u.code === detectedAc && u.call_count >= 1)).toBe(true);
+
+      const mapAcRes = await fetch(`${baseUrl}/organization/account-codes`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: detectedAc,
+          description: 'Detected Client Code',
+          costCenterId: customCcId,
+          billable: true,
+        }),
+      });
+      expect(mapAcRes.status).toBe(201);
+      const mapAcJson = (await mapAcRes.json()) as { id: number; syncedCalls: number };
+      expect(mapAcJson.syncedCalls).toBe(1);
+
+      const updatedCall = db.prepare('SELECT cost_center_id FROM logical_calls WHERE id = ?').get(callId) as {
+        cost_center_id: number | null;
+      };
+      expect(updatedCall.cost_center_id).toBe(customCcId);
+
+      const orgAfter = (await (
+        await fetch(`${baseUrl}/organization`, { headers: { Authorization: `Bearer ${sysToken}` } })
+      ).json()) as {
+        unmappedAccountCodes: Array<{ code: string }>;
+      };
+      expect(orgAfter.unmappedAccountCodes.some((u) => u.code === detectedAc)).toBe(false);
+
+      // Clearing cost center back to null syncs open calls back to NULL
+      const unassignAcRes = await fetch(`${baseUrl}/organization/account-codes/${mapAcJson.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: detectedAc,
+          description: 'Detected Client Code',
+          costCenterId: null,
+          billable: true,
+        }),
+      });
+      expect(unassignAcRes.status).toBe(200);
+      const unassignAcJson = (await unassignAcRes.json()) as { ok: boolean; syncedCalls: number };
+      expect(unassignAcJson.syncedCalls).toBe(1);
+      const clearedCall = db.prepare('SELECT cost_center_id FROM logical_calls WHERE id = ?').get(callId) as {
+        cost_center_id: number | null;
+      };
+      expect(clearedCall.cost_center_id).toBeNull();
+
+      // Linking an unlinked standalone cost center during department edit succeeds
+      const standaloneCcRes = await fetch(`${baseUrl}/organization/cost-centers`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: `CC-UNL-${uniqueSuffix}`,
+          name: 'Unlinked Pool',
+          departmentId: null,
+        }),
+      });
+      expect(standaloneCcRes.status).toBe(201);
+      const { id: standaloneCcId } = (await standaloneCcRes.json()) as { id: number };
+
+      const relinkDeptRes = await fetch(`${baseUrl}/organization/departments/${deptId}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          siteId: siteRow.id,
+          name: `Legal & Compliance ${uniqueSuffix}`,
+          division: 'Governance',
+          costCenterCode: `CC-UNL-${uniqueSuffix}`,
+        }),
+      });
+      expect(relinkDeptRes.status).toBe(200);
+      const linkedCcRow = db.prepare('SELECT department_id FROM cost_centers WHERE id = ?').get(standaloneCcId) as {
+        department_id: number | null;
+      };
+      expect(linkedCcRow.department_id).toBe(deptId);
+
+      // Cleanup temporary test rows
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      await fetch(`${baseUrl}/organization/account-codes/${mapAcJson.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      await fetch(`${baseUrl}/organization/cost-centers/${customCcId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      await fetch(`${baseUrl}/organization/cost-centers/${standaloneCcId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      await fetch(`${baseUrl}/organization/departments/${deptId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      db.prepare('DELETE FROM extension_assignments WHERE extension_id = ?').run(extId);
+      db.prepare('DELETE FROM extensions WHERE id = ?').run(extId);
+      db.prepare('DELETE FROM employees WHERE id = ?').run(empId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(createdSuper.id);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('preserves dialed_digits, account_code, and cost_center on transfer upgrade, unlinks cleared dept cost centers, and exports WinAnsi-safe PDFs', async () => {
+    initSchema();
+    seedInitialData();
+
+    const uniqueSuffix = String(Date.now()).slice(-6);
+    const existingSys = db
+      .prepare('SELECT id, username, full_name as fullName, email, role, department_id as departmentId FROM users WHERE username = ?')
+      .get('sec_sysadmin') as
+      | { id: number; username: string; fullName: string; email: string; role: 'System Administrator'; departmentId: number | null }
+      | undefined;
+    const sysUser =
+      existingSys ??
+      (() => {
+        const id = Number(
+          db
+            .prepare(
+              "INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES ('sec_sysadmin', 'System Tester', 'sys2@smdr.local', 'System Administrator', NULL, ?, 1)"
+            )
+            .run(hashPassword('TestPass123!')).lastInsertRowid
+        );
+        return {
+          id,
+          username: 'sec_sysadmin',
+          fullName: 'System Tester',
+          email: 'sys2@smdr.local',
+          role: 'System Administrator' as const,
+          departmentId: null,
+        };
+      })();
+    const sysToken = signToken(sysUser);
+
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+    const pbxRow = db.prepare('SELECT id FROM pbx_systems ORDER BY id LIMIT 1').get() as { id: number };
+
+    const ccRes = db
+      .prepare('INSERT INTO cost_centers (code, name, department_id) VALUES (?, ?, NULL)')
+      .run(`CC-XFER-${uniqueSuffix}`, 'Transfer Cost Center');
+    const acCostCenterId = Number(ccRes.lastInsertRowid);
+    const acCodeUpper = `ACX${uniqueSuffix}`;
+    const acRes = db
+      .prepare('INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES (?, ?, ?, 1)')
+      .run(acCodeUpper, 'Transfer Client Matter', acCostCenterId);
+    const acId = Number(acRes.lastInsertRowid);
+
+    const insertRaw = (raw: string) =>
+      Number(
+        db
+          .prepare(
+            "INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, source_checksum, parse_status) VALUES (?, 'import', ?, ?, ?, 'parsed')"
+          )
+          .run(pbxRow.id, raw, raw.length, `xfer:${Date.now()}:${Math.random()}`).lastInsertRowid
+      );
+
+    // Leg 1: zero-cost internal transfer setup leg (no dialed_digits, no account_code)
+    const leg1Raw = encodeFixedWidthRecord('level2_207', {
+      date: '12/11',
+      start_time: '10:00:00',
+      duration: '00:00:20',
+      calling_party: '2001',
+      called_party: '2002',
+      completion_status: 'A',
+      call_identifier: `X${uniqueSuffix}01`,
+    });
+    const leg1Res = processAndCorrelateParsedLeg({
+      rawRecordId: insertRaw(leg1Raw),
+      pbxId: pbxRow.id,
+      siteId: siteRow.id,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      parsed: parseSmdrRecord(leg1Raw, 'level2_207', new Date('2026-12-11T10:00:00Z')),
+    });
+
+    // Leg 2: rated NDD transfer leg carrying lowercase account_code and dialed_digits
+    const leg2Raw = encodeFixedWidthRecord('level2_207', {
+      date: '12/11',
+      start_time: '10:00:20',
+      duration: '00:02:00',
+      calling_party: '2002',
+      called_party: 'T001',
+      dialed_digits: '0321234567',
+      account_code: acCodeUpper.toLowerCase(),
+      completion_status: 'A',
+      transfer_flag: 'T',
+      call_identifier: `X${uniqueSuffix}02`,
+      associated_call_id: `X${uniqueSuffix}01`,
+    });
+    const leg2Res = processAndCorrelateParsedLeg({
+      rawRecordId: insertRaw(leg2Raw),
+      pbxId: pbxRow.id,
+      siteId: siteRow.id,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      parsed: parseSmdrRecord(leg2Raw, 'level2_207', new Date('2026-12-11T10:00:20Z')),
+    });
+
+    expect(leg2Res.logicalCallId).toBe(leg1Res.logicalCallId);
+    const promoted = db
+      .prepare('SELECT dialed_digits, account_code, cost_center_id FROM logical_calls WHERE id = ?')
+      .get(leg1Res.logicalCallId) as {
+      dialed_digits: string | null;
+      account_code: string | null;
+      cost_center_id: number | null;
+    };
+    expect(promoted.dialed_digits).toBe('0321234567');
+    expect(promoted.account_code).toBe(acCodeUpper.toLowerCase());
+    expect(promoted.cost_center_id).toBe(acCostCenterId);
+
+    // Case-insensitive account code join works in report datasets and PDF generation substitutes PHP for U+20B1
+    const acctReport = buildReportDataset('account_code_accounting', {});
+    const matchingRow = acctReport.rows.find((r) => String(r[0]).includes('Transfer Client Matter'));
+    expect(matchingRow).toBeDefined();
+
+    const pdfExport = await writeReportExportFile({
+      reportType: 'account_code_accounting',
+      format: 'pdf',
+      filters: {},
+      generatedBy: 'sys_reg_test',
+    });
+    const pdfBuffer = fs.readFileSync(path.join(REPORTS_DIR, pdfExport.fileName));
+    expect(pdfBuffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    try {
+      // Verify /calls also resolves case-insensitive account_code_description
+      const callRes = await fetch(`${baseUrl}/calls/${leg1Res.logicalCallId}`, {
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      expect(callRes.status).toBe(200);
+      const callJson = (await callRes.json()) as { call: { account_code_description: string | null } };
+      expect(callJson.call.account_code_description).toBe('Transfer Client Matter');
+
+      // Clearing costCenterCode during department edit unlinks existing primary cost center
+      const deptCreateRes = await fetch(`${baseUrl}/organization/departments`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          siteId: siteRow.id,
+          name: `Temp Dept ${uniqueSuffix}`,
+          division: 'Ops',
+          costCenterCode: `CC-TMP-${uniqueSuffix}`,
+        }),
+      });
+      expect(deptCreateRes.status).toBe(201);
+      const { id: tmpDeptId } = (await deptCreateRes.json()) as { id: number };
+
+      const deptClearRes = await fetch(`${baseUrl}/organization/departments/${tmpDeptId}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          siteId: siteRow.id,
+          name: `Temp Dept ${uniqueSuffix}`,
+          division: 'Ops',
+          costCenterCode: '',
+        }),
+      });
+      expect(deptClearRes.status).toBe(200);
+      const linkedCcs = db.prepare('SELECT id FROM cost_centers WHERE department_id = ?').all(tmpDeptId);
+      expect(linkedCcs).toHaveLength(0);
+
+      // Cleanup temporary test rows
+      db.prepare('DELETE FROM cost_centers WHERE code = ?').run(`CC-TMP-${uniqueSuffix}`);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(tmpDeptId);
+      db.prepare('DELETE FROM alert_events WHERE logical_call_id = ?').run(leg1Res.logicalCallId);
+      db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(leg1Res.logicalCallId);
+      db.prepare('DELETE FROM call_legs WHERE logical_call_id = ?').run(leg1Res.logicalCallId);
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(leg1Res.logicalCallId);
+      db.prepare('DELETE FROM account_codes WHERE id = ?').run(acId);
+      db.prepare('DELETE FROM cost_centers WHERE id = ?').run(acCostCenterId);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('keeps private tie-trunk calls FREE across tariff previews, version publishes, and markup updates', async () => {
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+    const pbxRow = db.prepare('SELECT id, default_tariff_plan_id FROM pbx_systems ORDER BY id LIMIT 1').get() as {
+      id: number;
+      default_tariff_plan_id: number | null;
+    };
+    const defaultPlan = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1').get() as { id: number };
+    const planId = pbxRow.default_tariff_plan_id ?? defaultPlan.id;
+
+    const privGroupId = Number(
+      db
+        .prepare(
+          "INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id, notes) VALUES (?, 'TIE-REG', 'Private Tie Regression', 'private', NULL, 'Private tie regression')"
+        )
+        .run(pbxRow.id).lastInsertRowid
+    );
+    const privTrunkId = Number(
+      db
+        .prepare(
+          "INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T099', 'Inter-Office Tie')"
+        )
+        .run(pbxRow.id, privGroupId).lastInsertRowid
+    );
+
+    const todayUtc = new Date();
+    const todayIso = todayUtc.toISOString().slice(0, 10);
+    const todayMmDd = `${todayIso.slice(5, 7)}/${todayIso.slice(8, 10)}`;
+
+    const rawTie = encodeFixedWidthRecord('level2_207', {
+      date: todayMmDd,
+      start_time: '00:05:00',
+      duration: '00:05:00',
+      calling_party: '2001',
+      time_to_answer: '002',
+      called_party: 'T099',
+      completion_status: 'A',
+      dialed_digits: '09175550999',
+      system_id: '001',
+      call_identifier: 'T0990001',
+    });
+    const rawRecordId = Number(
+      db
+        .prepare(
+          "INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, source_checksum, parse_status) VALUES (?, 'import', ?, ?, ?, 'parsed')"
+        )
+        .run(pbxRow.id, rawTie, rawTie.length, `tie:${Date.now()}:${Math.random()}`).lastInsertRowid
+    );
+
+    const parsedTie = parseSmdrRecord(rawTie, 'level2_207', todayUtc);
+    expect(parsedTie.ok).toBe(true);
+    const correlatedTie = processAndCorrelateParsedLeg({
+      rawRecordId,
+      pbxId: pbxRow.id,
+      siteId: siteRow.id,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      parsed: parsedTie,
+    });
+    expect(correlatedTie.logicalCallId).toBeGreaterThan(0);
+
+    // Ensure initial rating marks private tie-trunk as FREE with 0 cost
+    const initialCall = db
+      .prepare('SELECT billing_status, base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM logical_calls WHERE id = ?')
+      .get(correlatedTie.logicalCallId) as {
+      billing_status: string;
+      base_cost_centavos: number;
+      subscriber_charge_centavos: number;
+      tax_centavos: number;
+    };
+    expect(initialCall.billing_status).toBe('FREE');
+    expect(initialCall.subscriber_charge_centavos).toBe(0);
+
+    const sysUser = db.prepare("SELECT id FROM users WHERE username = 'sec_admin' LIMIT 1").get() as { id: number } | undefined;
+    const token = signToken({
+      id: sysUser?.id ?? 1,
+      username: 'sec_admin',
+      fullName: 'Security Admin',
+      email: 'admin@example.com',
+      role: 'Super Administrator',
+      departmentId: null,
+    });
+
+    const prevPasscode = process.env.ADMIN_PASSCODE;
+    process.env.ADMIN_PASSCODE = 'Passcode!Check#2026';
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    let rawLegacyId: number | null = null;
+    let legacyLogicalCallId: number | null = null;
+    let legacyTrunkId: number | null = null;
+
+    try {
+      // Constant-time ADMIN_PASSCODE check accepts exact passcode and rejects mismatch
+      const goodLogin = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'Passcode!Check#2026' }),
+      });
+      expect(goodLogin.status).toBe(200);
+
+      const badLogin = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'Passcode!Check#2027' }),
+      });
+      expect(badLogin.status).toBe(401);
+
+      const patternsPayload = [
+        {
+          rateName: 'Mobile Rate',
+          callType: 'MOBILE',
+          pattern: '^09',
+          priority: 10,
+          initialChargeCentavos: 650,
+          initialIntervalSec: 60,
+          subsequentChargeCentavos: 650,
+          subsequentIntervalSec: 60,
+          connectionFeeCentavos: 0,
+          minimumChargeCentavos: 0,
+          minDurationSec: 0,
+          subscriberMarkupPct: 20,
+          fixedFeeCentavos: 0,
+          roundingMode: 'ceil',
+          taxPercent: 12,
+          enabled: true,
+        },
+      ];
+
+      const baselineRes = await fetch(`${baseUrl}/tariffs/impact-preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tariffPlanId: planId,
+          effectiveFrom: todayIso,
+          patterns: patternsPayload,
+        }),
+      });
+      expect(baselineRes.status).toBe(200);
+      const baselineJson = (await baselineRes.json()) as { changedCalls: number };
+
+      // 1. Ingest a second call on unmapped trunk 'T098' first (rated as RATED MOBILE), then map 'T098' to the private tie-trunk group
+      const rawLegacyTie = encodeFixedWidthRecord('level2_207', {
+        date: todayMmDd,
+        start_time: '00:10:00',
+        duration: '00:05:00',
+        calling_party: '2001',
+        time_to_answer: '002',
+        called_party: 'T098',
+        completion_status: 'A',
+        dialed_digits: '09175550998',
+        system_id: '001',
+        call_identifier: 'T0980001',
+      });
+      rawLegacyId = Number(
+        db
+          .prepare(
+            "INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, source_checksum, parse_status) VALUES (?, 'import', ?, ?, ?, 'parsed')"
+          )
+          .run(pbxRow.id, rawLegacyTie, rawLegacyTie.length, `tie98:${Date.now()}:${Math.random()}`).lastInsertRowid
+      );
+      const parsedLegacyTie = parseSmdrRecord(rawLegacyTie, 'level2_207', todayUtc);
+      expect(parsedLegacyTie.ok).toBe(true);
+      const correlatedLegacyTie = processAndCorrelateParsedLeg({
+        rawRecordId: rawLegacyId,
+        pbxId: pbxRow.id,
+        siteId: siteRow.id,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        parsed: parsedLegacyTie,
+      });
+      expect(correlatedLegacyTie.logicalCallId).toBeGreaterThan(0);
+      legacyLogicalCallId = correlatedLegacyTie.logicalCallId;
+
+      // Map T098 to private tie-trunk group after ingestion
+      legacyTrunkId = Number(
+        db
+          .prepare(
+            "INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T098', 'Inter-Office Tie 98')"
+          )
+          .run(pbxRow.id, privGroupId).lastInsertRowid
+      );
+
+      // impact-preview must exclude both T099 and newly-mapped private T098 even though T098 still has billing_status = 'RATED'
+      const previewRes = await fetch(`${baseUrl}/tariffs/impact-preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tariffPlanId: planId,
+          effectiveFrom: todayIso,
+          patterns: patternsPayload,
+        }),
+      });
+      expect(previewRes.status).toBe(200);
+      const previewJson = (await previewRes.json()) as { changedCalls: number };
+      expect(previewJson.changedCalls).toBe(baselineJson.changedCalls);
+
+      // 2. Applying markup resets newly-mapped RATED MOBILE private tie-trunk T098 to FREE (0) and keeps T099 FREE (0)
+      const markupRes = await fetch(`${baseUrl}/accounting/apply-markup`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          callType: 'MOBILE',
+          newMarkupPct: 25,
+        }),
+      });
+      expect(markupRes.status).toBe(200);
+
+      for (const callId of [correlatedTie.logicalCallId!, legacyLogicalCallId!]) {
+        const afterMarkupCall = db
+          .prepare('SELECT billing_status, base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM logical_calls WHERE id = ?')
+          .get(callId) as {
+          billing_status: string;
+          base_cost_centavos: number;
+          subscriber_charge_centavos: number;
+          tax_centavos: number;
+        };
+        expect(afterMarkupCall.billing_status).toBe('FREE');
+        expect(afterMarkupCall.base_cost_centavos).toBe(0);
+        expect(afterMarkupCall.subscriber_charge_centavos).toBe(0);
+        expect(afterMarkupCall.tax_centavos).toBe(0);
+      }
+
+      // 3. Re-mark T098 as RATED and verify publishing an in-force tariff version also enforces FREE (0) on private tie-trunks
+      db.prepare(
+        "UPDATE logical_calls SET billing_status = 'RATED', base_cost_centavos = 500, subscriber_charge_centavos = 550, tax_centavos = 66 WHERE id = ?"
+      ).run(legacyLogicalCallId);
+
+      const versionRes = await fetch(`${baseUrl}/tariffs/versions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tariffPlanId: planId,
+          effectiveFrom: todayIso,
+          note: 'Private tie-trunk exclusion regression',
+          patterns: patternsPayload,
+        }),
+      });
+      expect(versionRes.status).toBe(201);
+
+      for (const callId of [correlatedTie.logicalCallId!, legacyLogicalCallId!]) {
+        const afterVersionCall = db
+          .prepare('SELECT billing_status, base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM logical_calls WHERE id = ?')
+          .get(callId) as {
+          billing_status: string;
+          base_cost_centavos: number;
+          subscriber_charge_centavos: number;
+          tax_centavos: number;
+        };
+        expect(afterVersionCall.billing_status).toBe('FREE');
+        expect(afterVersionCall.base_cost_centavos).toBe(0);
+        expect(afterVersionCall.subscriber_charge_centavos).toBe(0);
+        expect(afterVersionCall.tax_centavos).toBe(0);
+      }
+    } finally {
+      if (prevPasscode === undefined) {
+        delete process.env.ADMIN_PASSCODE;
+      } else {
+        process.env.ADMIN_PASSCODE = prevPasscode;
+      }
+      for (const callId of [correlatedTie.logicalCallId, legacyLogicalCallId]) {
+        if (!callId) continue;
+        db.prepare('DELETE FROM alert_events WHERE logical_call_id = ?').run(callId);
+        db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(callId);
+        db.prepare('DELETE FROM call_legs WHERE logical_call_id = ?').run(callId);
+        db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      }
+      if (rawLegacyId !== null) db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(rawLegacyId);
+      db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(rawRecordId);
+      if (legacyTrunkId !== null) db.prepare('DELETE FROM trunks WHERE id = ?').run(legacyTrunkId);
+      db.prepare('DELETE FROM trunks WHERE id = ?').run(privTrunkId);
+      db.prepare('UPDATE logical_calls SET trunk_group_id = NULL WHERE trunk_group_id = ?').run(privGroupId);
+      db.prepare('DELETE FROM trunks WHERE trunk_group_id = ?').run(privGroupId);
+      db.prepare('DELETE FROM trunk_groups WHERE id = ?').run(privGroupId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
+
+
 

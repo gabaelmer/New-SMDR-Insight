@@ -111,9 +111,9 @@ export default function App() {
   }, [uiTheme]);
 
   useEffect(() => {
-    if (authStatus?.enterpriseName) {
-      document.title = `${authStatus.enterpriseName} — SMDR Insight`;
-    }
+    document.title = authStatus?.enterpriseName
+      ? `${authStatus.enterpriseName} — SMDR Insight`
+      : 'SMDR Insight';
   }, [authStatus?.enterpriseName]);
 
   const refreshAuthStatus = useCallback(() => {

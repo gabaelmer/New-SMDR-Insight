@@ -3,13 +3,11 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
-  Copy,
   Database,
   Download,
   FileText,
   Search,
   Sparkles,
-  Terminal,
   Upload,
   UserPlus,
 } from 'lucide-react';
@@ -64,33 +62,6 @@ interface DoctorCheck {
   status: 'pass' | 'warn' | 'fail';
   detail: string;
 }
-
-const SYSTEMD_UNIT_SNIPPET = `[Unit]
-Description=SMDR Insight Enterprise Call Accounting Service
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=simple
-User=smdr-insight
-Group=smdr-insight
-WorkingDirectory=/opt/smdr-insight/app
-Environment=NODE_ENV=production
-Environment=PORT=3000
-Environment=SMDR_DATA_DIR=/var/lib/smdr-insight
-EnvironmentFile=-/etc/smdr-insight/secrets.env
-ExecStart=/usr/bin/node /opt/smdr-insight/app/node_modules/.bin/tsx server.ts
-Restart=always
-RestartSec=5
-TimeoutStopSec=30
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/smdr-insight /var/log/smdr-insight
-
-[Install]
-WantedBy=multi-user.target`;
 
 const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; swatch: string }> = [
   { id: 'teal', label: 'Teal', swatch: '#0f766e' },
@@ -366,7 +337,7 @@ interface AdminLinuxViewProps {
 export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRestored }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
-  const [subTab, setSubTab] = useState<'users' | 'appearance' | 'backups' | 'linux' | 'commissioning'>('users');
+  const [subTab, setSubTab] = useState<'users' | 'appearance' | 'system' | 'commissioning'>('users');
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
@@ -398,11 +369,6 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
   const [restoring, setRestoring] = useState(false);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
-
-  // GitHub one-command CLI installer generator
-  const [repoSlug, setRepoSlug] = useState('gabaelmer/New-SMDR-Insight');
-  const [repoBranch, setRepoBranch] = useState('main');
-  const [copiedCmd, setCopiedCmd] = useState(false);
 
   // Commissioning SMDR Options reference filter
   const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
@@ -447,7 +413,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
   }, []);
 
   useEffect(() => {
-    if (subTab === 'linux' && !doctor) {
+    if (subTab === 'system' && !doctor) {
       runDoctor();
     }
   }, [subTab]);
@@ -613,28 +579,6 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
 
   const estimatedGiB = ((dailyRecords * 30 * retentionMonths * kbPerRecord * 1024) / 1073741824).toFixed(1);
 
-  const cleanSlug =
-    repoSlug
-      .trim()
-      .replace(/^https?:\/\/github\.com\//i, '')
-      .replace(/\.git$/i, '')
-      .replace(/^\/+|\/+$/g, '') || 'gabaelmer/New-SMDR-Insight';
-  const cleanBranch = repoBranch.trim() || 'main';
-  const oneLineInstallCmd =
-    cleanSlug === 'gabaelmer/New-SMDR-Insight' && cleanBranch === 'main'
-      ? 'curl -fsSL https://raw.githubusercontent.com/gabaelmer/New-SMDR-Insight/main/scripts/install.sh | sudo bash'
-      : `curl -fsSL https://raw.githubusercontent.com/${cleanSlug}/${cleanBranch}/scripts/install.sh | sudo bash -s -- --repo https://github.com/${cleanSlug}.git --branch ${cleanBranch}`;
-
-  async function handleCopyCommand() {
-    try {
-      await navigator.clipboard.writeText(oneLineInstallCmd);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 2000);
-    } catch {
-      setNotice('Copy to clipboard failed — select the command text manually.');
-    }
-  }
-
   if (!data && errorMsg) {
     return (
       <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
@@ -670,8 +614,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
               [
                 ['users', 'Users & Access'],
                 ['appearance', 'Appearance'],
-                ['backups', 'Backups & Storage'],
-                ['linux', 'Linux & Diagnostics'],
+                ['system', 'System & Backups'],
                 ['commissioning', 'Commissioning'],
               ] as const
             ).map(([id, label]) => (
@@ -799,6 +742,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
                   onChange={(e) => setRole(e.target.value as UserRole)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
                 >
+                  <option value="Super Administrator">Super Administrator</option>
                   <option value="System Administrator">System Administrator</option>
                   <option value="Billing Administrator">Billing Administrator</option>
                   <option value="Department Manager">Department Manager</option>
@@ -1034,7 +978,7 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
         </div>
       )}
 
-      {subTab === 'backups' && (
+      {subTab === 'system' && (
         <div className="space-y-5 ui-view-enter">
           {/* Services Overview (from runtime services) */}
           <div className="glass-panel rounded-[18px] overflow-hidden">
@@ -1086,6 +1030,58 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Live System Doctor */}
+          <div className="glass-panel rounded-[18px] p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                <div>
+                  <h2 className="text-sm font-semibold">Live System Doctor &amp; Runtime Health</h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {doctor ? `Last verified ${formatTimestamp(doctor.checkedAt)}` : 'Real-time checks across SQLite WAL, directories, collectors, and billing'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={doctorLoading}
+                onClick={runDoctor}
+                className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] disabled:opacity-60"
+              >
+                {doctorLoading ? 'Running Checks...' : 'Run System Check'}
+              </button>
+            </div>
+
+            {doctor && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                {doctor.checks.map((chk) => (
+                  <div
+                    key={chk.name}
+                    className="glass-subsurface border rounded-[12px] px-3.5 py-2.5 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">{chk.name}</div>
+                      <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 break-all">
+                        {chk.detail}
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono font-semibold uppercase shrink-0 ${
+                        chk.status === 'pass'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : chk.status === 'warn'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {chk.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -1341,131 +1337,25 @@ export function AdminLinuxView({ uiTheme, userRole, onThemeChange, onDatabaseRes
               </div>
             </div>
           </div>
-        </div>
-      )}
 
-      {subTab === 'linux' && (
-        <div className="space-y-5 ui-view-enter">
-          {/* Live System Doctor */}
-          <div className="glass-panel rounded-[18px] p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-teal-700 dark:text-teal-300" />
-                <div>
-                  <h2 className="text-sm font-semibold">Live System Doctor &amp; Runtime Health</h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {doctor ? `Last verified ${formatTimestamp(doctor.checkedAt)}` : 'Real-time checks across SQLite WAL, directories, collectors, and billing'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={doctorLoading}
-                onClick={runDoctor}
-                className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] disabled:opacity-60"
-              >
-                {doctorLoading ? 'Running Checks...' : 'Run System Check'}
-              </button>
+          <div className="glass-panel rounded-[18px] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
+              Security &amp; Configuration Audit Log
             </div>
-
-            {doctor && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                {doctor.checks.map((chk) => (
-                  <div
-                    key={chk.name}
-                    className="glass-subsurface border rounded-[12px] px-3.5 py-2.5 flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">{chk.name}</div>
-                      <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 break-all">
-                        {chk.detail}
-                      </div>
-                    </div>
-                    <span
-                      className={`font-mono font-semibold uppercase shrink-0 ${
-                        chk.status === 'pass'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : chk.status === 'warn'
-                            ? 'text-amber-700 dark:text-amber-300'
-                            : 'text-red-600 dark:text-red-400'
-                      }`}
-                    >
-                      {chk.status}
+            <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
+              {data.auditLogs.map((log) => (
+                <div key={log.id} className="px-4 py-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{log.action}</span>
+                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                      {formatTimestamp(log.created_at)}
                     </span>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-6 glass-panel rounded-[18px] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Terminal className="w-4 h-4 text-teal-700 dark:text-teal-300" />
-                  <span>One-Command Ubuntu / Debian CLI Installer</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCopyCommand}
-                  className="glass-btn-secondary px-2.5 py-1 rounded-[11px] text-xs font-medium inline-flex items-center gap-1.5"
-                >
-                  {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedCmd ? 'Copied' : 'Copy Command'}</span>
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">GitHub Owner / Repo</label>
-                  <input
-                    type="text"
-                    value={repoSlug}
-                    onChange={(e) => setRepoSlug(e.target.value)}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">Branch</label>
-                  <input
-                    type="text"
-                    value={repoBranch}
-                    onChange={(e) => setRepoBranch(e.target.value)}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono text-xs"
-                  />
-                </div>
-              </div>
-              <pre className="p-3 rounded-[11px] bg-slate-950/90 text-teal-200 font-mono text-[11px] whitespace-pre-wrap break-all border border-white/10">
-                {oneLineInstallCmd}
-              </pre>
-              <details className="text-xs">
-                <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300 select-none">
-                  View generated systemd unit (packaging/systemd/smdr-insight.service)
-                </summary>
-                <pre className="mt-2 p-3 rounded-[11px] bg-slate-950/90 text-slate-200 font-mono text-[11px] overflow-x-auto border border-white/10">
-                  {SYSTEMD_UNIT_SNIPPET}
-                </pre>
-              </details>
-            </div>
-
-            <div className="lg:col-span-6 glass-panel rounded-[18px] overflow-hidden">
-              <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
-                Security &amp; Configuration Audit Log
-              </div>
-              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
-                {data.auditLogs.map((log) => (
-                  <div key={log.id} className="px-4 py-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{log.action}</span>
-                      <span className="font-mono text-slate-500 dark:text-slate-400">
-                        {formatTimestamp(log.created_at)}
-                      </span>
-                    </div>
-                    <div className="text-slate-600 dark:text-slate-400">
-                      {log.username} · {log.details}
-                    </div>
+                  <div className="text-slate-600 dark:text-slate-400">
+                    {log.username} · {log.details}
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

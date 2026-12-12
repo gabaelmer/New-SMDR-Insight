@@ -97,6 +97,7 @@ export function SmdrInspectorView({
   const [profiles, setProfiles] = useState<ProfileSpec[]>([]);
   const [controllers, setControllers] = useState<ControllerOption[]>([]);
   const [selectedProfile, setSelectedProfile] = useState('level2_207');
+  const [reprocessProfile, setReprocessProfile] = useState('auto');
   const [selectedRawId, setSelectedRawId] = useState<number | null>(null);
   const [hoverField, setHoverField] = useState<string | null>(null);
   const [copiedRaw, setCopiedRaw] = useState(false);
@@ -143,14 +144,22 @@ export function SmdrInspectorView({
     }
   }
 
+  const streamSeqRef = useRef<number>(0);
+  const activeStreamFilterRef = useRef<string>(streamPbxFilter);
+  activeStreamFilterRef.current = streamPbxFilter;
+
   async function loadStream(incremental = false) {
+    const seq = ++streamSeqRef.current;
+    const pbxFilterSnapshot = streamPbxFilter;
     try {
       const params = new URLSearchParams({ limit: '80' });
-      if (streamPbxFilter !== 'all') params.set('pbxId', streamPbxFilter);
+      if (pbxFilterSnapshot !== 'all') params.set('pbxId', pbxFilterSnapshot);
       if (incremental && latestStreamIdRef.current > 0) {
         params.set('sinceId', String(latestStreamIdRef.current));
       }
       const res = await apiFetch<StreamPayload>(`/api/v1/smdr/stream?${params.toString()}`);
+      if (pbxFilterSnapshot !== activeStreamFilterRef.current) return;
+      if (!incremental && seq !== streamSeqRef.current) return;
       setStreamMeta({
         spoolSizeBytes: res.spoolSizeBytes,
         spoolFiles: res.spoolFiles,
@@ -162,7 +171,11 @@ export function SmdrInspectorView({
       }
       if (incremental) {
         if (res.lines.length > 0) {
-          setStreamLines((prev) => [...prev, ...res.lines].slice(-120));
+          setStreamLines((prev) => {
+            const seen = new Set(prev.map((l) => l.id));
+            const merged = [...prev, ...res.lines.filter((l) => !seen.has(l.id))];
+            return merged.slice(-120);
+          });
           requestAnimationFrame(() => {
             if (streamBoxRef.current) {
               streamBoxRef.current.scrollTop = streamBoxRef.current.scrollHeight;
@@ -278,7 +291,7 @@ export function SmdrInspectorView({
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
-        body: JSON.stringify({ errorIds: [errId], overrideProfileCode: selectedProfile }),
+        body: JSON.stringify({ errorIds: [errId], overrideProfileCode: reprocessProfile }),
       });
       setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       loadData();
@@ -562,10 +575,11 @@ export function SmdrInspectorView({
                 {canManageSmdr ? 'Reprocess Profile:' : 'Profile Spec:'}
               </span>
               <select
-                value={selectedProfile}
-                onChange={(e) => setSelectedProfile(e.target.value)}
+                value={reprocessProfile}
+                onChange={(e) => setReprocessProfile(e.target.value)}
                 className="glass-input px-2.5 py-1 rounded-[11px]"
               >
+                <option value="auto">Auto-Detect (90–207 chars)</option>
                 {profiles.map((p) => (
                   <option key={p.code} value={p.code}>
                     {p.name}
@@ -690,7 +704,8 @@ export function SmdrInspectorView({
                         line.parse_status === 'quarantined' ? 'text-amber-300' : 'text-emerald-400'
                       }
                     >
-                      [{line.source_type}:{line.parse_status}]
+                      [{line.source_type}:{line.parse_status}
+                      {line.detected_profile ? `:${line.detected_profile}` : ''}]
                     </span>
                     {'  '}
                     <span className="text-slate-100">{line.raw_text}</span>
@@ -730,7 +745,11 @@ export function SmdrInspectorView({
                   type="file"
                   accept=".txt,.log,.smdr"
                   className="hidden"
-                  onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0])}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleFileUpload(f);
+                    e.target.value = '';
+                  }}
                 />
               </label>
             </div>

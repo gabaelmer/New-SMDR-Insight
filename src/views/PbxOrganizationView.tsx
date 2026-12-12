@@ -1,9 +1,12 @@
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
+  Pencil,
   Plus,
   RefreshCw,
+  Trash2,
   Upload,
   UserMinus,
   XCircle,
@@ -25,6 +28,7 @@ interface PbxController {
   system_id: string;
   software_version: string;
   parser_profile: string;
+  last_detected_profile?: string | null;
   home_area_code: string;
   home_area_name?: string | null;
   home_area_region?: string | null;
@@ -83,6 +87,7 @@ interface OrgData {
   sites: Array<{ id: number; name: string; site_code: string; home_area_code: string; timezone: string }>;
   departments: Array<{
     id: number;
+    site_id: number;
     name: string;
     division: string;
     manager_name: string | null;
@@ -104,22 +109,68 @@ interface OrgData {
     pbx_name: string;
     site_name: string;
     assigned_employee: string | null;
+    assigned_employee_id?: number | null;
     effective_from?: string | null;
     history_count?: number;
     previous_employee?: string | null;
     previous_effective_to?: string | null;
   }>;
+  costCenters?: Array<{
+    id: number;
+    code: string;
+    name: string;
+    department_id?: number | null;
+    department_name?: string | null;
+  }>;
   trunkGroups: Array<{
     id: number;
+    pbx_id: number;
     group_code: string;
     name: string;
     pbx_name: string;
-    trunk_type: string;
+    trunk_type: 'public' | 'private';
     tariff_plan_id: number | null;
     tariff_plan_name: string | null;
+    sip_host?: string;
+    pilot_did?: string;
+    channel_count?: number;
+    transport?: 'UDP' | 'TCP' | 'TLS' | 'PRI';
+    notes?: string;
+    trunk_count?: number;
+  }>;
+  trunks?: Array<{
+    id: number;
+    pbx_id: number;
+    pbx_name: string;
+    trunk_group_id: number | null;
+    trunk_group_code?: string | null;
+    trunk_group_name?: string | null;
+    trunk_type?: string | null;
+    trunk_identifier: string;
+    description: string | null;
+  }>;
+  unmappedTrunks?: Array<{
+    pbx_id: number;
+    pbx_name: string;
+    trunk_identifier: string;
+    call_count: number;
+    last_seen_at: string;
   }>;
   areaCodes: Array<{ id: number; area_code: string; area_name: string; region: string; subscriber_length: number; status: string }>;
-  accountCodes?: Array<{ id: number; code: string; name: string; billable: number; cost_center_code?: string | null }>;
+  accountCodes?: Array<{
+    id: number;
+    code: string;
+    description: string;
+    cost_center_id: number | null;
+    billable: number;
+    cost_center_code?: string | null;
+    cost_center_name?: string | null;
+  }>;
+  unmappedAccountCodes?: Array<{
+    code: string;
+    call_count: number;
+    last_seen_at: string;
+  }>;
 }
 
 interface PbxOrganizationViewProps {
@@ -132,6 +183,7 @@ interface PbxOrganizationViewProps {
 export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpriseUpdated }: PbxOrganizationViewProps) {
   const canManageInfra = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const canAssignTariffs = canManageInfra || userRole === 'Billing Administrator';
+  const canManageAccountCodes = canManageInfra || userRole === 'Billing Administrator';
   const [pbxData, setPbxData] = useState<{
     controllers: PbxController[];
     events: Array<{ id: number; pbx_name: string; event_type: string; message: string; occurred_at: string }>;
@@ -163,12 +215,23 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [entCurrency, setEntCurrency] = useState('PHP');
   const [entTimezone, setEntTimezone] = useState('Asia/Manila');
 
-  // Add department form
+  // Add / edit department & cost center state
   const [deptSiteId, setDeptSiteId] = useState('');
   const [deptName, setDeptName] = useState('');
   const [deptDivision, setDeptDivision] = useState('Operations');
   const [deptManager, setDeptManager] = useState('');
   const [deptCostCenter, setDeptCostCenter] = useState('');
+  const [editingDeptId, setEditingDeptId] = useState<number | null>(null);
+  const [confirmDeleteDeptId, setConfirmDeleteDeptId] = useState<number | null>(null);
+
+  const [editingCostCenterId, setEditingCostCenterId] = useState<number | null>(null);
+  const [confirmDeleteCcId, setConfirmDeleteCcId] = useState<number | null>(null);
+  const [savingCostCenter, setSavingCostCenter] = useState(false);
+  const [ccForm, setCcForm] = useState({
+    code: '',
+    name: '',
+    departmentId: '',
+  });
 
   // Add employee & extension form + bulk import
   const [empCode, setEmpCode] = useState('');
@@ -181,11 +244,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [bulkRowsText, setBulkRowsText] = useState('');
   const [showBulkImport, setShowBulkImport] = useState(false);
 
-  // Add standalone extension form
+  // Add standalone extension & assignment state
   const [newExtPbxId, setNewExtPbxId] = useState('');
   const [newExtNumber, setNewExtNumber] = useState('');
   const [newExtLabel, setNewExtLabel] = useState('');
   const [newExtType, setNewExtType] = useState<'station' | 'hunt' | 'fax' | 'conference' | 'hotdesk'>('station');
+  const [assignEmpSelection, setAssignEmpSelection] = useState<Record<number, string>>({});
+  const [assigningExtId, setAssigningExtId] = useState<number | null>(null);
 
   // Inline PBX configuration editor state (synced when selected controller changes)
   const [pbxForm, setPbxForm] = useState({
@@ -195,7 +260,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     smdrPort: '1752',
     systemId: '001',
     softwareVersion: '10.6',
-    parserProfile: 'level2_207',
+    parserProfile: 'auto',
     timezone: 'Asia/Manila',
     homeAreaCode: '02',
     trunkAccessCode: '9',
@@ -218,7 +283,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     smdrPort: '1752',
     systemId: '002',
     softwareVersion: '10.6',
-    parserProfile: 'level2_207',
+    parserProfile: 'auto',
     timezone: 'Asia/Manila',
     homeAreaCode: '02',
     trunkAccessCode: '9',
@@ -244,7 +309,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   });
 
   // Interactive Dialing Classifier Tester
-  const [testHomeArea, setTestHomeArea] = useState('02');
+  const [testHomeArea, setTestHomeArea] = useState('');
   const [testDigitMode, setTestDigitMode] = useState<'user' | 'smdr'>('user');
   const [testDialed, setTestDialed] = useState('90321234567');
   const [testResult, setTestResult] = useState<{
@@ -259,6 +324,47 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [newAreaCode, setNewAreaCode] = useState('');
   const [newAreaName, setNewAreaName] = useState('');
   const [newAreaLen, setNewAreaLen] = useState('7');
+
+  // SIP Trunk Groups CRUD state
+  const [showTrunkGroupForm, setShowTrunkGroupForm] = useState(false);
+  const [editingTrunkGroupId, setEditingTrunkGroupId] = useState<number | null>(null);
+  const [tgForm, setTgForm] = useState({
+    pbxId: '',
+    groupCode: '',
+    name: '',
+    trunkType: 'public' as 'public' | 'private',
+    tariffPlanId: '',
+    sipHost: '',
+    pilotDid: '',
+    channelCount: '30',
+    transport: 'UDP' as 'UDP' | 'TCP' | 'TLS' | 'PRI',
+    notes: '',
+  });
+  const [savingTrunkGroup, setSavingTrunkGroup] = useState(false);
+  const [confirmDeleteTgId, setConfirmDeleteTgId] = useState<number | null>(null);
+
+  // Individual Trunks / SMDR Channel Mapping CRUD state
+  const [editingTrunkId, setEditingTrunkId] = useState<number | null>(null);
+  const [trunkForm, setTrunkForm] = useState({
+    pbxId: '',
+    trunkGroupId: '',
+    trunkIdentifier: '',
+    description: '',
+  });
+  const [savingTrunk, setSavingTrunk] = useState(false);
+  const [confirmDeleteTrunkId, setConfirmDeleteTrunkId] = useState<number | null>(null);
+  const [reratingCalls, setReratingCalls] = useState(false);
+
+  // Project & Account Codes CRUD state
+  const [editingAccountCodeId, setEditingAccountCodeId] = useState<number | null>(null);
+  const [acForm, setAcForm] = useState({
+    code: '',
+    description: '',
+    costCenterId: '',
+    billable: true,
+  });
+  const [savingAccountCode, setSavingAccountCode] = useState(false);
+  const [confirmDeleteAcId, setConfirmDeleteAcId] = useState<number | null>(null);
 
   function syncPbxFormFromController(pbx: PbxController) {
     setPbxForm({
@@ -298,9 +404,14 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         setSelectedPbxId(resolvedId);
         const chosen = p.controllers.find((c) => c.id === resolvedId) ?? p.controllers[0];
         syncPbxFormFromController(chosen);
+        setTestHomeArea((prev) => prev || chosen.home_area_code || '02');
+        const maxSysNum = p.controllers.reduce((max, c) => {
+          const n = Number.parseInt(c.system_id, 10);
+          return Number.isFinite(n) && n > max ? n : max;
+        }, 0);
         setNewSitePbxForm((prev) => ({
           ...prev,
-          systemId: String(p.controllers.length + 1).padStart(3, '0'),
+          systemId: String(maxSysNum + 1).padStart(3, '0'),
           homeAreaCode: prev.homeAreaCode || o.sites[0]?.home_area_code || '02',
         }));
       }
@@ -314,6 +425,18 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       if (!empDeptId && o.departments.length > 0) setEmpDeptId(String(o.departments[0].id));
       if (!empPbxId && p.controllers.length > 0) setEmpPbxId(String(p.controllers[0].id));
       if (!newExtPbxId && p.controllers.length > 0) setNewExtPbxId(String(p.controllers[0].id));
+      if (!tgForm.pbxId && p.controllers.length > 0) {
+        setTgForm((prev) => ({ ...prev, pbxId: String(p.controllers[0].id) }));
+      }
+      if (!trunkForm.pbxId && p.controllers.length > 0) {
+        const defaultPbxId = p.controllers[0].id;
+        const firstTgForPbx = o.trunkGroups.find((tg) => tg.pbx_id === defaultPbxId);
+        setTrunkForm((prev) => ({
+          ...prev,
+          pbxId: String(defaultPbxId),
+          trunkGroupId: prev.trunkGroupId || (firstTgForPbx ? String(firstTgForPbx.id) : ''),
+        }));
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load topology and organization data');
     }
@@ -325,12 +448,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   useEffect(() => {
     let cancelled = false;
+    const activeController = pbxData?.controllers.find((c) => c.id === selectedPbxId) ?? pbxData?.controllers[0];
     const timer = setTimeout(() => {
       apiFetch<NonNullable<typeof testResult>>('/api/v1/classification/test', {
         method: 'POST',
         body: JSON.stringify({
-          homeAreaCode: testHomeArea,
-          trunkAccessCode: '9',
+          homeAreaCode: testHomeArea || activeController?.home_area_code || '02',
+          trunkAccessCode: activeController?.trunk_access_code || '9',
           digitInputMode: testDigitMode,
           dialedNumber: testDialed,
         }),
@@ -344,7 +468,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [testHomeArea, testDigitMode, testDialed]);
+  }, [testHomeArea, testDigitMode, testDialed, pbxData, selectedPbxId]);
 
   async function handleSavePbxInline(pbx: PbxController) {
     setErrorMsg('');
@@ -413,7 +537,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         smdrPort: '1752',
         systemId: '002',
         softwareVersion: '10.6',
-        parserProfile: 'level2_207',
+        parserProfile: 'auto',
         timezone: 'Asia/Manila',
         homeAreaCode: '02',
         trunkAccessCode: '9',
@@ -535,28 +659,130 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
-  async function handleCreateDepartment(e: FormEvent) {
+  function resetDepartmentForm() {
+    setEditingDeptId(null);
+    setDeptSiteId(orgData?.sites[0] ? String(orgData.sites[0].id) : '');
+    setDeptName('');
+    setDeptDivision('Operations');
+    setDeptManager('');
+    setDeptCostCenter('');
+  }
+
+  function startEditDepartment(d: OrgData['departments'][number]) {
+    setEditingDeptId(d.id);
+    setConfirmDeleteDeptId(null);
+    setDeptSiteId(String(d.site_id || orgData?.sites[0]?.id || ''));
+    setDeptName(d.name);
+    setDeptDivision(d.division);
+    setDeptManager(d.manager_name ?? '');
+    setDeptCostCenter(d.cost_center_code ?? '');
+  }
+
+  async function handleSaveDepartment(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
     setNotice('');
     try {
-      await apiFetch('/api/v1/organization/departments', {
-        method: 'POST',
-        body: JSON.stringify({
-          siteId: Number(deptSiteId),
-          name: deptName,
-          division: deptDivision,
-          managerName: deptManager,
-          costCenterCode: deptCostCenter,
-        }),
-      });
-      setDeptName('');
-      setDeptManager('');
-      setDeptCostCenter('');
-      setNotice(`Added department "${deptName}".`);
+      const payload = {
+        siteId: Number(deptSiteId),
+        name: deptName.trim(),
+        division: deptDivision.trim(),
+        managerName: deptManager.trim(),
+        costCenterCode: deptCostCenter.trim(),
+      };
+      if (editingDeptId) {
+        await apiFetch(`/api/v1/organization/departments/${editingDeptId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Updated department "${payload.name}".`);
+      } else {
+        await apiFetch('/api/v1/organization/departments', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Added department "${payload.name}".`);
+      }
+      resetDepartmentForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to create department.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save department.');
+    }
+  }
+
+  async function handleDeleteDepartment(id: number, name: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/departments/${id}`, { method: 'DELETE' });
+      setConfirmDeleteDeptId(null);
+      if (editingDeptId === id) resetDepartmentForm();
+      setNotice(`Removed department "${name}".`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete department.');
+    }
+  }
+
+  function resetCostCenterForm() {
+    setEditingCostCenterId(null);
+    setCcForm({ code: '', name: '', departmentId: '' });
+  }
+
+  function startEditCostCenter(cc: NonNullable<OrgData['costCenters']>[number]) {
+    setEditingCostCenterId(cc.id);
+    setConfirmDeleteCcId(null);
+    setCcForm({
+      code: cc.code,
+      name: cc.name,
+      departmentId: cc.department_id ? String(cc.department_id) : '',
+    });
+  }
+
+  async function handleSaveCostCenter(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    setSavingCostCenter(true);
+    try {
+      const payload = {
+        code: ccForm.code.trim().toUpperCase(),
+        name: ccForm.name.trim(),
+        departmentId: ccForm.departmentId ? Number(ccForm.departmentId) : null,
+      };
+      if (editingCostCenterId) {
+        await apiFetch(`/api/v1/organization/cost-centers/${editingCostCenterId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Updated cost center ${payload.code} (${payload.name}).`);
+      } else {
+        await apiFetch('/api/v1/organization/cost-centers', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Added cost center ${payload.code} (${payload.name}).`);
+      }
+      resetCostCenterForm();
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save cost center.');
+    } finally {
+      setSavingCostCenter(false);
+    }
+  }
+
+  async function handleDeleteCostCenter(id: number, code: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/cost-centers/${id}`, { method: 'DELETE' });
+      setConfirmDeleteCcId(null);
+      if (editingCostCenterId === id) resetCostCenterForm();
+      setNotice(`Removed cost center ${code}.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete cost center.');
     }
   }
 
@@ -639,6 +865,30 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
+  async function handleAssignExtension(extId: number, extNumber: string, employeeIdValue: string) {
+    if (!employeeIdValue) return;
+    setErrorMsg('');
+    setNotice('');
+    setAssigningExtId(extId);
+    try {
+      await apiFetch(`/api/v1/organization/extensions/${extId}/assign`, {
+        method: 'POST',
+        body: JSON.stringify({ employeeId: Number(employeeIdValue) }),
+      });
+      setAssignEmpSelection((prev) => {
+        const next = { ...prev };
+        delete next[extId];
+        return next;
+      });
+      setNotice(`Assigned extension ${extNumber} and archived any prior assignment.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign extension.');
+    } finally {
+      setAssigningExtId(null);
+    }
+  }
+
   async function handleUnassignExtension(id: number, extNumber: string) {
     setErrorMsg('');
     setNotice('');
@@ -710,6 +960,339 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
+  function resetTrunkGroupForm() {
+    setEditingTrunkGroupId(null);
+    setShowTrunkGroupForm(false);
+    setTgForm({
+      pbxId: pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '',
+      groupCode: '',
+      name: '',
+      trunkType: 'public',
+      tariffPlanId: '',
+      sipHost: '',
+      pilotDid: '',
+      channelCount: '30',
+      transport: 'UDP',
+      notes: '',
+    });
+  }
+
+  function startEditTrunkGroup(tg: OrgData['trunkGroups'][number]) {
+    setEditingTrunkGroupId(tg.id);
+    setShowTrunkGroupForm(true);
+    setConfirmDeleteTgId(null);
+    setTgForm({
+      pbxId: String(tg.pbx_id),
+      groupCode: tg.group_code,
+      name: tg.name,
+      trunkType: tg.trunk_type === 'private' ? 'private' : 'public',
+      tariffPlanId: tg.tariff_plan_id ? String(tg.tariff_plan_id) : '',
+      sipHost: tg.sip_host ?? '',
+      pilotDid: tg.pilot_did ?? '',
+      channelCount: String(tg.channel_count ?? 30),
+      transport: (tg.transport as 'UDP' | 'TCP' | 'TLS' | 'PRI') || 'UDP',
+      notes: tg.notes ?? '',
+    });
+  }
+
+  async function handleSaveTrunkGroup(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    setSavingTrunkGroup(true);
+    try {
+      const payload = {
+        pbxId: Number(tgForm.pbxId),
+        groupCode: tgForm.groupCode.trim().toUpperCase(),
+        name: tgForm.name.trim(),
+        trunkType: tgForm.trunkType,
+        tariffPlanId: tgForm.trunkType === 'private' || !tgForm.tariffPlanId ? null : Number(tgForm.tariffPlanId),
+        sipHost: tgForm.sipHost.trim(),
+        pilotDid: tgForm.pilotDid.trim(),
+        channelCount: Math.max(0, Number(tgForm.channelCount) || 0),
+        transport: tgForm.transport,
+        notes: tgForm.notes.trim(),
+      };
+      if (editingTrunkGroupId) {
+        await apiFetch(`/api/v1/organization/trunk-groups/${editingTrunkGroupId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Updated SIP trunk group ${payload.groupCode} (${payload.name}).`);
+      } else {
+        await apiFetch('/api/v1/organization/trunk-groups', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Added SIP trunk group ${payload.groupCode} (${payload.name}).`);
+      }
+      resetTrunkGroupForm();
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk group configuration');
+    } finally {
+      setSavingTrunkGroup(false);
+    }
+  }
+
+  async function handleDeleteTrunkGroup(id: number, label: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/trunk-groups/${id}`, { method: 'DELETE' });
+      setConfirmDeleteTgId(null);
+      if (editingTrunkGroupId === id) resetTrunkGroupForm();
+      setNotice(`Removed trunk group ${label}. Mapped trunk channels and historical calls were unlinked safely.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk group');
+    }
+  }
+
+  function resetTrunkForm() {
+    const defaultPbxId = pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '';
+    const firstTg = orgData?.trunkGroups.find((tg) => String(tg.pbx_id) === defaultPbxId);
+    setEditingTrunkId(null);
+    setTrunkForm({
+      pbxId: defaultPbxId,
+      trunkGroupId: firstTg ? String(firstTg.id) : '',
+      trunkIdentifier: '',
+      description: '',
+    });
+  }
+
+  function startEditTrunk(t: NonNullable<OrgData['trunks']>[number]) {
+    setEditingTrunkId(t.id);
+    setConfirmDeleteTrunkId(null);
+    setTrunkForm({
+      pbxId: String(t.pbx_id),
+      trunkGroupId: t.trunk_group_id ? String(t.trunk_group_id) : '',
+      trunkIdentifier: t.trunk_identifier,
+      description: t.description ?? '',
+    });
+  }
+
+  function prefillUnmappedTrunk(u: NonNullable<OrgData['unmappedTrunks']>[number]) {
+    const firstTg = orgData?.trunkGroups.find((tg) => tg.pbx_id === u.pbx_id);
+    setEditingTrunkId(null);
+    setTrunkForm({
+      pbxId: String(u.pbx_id),
+      trunkGroupId: firstTg ? String(firstTg.id) : '',
+      trunkIdentifier: u.trunk_identifier,
+      description: `SIP Trunk ${u.trunk_identifier}`,
+    });
+  }
+
+  async function handleSaveTrunk(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    setSavingTrunk(true);
+    try {
+      const payload = {
+        pbxId: Number(trunkForm.pbxId),
+        trunkGroupId: trunkForm.trunkGroupId ? Number(trunkForm.trunkGroupId) : null,
+        trunkIdentifier: trunkForm.trunkIdentifier.trim().toUpperCase(),
+        description: trunkForm.description.trim(),
+      };
+      if (editingTrunkId) {
+        const res = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/trunks/${editingTrunkId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice(
+          `Updated SMDR trunk ${payload.trunkIdentifier}${res.syncedCalls > 0 ? ` (${res.syncedCalls} open call(s) synced)` : ''}.`
+        );
+      } else {
+        const res = await apiFetch<{ syncedCalls: number }>('/api/v1/organization/trunks', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(
+          `Mapped SMDR trunk ${payload.trunkIdentifier}${res.syncedCalls > 0 ? ` (${res.syncedCalls} open call(s) linked)` : ''}.`
+        );
+      }
+      resetTrunkForm();
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk channel mapping');
+    } finally {
+      setSavingTrunk(false);
+    }
+  }
+
+  async function handleDeleteTrunk(id: number, identifier: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/trunks/${id}`, { method: 'DELETE' });
+      setConfirmDeleteTrunkId(null);
+      if (editingTrunkId === id) resetTrunkForm();
+      setNotice(`Removed SMDR trunk mapping ${identifier}.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk mapping');
+    }
+  }
+
+  async function handleRerateOpenCallsForTrunks() {
+    setErrorMsg('');
+    setNotice('');
+    setReratingCalls(true);
+    try {
+      const res = await apiFetch<{ rerated: number }>('/api/v1/rating/rerate', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setNotice(`Synced trunk group assignments and re-rated ${res.rerated} open-period call record(s).`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to re-rate open calls');
+    } finally {
+      setReratingCalls(false);
+    }
+  }
+
+  async function handleQuickAssignTrunkGroup(
+    t: NonNullable<OrgData['trunks']>[number],
+    trunkGroupIdValue: string
+  ) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/trunks/${t.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          pbxId: t.pbx_id,
+          trunkGroupId: trunkGroupIdValue ? Number(trunkGroupIdValue) : null,
+          trunkIdentifier: t.trunk_identifier,
+          description: t.description ?? '',
+        }),
+      });
+      setNotice(
+        `Assigned SMDR trunk ${t.trunk_identifier}${res.syncedCalls > 0 ? ` (${res.syncedCalls} open call(s) synced)` : ''}.`
+      );
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group');
+    }
+  }
+
+  function resetAccountCodeForm() {
+    setEditingAccountCodeId(null);
+    setAcForm({
+      code: '',
+      description: '',
+      costCenterId: '',
+      billable: true,
+    });
+  }
+
+  function startEditAccountCode(ac: NonNullable<OrgData['accountCodes']>[number]) {
+    setEditingAccountCodeId(ac.id);
+    setConfirmDeleteAcId(null);
+    setAcForm({
+      code: ac.code,
+      description: ac.description,
+      costCenterId: ac.cost_center_id ? String(ac.cost_center_id) : '',
+      billable: Boolean(ac.billable),
+    });
+  }
+
+  function prefillUnmappedAccountCode(u: NonNullable<OrgData['unmappedAccountCodes']>[number]) {
+    const firstCc = orgData?.costCenters?.[0];
+    setEditingAccountCodeId(null);
+    setAcForm({
+      code: u.code,
+      description: `Account ${u.code}`,
+      costCenterId: firstCc ? String(firstCc.id) : '',
+      billable: true,
+    });
+  }
+
+  async function handleQuickAssignAccountCodeCostCenter(
+    ac: NonNullable<OrgData['accountCodes']>[number],
+    costCenterIdValue: string
+  ) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ syncedCalls?: number }>(`/api/v1/organization/account-codes/${ac.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          code: ac.code,
+          description: ac.description,
+          costCenterId: costCenterIdValue ? Number(costCenterIdValue) : null,
+          billable: Boolean(ac.billable),
+        }),
+      });
+      setNotice(
+        `Updated cost center for account code ${ac.code}${
+          (res.syncedCalls ?? 0) > 0 ? ` (${res.syncedCalls} open call(s) synced)` : ''
+        }.`
+      );
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign cost center to account code');
+    }
+  }
+
+  async function handleSaveAccountCode(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setNotice('');
+    setSavingAccountCode(true);
+    try {
+      const payload = {
+        code: acForm.code.trim(),
+        description: acForm.description.trim(),
+        costCenterId: acForm.costCenterId ? Number(acForm.costCenterId) : null,
+        billable: acForm.billable,
+      };
+      if (editingAccountCodeId) {
+        const res = await apiFetch<{ syncedCalls?: number }>(`/api/v1/organization/account-codes/${editingAccountCodeId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice(
+          `Updated account code ${payload.code} (${payload.description})${
+            (res.syncedCalls ?? 0) > 0 ? ` · synced ${res.syncedCalls} open call(s)` : ''
+          }.`
+        );
+      } else {
+        const res = await apiFetch<{ syncedCalls?: number }>('/api/v1/organization/account-codes', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(
+          `Configured account code ${payload.code} (${payload.description})${
+            (res.syncedCalls ?? 0) > 0 ? ` · synced ${res.syncedCalls} open call(s)` : ''
+          }.`
+        );
+      }
+      resetAccountCodeForm();
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save account code');
+    } finally {
+      setSavingAccountCode(false);
+    }
+  }
+
+  async function handleDeleteAccountCode(id: number, code: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/account-codes/${id}`, { method: 'DELETE' });
+      setConfirmDeleteAcId(null);
+      if (editingAccountCodeId === id) resetAccountCodeForm();
+      setNotice(`Removed account code ${code}. Historical call records retain their dialed code text.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete account code');
+    }
+  }
+
   async function handleAddAreaCode(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
@@ -750,9 +1333,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   if (!pbxData || !orgData) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading topology &amp; directory...</div>;
 
   const profileOptions = pbxData.profiles ?? [
-    { code: 'level2_207', name: 'MiVB Level 2 Extended (207-char)', recordLength: 207 },
-    { code: 'level1_169', name: 'MiVB Level 1 Standard (169-char)', recordLength: 169 },
-    { code: 'standard_90', name: 'MiVB Standard Legacy (90-char)', recordLength: 90 },
+    { code: 'auto', name: 'Auto-Detect (90–207 chars)', recordLength: 0 },
+    { code: 'level2_207', name: 'Extended Reporting Level 2 (207 chars)', recordLength: 207 },
+    { code: 'level1_169', name: 'Extended Reporting Level 1 (169 chars)', recordLength: 169 },
+    { code: 'standard_90', name: 'Standard SMDR (90 chars)', recordLength: 90 },
   ];
 
   const selectedPbx =
@@ -1273,6 +1857,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         )}
                         <span aria-hidden="true">·</span>
                         <span>{selectedPbx.site_name}</span>
+                        {selectedPbx.last_detected_profile && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">detected {selectedPbx.last_detected_profile}</span>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -1883,7 +2473,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 {/* Departments & Cost Centers */}
                 <div className="lg:col-span-6 glass-panel rounded-[18px] overflow-hidden flex flex-col">
                   <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
-                    <h2 className="text-sm font-semibold">Departments &amp; Cost Centers ({orgData.departments.length})</h2>
+                    <h2 className="text-sm font-semibold">Departments ({orgData.departments.length})</h2>
                   </div>
                   <div className="overflow-x-auto flex-1 max-h-64">
                     <table className="w-full text-xs">
@@ -1893,62 +2483,268 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           <th className="text-left px-4 py-2 font-medium">Division</th>
                           <th className="text-left px-4 py-2 font-medium">Cost Center</th>
                           <th className="text-left px-4 py-2 font-medium">Site</th>
+                          {canManageInfra && <th className="text-right px-4 py-2 font-medium">Actions</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--glass-line)]">
-                        {orgData.departments.map((d) => (
-                          <tr key={d.id} className="hover:bg-[var(--glass-hover)]">
-                            <td className="px-4 py-2 font-medium">{d.name}</td>
-                            <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{d.division}</td>
-                            <td className="px-4 py-2 font-mono">{d.cost_center_code || '—'}</td>
-                            <td className="px-4 py-2">{d.site_name || '—'}</td>
+                        {orgData.departments.length === 0 ? (
+                          <tr>
+                            <td colSpan={canManageInfra ? 5 : 4} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                              No departments configured yet. Add a department below to begin chargeback grouping.
+                            </td>
                           </tr>
-                        ))}
+                        ) : (
+                          orgData.departments.map((d) => (
+                            <tr key={d.id} className="hover:bg-[var(--glass-hover)]">
+                              <td className="px-4 py-2 font-medium">{d.name}</td>
+                              <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{d.division}</td>
+                              <td className="px-4 py-2 font-mono">{d.cost_center_code || '—'}</td>
+                              <td className="px-4 py-2">{d.site_name || '—'}</td>
+                              {canManageInfra && (
+                                <td className="px-4 py-2 text-right whitespace-nowrap">
+                                  {confirmDeleteDeptId === d.id ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteDepartment(d.id, d.name)}
+                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteDeptId(null)}
+                                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        title="Edit Department"
+                                        onClick={() => startEditDepartment(d)}
+                                        className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Delete Department"
+                                        onClick={() => setConfirmDeleteDeptId(d.id)}
+                                        className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
                   {canManageInfra && (
-                    <form onSubmit={handleCreateDepartment} className="p-3 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                      <select
-                        value={deptSiteId}
-                        onChange={(e) => setDeptSiteId(e.target.value)}
-                        className="glass-input px-2 py-1.5 rounded-[11px]"
-                      >
-                        {orgData.sites.map((s) => (
-                          <option key={s.id} value={String(s.id)}>
-                            {s.site_code}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Dept Name"
-                        value={deptName}
-                        onChange={(e) => setDeptName(e.target.value)}
-                        className="glass-input px-2 py-1.5 rounded-[11px]"
-                      />
-                      <input
-                        type="text"
-                        required
-                        placeholder="Division"
-                        value={deptDivision}
-                        onChange={(e) => setDeptDivision(e.target.value)}
-                        className="glass-input px-2 py-1.5 rounded-[11px]"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Cost Center (CC-10)"
-                        value={deptCostCenter}
-                        onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
-                        className="glass-input px-2 py-1.5 rounded-[11px] font-mono uppercase"
-                      />
-                      <button type="submit" className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold">
-                        Add Dept
-                      </button>
+                    <form onSubmit={handleSaveDepartment} className="p-3 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs">
+                      {editingDeptId && (
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            Editing Department: {deptName}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={resetDepartmentForm}
+                            className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                          >
+                            Cancel Edit
+                          </button>
+                        </div>
+                      )}
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        <select
+                          value={deptSiteId}
+                          onChange={(e) => setDeptSiteId(e.target.value)}
+                          className="glass-input px-2 py-1.5 rounded-[11px]"
+                        >
+                          {orgData.sites.map((s) => (
+                            <option key={s.id} value={String(s.id)}>
+                              {s.site_code}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Dept Name"
+                          value={deptName}
+                          onChange={(e) => setDeptName(e.target.value)}
+                          className="glass-input px-2 py-1.5 rounded-[11px]"
+                        />
+                        <input
+                          type="text"
+                          required
+                          placeholder="Division"
+                          value={deptDivision}
+                          onChange={(e) => setDeptDivision(e.target.value)}
+                          className="glass-input px-2 py-1.5 rounded-[11px]"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Cost Center (CC-10)"
+                          value={deptCostCenter}
+                          onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
+                          className="glass-input px-2 py-1.5 rounded-[11px] font-mono uppercase"
+                        />
+                        <button type="submit" className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold">
+                          {editingDeptId ? 'Save Dept' : 'Add Dept'}
+                        </button>
+                      </div>
                     </form>
                   )}
                 </div>
+              </div>
+
+              {/* Standalone Cost Centers Registry */}
+              <div className="glass-panel rounded-[18px] overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold">Cost Centers ({(orgData.costCenters ?? []).length})</h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Link billing cost centers to departments and SMDR project account codes
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto max-h-60">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                      <tr>
+                        <th className="text-left px-4 py-2 font-medium">Cost Center Code</th>
+                        <th className="text-left px-4 py-2 font-medium">Name / Label</th>
+                        <th className="text-left px-4 py-2 font-medium">Linked Department</th>
+                        {canManageAccountCodes && <th className="text-right px-4 py-2 font-medium">Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--glass-line)]">
+                      {(orgData.costCenters ?? []).length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={canManageAccountCodes ? 4 : 3}
+                            className="px-4 py-6 text-center text-slate-500 dark:text-slate-400"
+                          >
+                            No cost centers configured yet. Create one below or enter a cost center code when adding a department.
+                          </td>
+                        </tr>
+                      ) : (
+                        (orgData.costCenters ?? []).map((cc) => (
+                          <tr key={cc.id} className="hover:bg-[var(--glass-hover)]">
+                            <td className="px-4 py-2 font-mono font-semibold whitespace-nowrap">{cc.code}</td>
+                            <td className="px-4 py-2 font-medium">{cc.name}</td>
+                            <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{cc.department_name || 'Unlinked'}</td>
+                            {canManageAccountCodes && (
+                              <td className="px-4 py-2 text-right whitespace-nowrap">
+                                {confirmDeleteCcId === cc.id ? (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteCostCenter(cc.id, cc.code)}
+                                      className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteCcId(null)}
+                                      className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      title="Edit Cost Center"
+                                      onClick={() => startEditCostCenter(cc)}
+                                      className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Delete Cost Center"
+                                      onClick={() => setConfirmDeleteCcId(cc.id)}
+                                      className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {canManageAccountCodes && (
+                  <form onSubmit={handleSaveCostCenter} className="p-3 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs">
+                    {editingCostCenterId && (
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          Editing Cost Center: {ccForm.code}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={resetCostCenterForm}
+                          className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                        >
+                          Cancel Edit
+                        </button>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <input
+                        type="text"
+                        required
+                        placeholder="Code (e.g. CC-100)"
+                        value={ccForm.code}
+                        onChange={(e) => setCcForm({ ...ccForm, code: e.target.value.toUpperCase() })}
+                        className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
+                      />
+                      <input
+                        type="text"
+                        required
+                        placeholder="Cost Center Name"
+                        value={ccForm.name}
+                        onChange={(e) => setCcForm({ ...ccForm, name: e.target.value })}
+                        className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"
+                      />
+                      <select
+                        value={ccForm.departmentId}
+                        onChange={(e) => setCcForm({ ...ccForm, departmentId: e.target.value })}
+                        className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        <option value="">No Department Link</option>
+                        {orgData.departments.map((d) => (
+                          <option key={d.id} value={String(d.id)}>
+                            {d.name} ({d.division})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={savingCostCenter}
+                        className="glass-btn-primary sm:col-span-2 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                      >
+                        {savingCostCenter ? 'Saving...' : editingCostCenterId ? 'Save Center' : 'Add Center'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
             </div>
           )}
@@ -2028,15 +2824,23 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
-                    {orgData.employees.map((e) => (
-                      <tr key={e.id} className="hover:bg-[var(--glass-hover)]">
-                        <td className="px-4 py-2 font-mono font-semibold">{e.employee_code}</td>
-                        <td className="px-4 py-2 font-medium">{e.full_name}</td>
-                        <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{e.email || '—'}</td>
-                        <td className="px-4 py-2">{e.department_name || '—'}</td>
-                        <td className="px-4 py-2">{e.site_name || '—'}</td>
+                    {orgData.employees.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                          No employees configured yet. Add an employee below or use Bulk CSV Import.
+                        </td>
                       </tr>
-                    ))}
+                    ) : (
+                      orgData.employees.map((e) => (
+                        <tr key={e.id} className="hover:bg-[var(--glass-hover)]">
+                          <td className="px-4 py-2 font-mono font-semibold">{e.employee_code}</td>
+                          <td className="px-4 py-2 font-medium">{e.full_name}</td>
+                          <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{e.email || '—'}</td>
+                          <td className="px-4 py-2">{e.department_name || '—'}</td>
+                          <td className="px-4 py-2">{e.site_name || '—'}</td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2132,50 +2936,87 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
-                    {orgData.extensions.map((ext) => (
-                      <tr key={ext.id} className="hover:bg-[var(--glass-hover)]">
-                        <td className="px-4 py-2.5 font-mono font-semibold">{ext.extension_number}</td>
-                        <td className="px-4 py-2.5 capitalize">{ext.extension_type || 'station'}</td>
-                        <td className="px-4 py-2.5">
-                          {ext.pbx_name} <span className="text-slate-500">({ext.site_name})</span>
+                    {orgData.extensions.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={canManageInfra ? 6 : 5}
+                          className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
+                        >
+                          No extensions configured yet. Add an extension below or assign one during employee import.
                         </td>
-                        <td className="px-4 py-2.5">
-                          {ext.assigned_employee ? (
-                            <span>
-                              {ext.assigned_employee}
-                              {ext.effective_from ? (
-                                <span className="text-slate-500 dark:text-slate-400 font-mono ml-1.5">
-                                  (since {ext.effective_from})
-                                </span>
-                              ) : null}
-                            </span>
-                          ) : (
-                            <span className="text-slate-500 dark:text-slate-400">Unassigned</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">
-                          {ext.previous_employee
-                            ? `${ext.previous_employee} (ended ${ext.previous_effective_to || '—'})${
-                                (ext.history_count ?? 0) > 1 ? ` +${(ext.history_count ?? 1) - 1} more` : ''
-                              }`
-                            : 'No prior holder'}
-                        </td>
-                        {canManageInfra && (
-                          <td className="px-4 py-2.5 text-right">
-                            {ext.assigned_employee && (
-                              <button
-                                type="button"
-                                onClick={() => handleUnassignExtension(ext.id, ext.extension_number)}
-                                className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 hover:underline"
-                              >
-                                <UserMinus className="w-3 h-3" />
-                                <span>Unassign</span>
-                              </button>
+                      </tr>
+                    ) : (
+                      orgData.extensions.map((ext) => (
+                        <tr key={ext.id} className="hover:bg-[var(--glass-hover)]">
+                          <td className="px-4 py-2.5 font-mono font-semibold">{ext.extension_number}</td>
+                          <td className="px-4 py-2.5 capitalize">{ext.extension_type || 'station'}</td>
+                          <td className="px-4 py-2.5">
+                            {ext.pbx_name} <span className="text-slate-500">({ext.site_name})</span>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {ext.assigned_employee ? (
+                              <span>
+                                {ext.assigned_employee}
+                                {ext.effective_from ? (
+                                  <span className="text-slate-500 dark:text-slate-400 font-mono ml-1.5">
+                                    (since {ext.effective_from})
+                                  </span>
+                                ) : null}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 dark:text-slate-400">Unassigned</span>
                             )}
                           </td>
-                        )}
-                      </tr>
-                    ))}
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">
+                            {ext.previous_employee
+                              ? `${ext.previous_employee} (ended ${ext.previous_effective_to || '—'})${
+                                  (ext.history_count ?? 0) > 1 ? ` +${(ext.history_count ?? 1) - 1} more` : ''
+                                }`
+                              : 'No prior holder'}
+                          </td>
+                          {canManageInfra && (
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2 justify-end">
+                                {orgData.employees.length > 0 && (
+                                  <div className="inline-flex items-center gap-1">
+                                    <select
+                                      aria-label={`Assign employee to extension ${ext.extension_number}`}
+                                      value={assignEmpSelection[ext.id] ?? ''}
+                                      disabled={assigningExtId === ext.id}
+                                      onChange={(e) => {
+                                        const empVal = e.target.value;
+                                        setAssignEmpSelection((prev) => ({ ...prev, [ext.id]: empVal }));
+                                        if (empVal) {
+                                          void handleAssignExtension(ext.id, ext.extension_number, empVal);
+                                        }
+                                      }}
+                                      className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[140px]"
+                                    >
+                                      <option value="">{ext.assigned_employee ? 'Reassign...' : 'Assign...'}</option>
+                                      {orgData.employees.map((emp) => (
+                                        <option key={emp.id} value={String(emp.id)}>
+                                          {emp.full_name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+                                {ext.assigned_employee && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnassignExtension(ext.id, ext.extension_number)}
+                                    className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 hover:underline"
+                                  >
+                                    <UserMinus className="w-3 h-3" />
+                                    <span>Unassign</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2405,14 +3246,233 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           )}
 
           {orgTab === 'trunks' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden">
-                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
-                  <h2 className="text-sm font-semibold">Trunk Groups &amp; Tariff Assignments</h2>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {orgData.trunkGroups.length} groups
-                  </span>
+            <div className="space-y-5">
+              {/* 1. SIP Trunk Groups & Routing Configuration */}
+              <div className="glass-panel rounded-[18px] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-semibold">SIP Trunk Groups &amp; Routing Configuration</h2>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {orgData.trunkGroups.length} group{orgData.trunkGroups.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Configure SIP SBC endpoints, pilot DIDs, channel capacity, public vs. private tie-trunk classification, and tariff plan bindings
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canAssignTariffs && (
+                      <button
+                        type="button"
+                        disabled={reratingCalls}
+                        onClick={handleRerateOpenCallsForTrunks}
+                        className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${reratingCalls ? 'animate-spin' : ''}`} />
+                        <span>{reratingCalls ? 'Syncing & Re-rating...' : 'Sync & Re-rate Open Calls'}</span>
+                      </button>
+                    )}
+                    {canManageInfra && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (showTrunkGroupForm && !editingTrunkGroupId) {
+                            resetTrunkGroupForm();
+                          } else {
+                            setEditingTrunkGroupId(null);
+                            setTgForm({
+                              pbxId: pbxData.controllers[0] ? String(pbxData.controllers[0].id) : '',
+                              groupCode: '',
+                              name: '',
+                              trunkType: 'public',
+                              tariffPlanId: '',
+                              sipHost: '',
+                              pilotDid: '',
+                              channelCount: '30',
+                              transport: 'UDP',
+                              notes: '',
+                            });
+                            setShowTrunkGroupForm(true);
+                          }
+                        }}
+                        className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] text-xs font-semibold"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{showTrunkGroupForm && !editingTrunkGroupId ? 'Close Form' : 'Add Trunk Group'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {canManageInfra && showTrunkGroupForm && (
+                  <form
+                    onSubmit={handleSaveTrunkGroup}
+                    className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {editingTrunkGroupId ? 'Edit SIP Trunk Group' : 'New SIP Trunk Group'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={resetTrunkGroupForm}
+                        className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                      <div>
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">PBX Controller</label>
+                        <select
+                          required
+                          value={tgForm.pbxId}
+                          onChange={(e) => setTgForm({ ...tgForm, pbxId: e.target.value })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          {pbxData.controllers.map((c) => (
+                            <option key={c.id} value={String(c.id)}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Group Code</label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. TG1 or SIP1"
+                          value={tgForm.groupCode}
+                          onChange={(e) => setTgForm({ ...tgForm, groupCode: e.target.value.toUpperCase() })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
+                        />
+                      </div>
+                      <div className="lg:col-span-2">
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Trunk Group Name</label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. Primary SIP Trunk (Carrier SBC)"
+                          value={tgForm.name}
+                          onChange={(e) => setTgForm({ ...tgForm, name: e.target.value })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Trunk Classification</label>
+                        <select
+                          value={tgForm.trunkType}
+                          onChange={(e) => {
+                            const nextType = e.target.value as 'public' | 'private';
+                            setTgForm({
+                              ...tgForm,
+                              trunkType: nextType,
+                              tariffPlanId: nextType === 'private' ? '' : tgForm.tariffPlanId,
+                            });
+                          }}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          <option value="public">Public PSTN / SIP Carrier</option>
+                          <option value="private">Private Inter-PBX Tie Trunk</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                      <div>
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Signaling / Transport</label>
+                        <select
+                          value={tgForm.transport}
+                          onChange={(e) =>
+                            setTgForm({ ...tgForm, transport: e.target.value as 'UDP' | 'TCP' | 'TLS' | 'PRI' })
+                          }
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          <option value="UDP">SIP / UDP</option>
+                          <option value="TCP">SIP / TCP</option>
+                          <option value="TLS">SIP / TLS (Encrypted)</option>
+                          <option value="PRI">ISDN PRI / E1</option>
+                        </select>
+                      </div>
+                      <div className="lg:col-span-2">
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">SIP Proxy / SBC Endpoint</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 10.20.1.10:5060 or sbc.carrier.ph"
+                          value={tgForm.sipHost}
+                          onChange={(e) => setTgForm({ ...tgForm, sipHost: e.target.value })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Pilot / Main DID</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 0288102000"
+                          value={tgForm.pilotDid}
+                          onChange={(e) => setTgForm({ ...tgForm, pilotDid: e.target.value })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">SIP Channels</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={5000}
+                          value={tgForm.channelCount}
+                          onChange={(e) => setTgForm({ ...tgForm, channelCount: e.target.value })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan</label>
+                        <select
+                          disabled={tgForm.trunkType === 'private'}
+                          value={tgForm.trunkType === 'private' ? '' : tgForm.tariffPlanId}
+                          onChange={(e) => setTgForm({ ...tgForm, tariffPlanId: e.target.value })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
+                        >
+                          <option value="">
+                            {tgForm.trunkType === 'private' ? 'Zero-Rated Tie Trunk' : 'Inherit Controller Plan'}
+                          </option>
+                          {tariffPlans.map((tp) => (
+                            <option key={tp.id} value={String(tp.id)}>
+                              {tp.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div className="flex-1 min-w-[220px]">
+                        <label className="block text-slate-600 dark:text-slate-400 mb-1">Route / ARS Notes (Optional)</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. ARS Route 1 — Outbound NDD/IDD via Carrier SBC"
+                          value={tgForm.notes}
+                          onChange={(e) => setTgForm({ ...tgForm, notes: e.target.value })}
+                          className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingTrunkGroup}
+                        className="glass-btn-primary px-4 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                      >
+                        {savingTrunkGroup
+                          ? 'Saving...'
+                          : editingTrunkGroupId
+                          ? 'Update Trunk Group'
+                          : 'Create Trunk Group'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
@@ -2420,82 +3480,576 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <th className="text-left px-3.5 py-2 font-medium">Code</th>
                         <th className="text-left px-3.5 py-2 font-medium">Trunk Group</th>
                         <th className="text-left px-3.5 py-2 font-medium">Controller</th>
+                        <th className="text-left px-3.5 py-2 font-medium">SIP Endpoint &amp; Capacity</th>
                         <th className="text-left px-3.5 py-2 font-medium">Type</th>
+                        <th className="text-right px-3.5 py-2 font-medium">Mapped IDs</th>
                         <th className="text-left px-3.5 py-2 font-medium">Tariff Plan</th>
+                        {canManageInfra && <th className="text-right px-3.5 py-2 font-medium">Actions</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
-                      {orgData.trunkGroups.map((tg) => (
-                        <tr key={tg.id} className="hover:bg-[var(--glass-hover)]">
-                          <td className="px-3.5 py-2.5 font-mono font-semibold whitespace-nowrap">{tg.group_code}</td>
-                          <td className="px-3.5 py-2.5 font-medium">{tg.name}</td>
-                          <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300">{tg.pbx_name}</td>
-                          <td className="px-3.5 py-2.5 capitalize">{tg.trunk_type}</td>
-                          <td className="px-3.5 py-2.5">
-                            {tg.trunk_type === 'private' ? (
-                              <span className="text-slate-500 dark:text-slate-400">Private Tie Trunk (Zero-Rated)</span>
-                            ) : canAssignTariffs ? (
-                              <select
-                                value={tg.tariff_plan_id ?? ''}
-                                onChange={(e) =>
-                                  handleAssignTrunkPlan(tg.id, e.target.value ? Number(e.target.value) : null)
-                                }
-                                className="glass-input w-full max-w-[220px] px-2 py-1 rounded-[11px]"
-                              >
-                                <option value="">Inherit Controller Plan</option>
-                                {tariffPlans.map((tp) => (
-                                  <option key={tp.id} value={tp.id}>
-                                    {tp.name}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span>{tg.tariff_plan_name || 'Inherit Controller Plan'}</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="lg:col-span-5 glass-panel rounded-[18px] overflow-hidden">
-                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
-                  <h2 className="text-sm font-semibold">Project &amp; Account Codes</h2>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {(orgData.accountCodes ?? []).length} codes
-                  </span>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
-                      <tr>
-                        <th className="text-left px-4 py-2 font-medium">Account Code</th>
-                        <th className="text-left px-4 py-2 font-medium">Project / Label</th>
-                        <th className="text-left px-4 py-2 font-medium">Cost Center</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--glass-line)]">
-                      {(orgData.accountCodes ?? []).length === 0 ? (
+                      {orgData.trunkGroups.length === 0 ? (
                         <tr>
-                          <td colSpan={3} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                            No project account codes configured.
+                          <td colSpan={canManageInfra ? 8 : 7} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                            No SIP trunk groups configured yet.
                           </td>
                         </tr>
                       ) : (
-                        (orgData.accountCodes ?? []).map((ac) => (
-                          <tr key={ac.id} className="hover:bg-[var(--glass-hover)]">
-                            <td className="px-4 py-2 font-mono font-semibold">{ac.code}</td>
-                            <td className="px-4 py-2">{ac.name}</td>
-                            <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400">
-                              {ac.cost_center_code || '—'}
+                        orgData.trunkGroups.map((tg) => (
+                          <tr key={tg.id} className="hover:bg-[var(--glass-hover)]">
+                            <td className="px-3.5 py-2.5 font-mono font-semibold whitespace-nowrap">{tg.group_code}</td>
+                            <td className="px-3.5 py-2.5">
+                              <div className="font-medium text-slate-900 dark:text-slate-100">{tg.name}</div>
+                              {tg.notes && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
+                                  {tg.notes}
+                                </div>
+                              )}
                             </td>
+                            <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {tg.pbx_name}
+                            </td>
+                            <td className="px-3.5 py-2.5 font-mono text-[11px]">
+                              <div className="text-slate-800 dark:text-slate-200">
+                                {tg.transport || 'UDP'} · {tg.sip_host || 'No SBC host set'}
+                              </div>
+                              <div className="text-slate-500 dark:text-slate-400 tabular-nums">
+                                {tg.channel_count ?? 30} ch{tg.pilot_did ? ` · DID ${tg.pilot_did}` : ''}
+                              </div>
+                            </td>
+                            <td className="px-3.5 py-2.5 whitespace-nowrap">
+                              <span
+                                className={
+                                  tg.trunk_type === 'private'
+                                    ? 'text-slate-600 dark:text-slate-300 font-medium'
+                                    : 'text-teal-700 dark:text-teal-300 font-medium'
+                                }
+                              >
+                                {tg.trunk_type === 'private' ? 'Private Tie' : 'Public SIP'}
+                              </span>
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right font-mono tabular-nums">
+                              {tg.trunk_count ?? 0}
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              {tg.trunk_type === 'private' ? (
+                                <span className="text-slate-500 dark:text-slate-400">Zero-Rated Tie Trunk</span>
+                              ) : canAssignTariffs ? (
+                                <select
+                                  value={tg.tariff_plan_id ?? ''}
+                                  onChange={(e) =>
+                                    handleAssignTrunkPlan(tg.id, e.target.value ? Number(e.target.value) : null)
+                                  }
+                                  className="glass-input w-full max-w-[200px] px-2 py-1 rounded-[11px]"
+                                >
+                                  <option value="">Inherit Controller Plan</option>
+                                  {tariffPlans.map((tp) => (
+                                    <option key={tp.id} value={tp.id}>
+                                      {tp.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span>{tg.tariff_plan_name || 'Inherit Controller Plan'}</span>
+                              )}
+                            </td>
+                            {canManageInfra && (
+                              <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                                {confirmDeleteTgId === tg.id ? (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteTrunkGroup(tg.id, tg.group_code)}
+                                      className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteTgId(null)}
+                                      className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      title="Edit SIP Trunk Group"
+                                      onClick={() => startEditTrunkGroup(tg)}
+                                      className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Delete Trunk Group"
+                                      onClick={() => setConfirmDeleteTgId(tg.id)}
+                                      className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </span>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         ))
                       )}
                     </tbody>
                   </table>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* 2. Configured Trunks / SMDR Trunk Identifier Mapping */}
+                <div className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+                  <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold">Configured Trunks &amp; SMDR Identifier Mapping</h2>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        Maps MiVoice Business SMDR trunk identifiers (e.g. <span className="font-mono">T001</span>,{' '}
+                        <span className="font-mono">X010</span>) to their SIP trunk group
+                      </p>
+                    </div>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {(orgData.trunks ?? []).length} trunk{(orgData.trunks ?? []).length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+
+                  {(orgData.unmappedTrunks ?? []).length > 0 && (
+                    <div className="px-4 py-2.5 border-b border-[var(--glass-line)] bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Unmapped SMDR trunk identifier{(orgData.unmappedTrunks ?? []).length === 1 ? '' : 's'} detected in calls:
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(orgData.unmappedTrunks ?? []).map((u) => (
+                          <button
+                            key={`${u.pbx_id}:${u.trunk_identifier}`}
+                            type="button"
+                            disabled={!canManageInfra}
+                            onClick={() => prefillUnmappedTrunk(u)}
+                            className="glass-btn-secondary px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
+                            title={`Map ${u.trunk_identifier} (${u.call_count} call(s) on ${u.pbx_name})`}
+                          >
+                            + Map {u.trunk_identifier} ({u.call_count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="overflow-x-auto flex-1">
+                    <table className="w-full text-xs">
+                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                        <tr>
+                          <th className="text-left px-3.5 py-2 font-medium">SMDR Trunk ID</th>
+                          <th className="text-left px-3.5 py-2 font-medium">Controller</th>
+                          <th className="text-left px-3.5 py-2 font-medium">Assigned Trunk Group</th>
+                          <th className="text-left px-3.5 py-2 font-medium">Description</th>
+                          {canManageInfra && <th className="text-right px-3.5 py-2 font-medium">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--glass-line)]">
+                        {(orgData.trunks ?? []).length === 0 ? (
+                          <tr>
+                            <td colSpan={canManageInfra ? 5 : 4} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                              No SMDR trunk identifiers mapped yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          (orgData.trunks ?? []).map((t) => (
+                            <tr key={t.id} className="hover:bg-[var(--glass-hover)]">
+                              <td className="px-3.5 py-2.5 font-mono font-semibold whitespace-nowrap">
+                                {t.trunk_identifier}
+                              </td>
+                              <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                {t.pbx_name}
+                              </td>
+                              <td className="px-3.5 py-2.5">
+                                {canManageInfra ? (
+                                  <select
+                                    aria-label={`Assign trunk group for ${t.trunk_identifier}`}
+                                    value={t.trunk_group_id ? String(t.trunk_group_id) : ''}
+                                    onChange={(e) => handleQuickAssignTrunkGroup(t, e.target.value)}
+                                    className="glass-input px-2 py-1 rounded-[9px] text-xs w-full max-w-[230px]"
+                                  >
+                                    <option value="">Unassigned (Controller Default)</option>
+                                    {orgData.trunkGroups
+                                      .filter((tg) => tg.pbx_id === t.pbx_id)
+                                      .map((tg) => (
+                                        <option key={tg.id} value={String(tg.id)}>
+                                          {tg.group_code} — {tg.name}
+                                        </option>
+                                      ))}
+                                  </select>
+                                ) : t.trunk_group_code ? (
+                                  <span>
+                                    <span className="font-mono font-semibold">{t.trunk_group_code}</span>
+                                    <span className="text-slate-600 dark:text-slate-300 ml-1.5">
+                                      — {t.trunk_group_name}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="text-amber-700 dark:text-amber-400">Unassigned (Controller Default)</span>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-400">
+                                {t.description || '—'}
+                              </td>
+                              {canManageInfra && (
+                                <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                                  {confirmDeleteTrunkId === t.id ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteTrunk(t.id, t.trunk_identifier)}
+                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteTrunkId(null)}
+                                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        title="Edit Trunk Mapping"
+                                        onClick={() => startEditTrunk(t)}
+                                        className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Delete Trunk Mapping"
+                                        onClick={() => setConfirmDeleteTrunkId(t.id)}
+                                        className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {canManageInfra && (
+                    <form
+                      onSubmit={handleSaveTrunk}
+                      className="p-3.5 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {editingTrunkId ? `Edit Trunk ${trunkForm.trunkIdentifier}` : 'Map SMDR Trunk Identifier'}
+                        </span>
+                        {editingTrunkId && (
+                          <button
+                            type="button"
+                            onClick={resetTrunkForm}
+                            className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                          >
+                            Cancel Edit
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <select
+                          required
+                          value={trunkForm.pbxId}
+                          onChange={(e) => {
+                            const nextPbxId = e.target.value;
+                            const firstTg = orgData.trunkGroups.find((tg) => String(tg.pbx_id) === nextPbxId);
+                            setTrunkForm({
+                              ...trunkForm,
+                              pbxId: nextPbxId,
+                              trunkGroupId: firstTg ? String(firstTg.id) : '',
+                            });
+                          }}
+                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          {pbxData.controllers.map((c) => (
+                            <option key={c.id} value={String(c.id)}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Trunk ID (e.g. T004)"
+                          value={trunkForm.trunkIdentifier}
+                          onChange={(e) =>
+                            setTrunkForm({ ...trunkForm, trunkIdentifier: e.target.value.toUpperCase() })
+                          }
+                          className="glass-input sm:col-span-2 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
+                        />
+                        <select
+                          value={trunkForm.trunkGroupId}
+                          onChange={(e) => setTrunkForm({ ...trunkForm, trunkGroupId: e.target.value })}
+                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          <option value="">Unassigned</option>
+                          {orgData.trunkGroups
+                            .filter((tg) => !trunkForm.pbxId || String(tg.pbx_id) === trunkForm.pbxId)
+                            .map((tg) => (
+                              <option key={tg.id} value={String(tg.id)}>
+                                {tg.group_code} — {tg.name}
+                              </option>
+                            ))}
+                        </select>
+                        <input
+                          type="text"
+                          placeholder="Description (e.g. Carrier SIP Ch 3)"
+                          value={trunkForm.description}
+                          onChange={(e) => setTrunkForm({ ...trunkForm, description: e.target.value })}
+                          className="glass-input sm:col-span-2 px-2.5 py-1.5 rounded-[11px]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingTrunk}
+                          className="glass-btn-primary sm:col-span-2 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                        >
+                          {savingTrunk ? 'Saving...' : editingTrunkId ? 'Save Trunk' : 'Add Trunk'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+
+                {/* 3. Project & Account Codes */}
+                <div className="lg:col-span-5 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+                  <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold">Project &amp; Account Codes</h2>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        Account codes dialed in MiVB SMDR for chargeback &amp; reporting
+                      </p>
+                    </div>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {(orgData.accountCodes ?? []).length} code{(orgData.accountCodes ?? []).length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+
+                  {(orgData.unmappedAccountCodes ?? []).length > 0 && (
+                    <div className="px-4 py-2.5 border-b border-[var(--glass-line)] bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Detected SMDR account code{(orgData.unmappedAccountCodes ?? []).length === 1 ? '' : 's'} in calls:
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(orgData.unmappedAccountCodes ?? []).map((u) => (
+                          <button
+                            key={u.code}
+                            type="button"
+                            disabled={!canManageAccountCodes}
+                            onClick={() => prefillUnmappedAccountCode(u)}
+                            className="glass-btn-secondary px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
+                            title={`Configure account code ${u.code} (${u.call_count} call(s))`}
+                          >
+                            + Configure {u.code} ({u.call_count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="overflow-x-auto flex-1">
+                    <table className="w-full text-xs">
+                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                        <tr>
+                          <th className="text-left px-3.5 py-2 font-medium">Code</th>
+                          <th className="text-left px-3.5 py-2 font-medium">Project / Label</th>
+                          <th className="text-left px-3.5 py-2 font-medium">Cost Center</th>
+                          <th className="text-left px-3.5 py-2 font-medium">Billing</th>
+                          {canManageAccountCodes && <th className="text-right px-3.5 py-2 font-medium">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--glass-line)]">
+                        {(orgData.accountCodes ?? []).length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={canManageAccountCodes ? 5 : 4}
+                              className="px-4 py-6 text-center text-slate-500 dark:text-slate-400"
+                            >
+                              No project account codes configured.
+                            </td>
+                          </tr>
+                        ) : (
+                          (orgData.accountCodes ?? []).map((ac) => (
+                            <tr key={ac.id} className="hover:bg-[var(--glass-hover)]">
+                              <td className="px-3.5 py-2.5 font-mono font-semibold whitespace-nowrap">{ac.code}</td>
+                              <td className="px-3.5 py-2.5">{ac.description}</td>
+                              <td className="px-3.5 py-2.5 whitespace-nowrap">
+                                {canManageAccountCodes ? (
+                                  <select
+                                    aria-label={`Assign cost center for account code ${ac.code}`}
+                                    value={ac.cost_center_id ? String(ac.cost_center_id) : ''}
+                                    onChange={(e) => handleQuickAssignAccountCodeCostCenter(ac, e.target.value)}
+                                    className="glass-input px-2 py-1 rounded-[9px] text-xs font-mono max-w-[160px]"
+                                  >
+                                    <option value="">None</option>
+                                    {(orgData.costCenters ?? []).map((cc) => (
+                                      <option key={cc.id} value={String(cc.id)}>
+                                        {cc.code} — {cc.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="font-mono text-slate-600 dark:text-slate-400">
+                                    {ac.cost_center_code || '—'}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-2.5 whitespace-nowrap">
+                                <span
+                                  className={
+                                    ac.billable
+                                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }
+                                >
+                                  {ac.billable ? 'Billable' : 'Non-Billable'}
+                                </span>
+                              </td>
+                              {canManageAccountCodes && (
+                                <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                                  {confirmDeleteAcId === ac.id ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteAccountCode(ac.id, ac.code)}
+                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteAcId(null)}
+                                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        title="Edit Account Code"
+                                        onClick={() => startEditAccountCode(ac)}
+                                        className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Delete Account Code"
+                                        onClick={() => setConfirmDeleteAcId(ac.id)}
+                                        className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {canManageAccountCodes && (
+                    <form
+                      onSubmit={handleSaveAccountCode}
+                      className="p-3.5 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {editingAccountCodeId ? `Edit Account Code ${acForm.code}` : 'Add Account Code'}
+                        </span>
+                        {editingAccountCodeId && (
+                          <button
+                            type="button"
+                            onClick={resetAccountCodeForm}
+                            className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                          >
+                            Cancel Edit
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          required
+                          placeholder="Code (e.g. 4001)"
+                          value={acForm.code}
+                          onChange={(e) => setAcForm({ ...acForm, code: e.target.value })}
+                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px] font-mono"
+                        />
+                        <input
+                          type="text"
+                          required
+                          placeholder="Project / Client Description"
+                          value={acForm.description}
+                          onChange={(e) => setAcForm({ ...acForm, description: e.target.value })}
+                          className="glass-input sm:col-span-5 px-2.5 py-1.5 rounded-[11px]"
+                        />
+                        <select
+                          value={acForm.costCenterId}
+                          onChange={(e) => setAcForm({ ...acForm, costCenterId: e.target.value })}
+                          className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          <option value="">No Cost Center</option>
+                          {(orgData.costCenters ?? []).map((cc) => (
+                            <option key={cc.id} value={String(cc.id)}>
+                              {cc.code} — {cc.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={acForm.billable}
+                            onChange={(e) => setAcForm({ ...acForm, billable: e.target.checked })}
+                            className="rounded border-slate-400"
+                          />
+                          <span>Billable to Client / Cost Center</span>
+                        </label>
+                        <button
+                          type="submit"
+                          disabled={savingAccountCode}
+                          className="glass-btn-primary px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                        >
+                          {savingAccountCode
+                            ? 'Saving...'
+                            : editingAccountCodeId
+                            ? 'Save Code'
+                            : 'Add Account Code'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               </div>
             </div>

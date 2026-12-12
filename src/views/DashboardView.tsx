@@ -49,6 +49,7 @@ interface DashboardData {
     smdrPort: number;
     status: string;
     parserProfile: string;
+    lastDetectedProfile?: string | null;
     recordsReceived: number;
     errorCount: number;
     lastRecordAt: string | null;
@@ -368,7 +369,7 @@ export function DashboardView({
               ? 'text-amber-700 dark:text-amber-300'
               : 'text-slate-900 dark:text-slate-100'
           }`}>
-            {data.kpis.unratedCalls + data.openQuarantine}
+            {data.kpis.unratedCalls + data.openQuarantine + data.openAlerts}
           </div>
           <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 tabular-nums flex flex-wrap gap-1.5">
             <button
@@ -631,7 +632,11 @@ export function DashboardView({
                       {pbx.name} · {pbx.siteName}
                     </div>
                     <div className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-                      {pbx.ipAddress}:{pbx.smdrPort} · {pbx.parserProfile} · {pbx.recordsReceived} rec
+                      {pbx.ipAddress}:{pbx.smdrPort} ·{' '}
+                      {pbx.parserProfile === 'auto' && pbx.lastDetectedProfile
+                        ? `auto (${pbx.lastDetectedProfile})`
+                        : pbx.parserProfile}{' '}
+                      · {pbx.recordsReceived} rec
                     </div>
                   </div>
                 </div>
@@ -657,7 +662,14 @@ export function DashboardView({
             ))}
           </div>
           <div className="mt-3 pt-2 border-t border-slate-200/60 dark:border-white/10 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            Last event ingested: {formatTimestamp(data.controllers[0]?.lastRecordAt)}
+            Last event ingested:{' '}
+            {formatTimestamp(
+              data.controllers.reduce<string | null>((latest, c) => {
+                if (!c.lastRecordAt) return latest;
+                if (!latest) return c.lastRecordAt;
+                return c.lastRecordAt > latest ? c.lastRecordAt : latest;
+              }, null)
+            )}
           </div>
         </div>
       </div>

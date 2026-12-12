@@ -29,7 +29,7 @@ function getRatingPatternsForController(pbxId: number, trunkNumber: string | nul
         `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
          FROM trunks t
          JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-         WHERE t.pbx_id = ? AND t.trunk_identifier = ?`
+         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))`
       )
       .get(pbxId, trunkNumber) as
       | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
@@ -153,6 +153,14 @@ function resolveEmployeeForExtension(
     departmentId: row?.department_id ?? null,
     costCenterId: row?.cost_center_id ?? null,
   };
+}
+
+function resolveAccountCodeCostCenter(accountCode: string | null): number | null {
+  if (!accountCode || !accountCode.trim()) return null;
+  const row = db
+    .prepare('SELECT cost_center_id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(TRIM(?)) LIMIT 1')
+    .get(accountCode) as { cost_center_id: number | null } | undefined;
+  return row?.cost_center_id ?? null;
 }
 
 function findBillingPeriodId(startedAtIso: string): { id: number | null; status: string } {
@@ -280,6 +288,8 @@ export function processAndCorrelateParsedLeg(params: {
       : parsed.callingParty ?? '';
 
   const owner = resolveEmployeeForExtension(params.pbxId, primaryExt, startedAtIso);
+  const accountCodeCostCenterId = resolveAccountCodeCostCenter(parsed.accountCode ?? null);
+  const resolvedCostCenterId = accountCodeCostCenterId ?? owner.costCenterId;
   const periodInfo = findBillingPeriodId(startedAtIso);
 
   const rateResult = rateClassifiedCall({
@@ -315,12 +325,14 @@ export function processAndCorrelateParsedLeg(params: {
              leg_count = ?, has_transfer = ?, has_conference = ?,
              direction = ?, destination_type = ?, billing_status = ?,
              base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
+             dialed_digits = COALESCE(dialed_digits, ?),
              normalized_number = ?, classification_reason = ?, trunk_identifier = COALESCE(trunk_identifier, ?),
              trunk_group_id = COALESCE(trunk_group_id, ?),
+             account_code = COALESCE(account_code, ?),
              extension_number = COALESCE(extension_number, ?),
              employee_id = COALESCE(employee_id, ?),
              department_id = COALESCE(department_id, ?),
-             cost_center_id = COALESCE(cost_center_id, ?)
+             cost_center_id = COALESCE(?, cost_center_id, ?)
          WHERE id = ?`
       ).run(
         minStart,
@@ -336,14 +348,17 @@ export function processAndCorrelateParsedLeg(params: {
         rateResult.baseSubtotalCentavos,
         rateResult.subscriberChargeCentavos,
         rateResult.taxCentavos,
+        parsed.dialedDigits ?? null,
         classification.normalizedDigits || null,
         classification.reason,
         parsed.trunkNumber ?? null,
         ratingCtx.trunkGroupId,
+        parsed.accountCode ?? null,
         primaryExt || null,
         owner.employeeId,
         owner.departmentId,
-        owner.costCenterId,
+        accountCodeCostCenterId,
+        resolvedCostCenterId,
         logicalCallId
       );
 
@@ -379,7 +394,11 @@ export function processAndCorrelateParsedLeg(params: {
       db.prepare(
         `UPDATE logical_calls
          SET started_at = ?, ended_at = ?, total_duration_sec = ?,
-             leg_count = ?, has_transfer = ?, has_conference = ?
+             leg_count = ?, has_transfer = ?, has_conference = ?,
+             trunk_identifier = COALESCE(trunk_identifier, ?),
+             trunk_group_id = COALESCE(trunk_group_id, ?),
+             account_code = COALESCE(account_code, ?),
+             cost_center_id = COALESCE(?, cost_center_id, ?)
          WHERE id = ?`
       ).run(
         minStart,
@@ -388,6 +407,11 @@ export function processAndCorrelateParsedLeg(params: {
         newLegCount,
         logicalCall.has_transfer || (isTransfer ? 1 : 0),
         logicalCall.has_conference || (isConference ? 1 : 0),
+        parsed.trunkNumber ?? null,
+        ratingCtx.trunkGroupId,
+        parsed.accountCode ?? null,
+        accountCodeCostCenterId,
+        resolvedCostCenterId,
         logicalCallId
       );
     }
@@ -429,7 +453,7 @@ export function processAndCorrelateParsedLeg(params: {
         primaryExt || null,
         owner.employeeId,
         owner.departmentId,
-        owner.costCenterId,
+        resolvedCostCenterId,
         parsed.trunkNumber ?? null,
         ratingCtx.trunkGroupId,
         parsed.accountCode ?? null,

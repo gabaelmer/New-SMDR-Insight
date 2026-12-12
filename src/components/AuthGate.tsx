@@ -125,14 +125,14 @@ export function AuthGate({
   const availableAreaCodes = areaCodes && areaCodes.length > 0 ? areaCodes : FALLBACK_PH_AREA_CODES;
   const [mode, setMode] = useState<'bootstrap' | 'login'>(needsBootstrap ? 'bootstrap' : 'login');
   const [username, setUsername] = useState('admin');
-  const [fullName, setFullName] = useState('System Administrator');
-  const [email, setEmail] = useState('admin@nexusmetro.ph');
-  const [entName, setEntName] = useState(enterpriseName || 'Nexus Metro Holdings Corp.');
-  const [pbxLocation, setPbxLocation] = useState(defaultPbxLocation || 'Manila HQ');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [entName, setEntName] = useState(needsBootstrap ? '' : enterpriseName || '');
+  const [pbxLocation, setPbxLocation] = useState(needsBootstrap ? '' : defaultPbxLocation || '');
   const [pbxHomeAreaCode, setPbxHomeAreaCode] = useState(defaultPbxHomeAreaCode || '02');
   const [areaCodeTouched, setAreaCodeTouched] = useState(false);
   const [pbxIpAddress, setPbxIpAddress] = useState(defaultPbxIpAddress || '192.168.10.10');
-  const [pbxSmdrPort, setPbxSmdrPort] = useState(String(defaultPbxSmdrPort || 11752));
+  const [pbxSmdrPort, setPbxSmdrPort] = useState(String(defaultPbxSmdrPort || 1752));
   const [clearSampleCalls, setClearSampleCalls] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -223,7 +223,7 @@ export function AuthGate({
         ) : (
           <div className="mb-5">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Sign in to {enterpriseName}
+              Sign in to {enterpriseName || 'SMDR Insight'}
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
               {envPasscodeActive
@@ -340,7 +340,7 @@ export function AuthGate({
                     className="mt-0.5 rounded"
                   />
                   <span>
-                    Start clean for production (remove seeded sample call logs while keeping tariff plans &amp; area codes)
+                    Start clean for production (clear sample calls, demo departments, employees, extensions, and trunks while keeping tariff plans &amp; area codes)
                   </span>
                 </label>
               </div>
@@ -355,6 +355,7 @@ export function AuthGate({
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
+                    placeholder="e.g. Juan Dela Cruz"
                     className="glass-input w-full px-3 py-2 text-sm rounded-xl"
                   />
                 </div>
@@ -367,6 +368,7 @@ export function AuthGate({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    placeholder="e.g. admin@company.com"
                     className="glass-input w-full px-3 py-2 text-sm rounded-xl"
                   />
                 </div>

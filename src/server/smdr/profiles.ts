@@ -16,6 +16,18 @@ export interface SmdrProfileDefinition {
   fields: SmdrFieldSpec[];
 }
 
+export const AUTO_DETECT_PROFILE_CODE = 'auto';
+
+export const AUTO_DETECT_PROFILE_META = {
+  code: AUTO_DETECT_PROFILE_CODE,
+  name: 'Auto-Detect (90–207 chars)',
+  recordLength: 0,
+  description:
+    'Automatically detects incoming MiVoice Business SMDR records across all 8 formats from Standard SMDR (90 chars) to Extended Level 2 (207 chars), including trailing-space-trimmed records.',
+  configRequirements:
+    'Adaptive across Standard (90/112/131), Extended Digit (101/120/139), Level 1 (169), and Level 2 (207)',
+};
+
 export const SMDR_PROFILES: Record<string, SmdrProfileDefinition> = {
   standard_90: {
     code: 'standard_90',

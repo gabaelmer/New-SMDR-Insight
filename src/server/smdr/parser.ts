@@ -1,4 +1,4 @@
-import { SMDR_PROFILES, type SmdrProfileDefinition } from './profiles.ts';
+import { AUTO_DETECT_PROFILE_CODE, SMDR_PROFILES, type SmdrProfileDefinition } from './profiles.ts';
 
 export interface ParsedFieldDetail {
   name: string;
@@ -43,7 +43,7 @@ export interface ParsedSmdrResult {
 }
 
 export function cleanTelnetAndLineEndings(rawChunk: string): string {
-  // Remove Telnet IAC sequences (\xff + command + option) and CR/LF without trimming fixed-width spaces!
+  // Remove Telnet IAC sequences (\xff + command + option), NUL bytes, and CR/LF without trimming fixed-width spaces!
   let cleaned = '';
   for (let i = 0; i < rawChunk.length; i++) {
     const code = rawChunk.charCodeAt(i);
@@ -51,7 +51,7 @@ export function cleanTelnetAndLineEndings(rawChunk: string): string {
       i += 2; // skip IAC + cmd + opt
       continue;
     }
-    if (code === 0x0d || code === 0x0a) continue;
+    if (code === 0x00 || code === 0x0d || code === 0x0a) continue;
     cleaned += rawChunk[i];
   }
   return cleaned;
@@ -120,7 +120,125 @@ function parseDateAndTime(
   }
 
   const dt = new Date(Date.UTC(inferredYear, month - 1, day, hour, minute, second));
+  if (
+    dt.getUTCFullYear() !== inferredYear ||
+    dt.getUTCMonth() + 1 !== month ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
   return { iso: dt.toISOString(), yearInferred: true, warnings };
+}
+
+const MIN_TRIMMED_LENGTH: Record<string, number> = {
+  standard_90: 65,
+  extended_101: 74,
+  standard_112: 91,
+  extended_120: 102,
+  standard_131: 113,
+  extended_139: 121,
+  level1_169: 102,
+  level2_207: 170,
+};
+
+function isValidTimeSlice(timeStr: string, requireSeconds: boolean): boolean {
+  const tTrim = timeStr.trim();
+  if (requireSeconds) {
+    const m = /^(\d{2}):(\d{2}):(\d{2})$/.exec(tTrim);
+    if (!m) return false;
+    return Number(m[1]) <= 23 && Number(m[2]) <= 59 && Number(m[3]) <= 59;
+  }
+  const m24 = /^(\d{2}):(\d{2})$/.exec(tTrim);
+  if (m24) return Number(m24[1]) <= 23 && Number(m24[2]) <= 59;
+  const m12 = /^(\d{2}):(\d{2})([APap])$/.exec(tTrim);
+  if (m12) {
+    const h = Number(m12[1]);
+    return h >= 1 && h <= 12 && Number(m12[2]) <= 59;
+  }
+  return false;
+}
+
+function evaluateProfileFitness(
+  rawLine: string,
+  profile: SmdrProfileDefinition
+): { valid: boolean; exactLength: boolean; trimmedMatch: boolean; score: number } {
+  const rawLen = rawLine.length;
+  const trimmedEndLen = rawLine.replace(/ +$/, '').length;
+  const exactLength = rawLen === profile.recordLength;
+
+  if (trimmedEndLen > profile.recordLength) {
+    return { valid: false, exactLength, trimmedMatch: false, score: -1 };
+  }
+
+  const minLen = MIN_TRIMMED_LENGTH[profile.code] ?? profile.recordLength;
+  const trimmedMatch = !exactLength && trimmedEndLen >= minLen;
+  if (!exactLength && !trimmedMatch) {
+    return { valid: false, exactLength: false, trimmedMatch: false, score: -1 };
+  }
+
+  const flag = rawLine[0] ?? ' ';
+  if (![' ', '%', '+', '-', '*'].includes(flag)) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+
+  // Verify single-space fixed-width separators between adjacent core fields
+  for (let i = 0; i < profile.fields.length - 1; i++) {
+    const curr = profile.fields[i];
+    const next = profile.fields[i + 1];
+    if (next.start === curr.end + 1 && curr.end < rawLen && curr.end < 75) {
+      if (rawLine[curr.end] !== ' ') {
+        return { valid: false, exactLength, trimmedMatch, score: -1 };
+      }
+    }
+  }
+
+  const byName = new Map<string, string>();
+  for (const spec of profile.fields) {
+    byName.set(spec.name, rawLine.slice(spec.start, spec.end).trim());
+  }
+
+  const dMatch = /^(\d{2})\/(\d{2})$/.exec(byName.get('date') ?? '');
+  if (!dMatch) return { valid: false, exactLength, trimmedMatch, score: -1 };
+  const month = Number(dMatch[1]);
+  const day = Number(dMatch[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+  const dateProbe = new Date(Date.UTC(2024, month - 1, day));
+  if (dateProbe.getUTCMonth() + 1 !== month || dateProbe.getUTCDate() !== day) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+
+  const startTimeSpec = profile.fields.find((f) => f.name === 'start_time');
+  const requireSeconds = (startTimeSpec ? startTimeSpec.end - startTimeSpec.start : 5) >= 8;
+  if (!isValidTimeSlice(byName.get('start_time') ?? '', requireSeconds)) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+
+  const rawDuration = byName.get('duration') ?? '';
+  if (rawDuration && (!rawDuration.includes(':') || parseDurationToSeconds(rawDuration) === null)) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+
+  const tta = byName.get('time_to_answer') ?? '';
+  if (tta && !/^(\d+|\*+)$/.test(tta)) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+
+  const calling = byName.get('calling_party') ?? '';
+  const called = byName.get('called_party') ?? '';
+  if (!calling && !called) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+
+  const comp = byName.get('completion_status') ?? '';
+  if (comp.length > 1) {
+    return { valid: false, exactLength, trimmedMatch, score: -1 };
+  }
+
+  // Prefer exact length match, then tightest fitting profile for trimmed lines
+  const score = (exactLength ? 1000 : 500) - (profile.recordLength - trimmedEndLen);
+  return { valid: true, exactLength, trimmedMatch, score };
 }
 
 export function selectParserProfile(
@@ -128,29 +246,59 @@ export function selectParserProfile(
   configuredProfileCode?: string | null
 ): { profile: SmdrProfileDefinition | null; reason: string } {
   const len = rawLine.length;
+  const isAuto = !configuredProfileCode || configuredProfileCode === AUTO_DETECT_PROFILE_CODE;
+  const allProfiles = Object.values(SMDR_PROFILES);
 
-  // Check configured profile first (configuration-dependent validation, not length alone)
-  if (configuredProfileCode && SMDR_PROFILES[configuredProfileCode]) {
+  // 1. Check explicit configured profile first when not in Auto-Detect mode
+  if (!isAuto && SMDR_PROFILES[configuredProfileCode]) {
     const cfg = SMDR_PROFILES[configuredProfileCode];
-    if (cfg.recordLength === len) {
+    const fit = evaluateProfileFitness(rawLine, cfg);
+    if (cfg.recordLength === len && fit.valid) {
       return { profile: cfg, reason: `Matched configured profile ${cfg.code} (${len} chars)` };
+    }
+    if (fit.trimmedMatch && fit.valid) {
+      return {
+        profile: cfg,
+        reason: `Matched configured profile ${cfg.code} (${len} chars; trimmed from ${cfg.recordLength})`,
+      };
     }
   }
 
-  // Fallback by documented MiVB record length
-  const match = Object.values(SMDR_PROFILES).find((p) => p.recordLength === len);
-  if (match) {
+  // 2. Evaluate structural + length fitness across all 8 MiVB formats (90..207 chars)
+  const candidates = allProfiles
+    .map((profile) => ({ profile, fit: evaluateProfileFitness(rawLine, profile) }))
+    .filter((item) => item.fit.valid)
+    .sort((a, b) => b.fit.score - a.fit.score);
+
+  if (candidates.length > 0) {
+    const best = candidates[0];
+    const modeLabel = best.fit.exactLength
+      ? `${best.profile.code} (${len} chars)`
+      : `${best.profile.code} (${len} chars; normalized to ${best.profile.recordLength}-char layout)`;
     return {
-      profile: match,
-      reason: configuredProfileCode
-        ? `Auto-selected ${match.code} (${len} chars); differs from controller default (${configuredProfileCode})`
-        : `Detected ${match.code} (${len} chars)`,
+      profile: best.profile,
+      reason: isAuto
+        ? `Auto-detected ${modeLabel}`
+        : `Auto-detected ${modeLabel}; differs from controller default (${configuredProfileCode})`,
+    };
+  }
+
+  // 3. Preserve exact-length fallback so records with bad date/duration surface specific field errors
+  const exactFallback = allProfiles.find((p) => p.recordLength === len);
+  if (exactFallback) {
+    return {
+      profile: exactFallback,
+      reason: isAuto
+        ? `Detected ${exactFallback.code} by record length (${len} chars)`
+        : exactFallback.code === configuredProfileCode
+          ? `Matched configured profile ${exactFallback.code} (${len} chars)`
+          : `Auto-selected ${exactFallback.code} (${len} chars); differs from controller default (${configuredProfileCode})`,
     };
   }
 
   return {
     profile: null,
-    reason: `Unsupported fixed-width length ${len}; expected one of 90, 101, 112, 120, 131, 139, 169, 207`,
+    reason: `Unsupported fixed-width length ${len}; expected MiVB formats (90, 101, 112, 120, 131, 139, 169, or 207 chars)`,
   };
 }
 
@@ -278,11 +426,12 @@ export function parseSmdrRecord(
     timeToAnswerSec = Number(ttaRaw);
   }
 
-  // Determine trunk identifier from calling or called party (e.g. T001, X002, CO12)
+  // Determine trunk identifier from called, calling, or transfer third party (e.g. T001, X002, CO12)
   const isTrunkToken = (v: string) => /^[TXC]/i.test(v);
   let trunkNumber: string | null = null;
   if (isTrunkToken(fieldMap.called_party ?? '')) trunkNumber = fieldMap.called_party;
   else if (isTrunkToken(fieldMap.calling_party ?? '')) trunkNumber = fieldMap.calling_party;
+  else if (isTrunkToken(fieldMap.third_party ?? '')) trunkNumber = fieldMap.third_party;
 
   return {
     ok: true,

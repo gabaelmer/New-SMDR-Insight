@@ -66,6 +66,109 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
     const bad = parseSmdrRecord('SHORT_UNKNOWN_LINE_42', 'level2_207');
     expect(bad.ok).toBe(false);
     expect(bad.errorCode).toBe('UNKNOWN_FORMAT_LENGTH');
+
+    const truncated = parseSmdrRecord(
+      ' 12/05 16:02:00 00:01:12 2001 0003 T001 A 09175550100   TRUNCATED_TEST_74',
+      'auto'
+    );
+    expect(truncated.ok).toBe(false);
+    expect(truncated.errorCode).toBe('UNKNOWN_FORMAT_LENGTH');
+  });
+
+  it('rejects impossible calendar dates instead of silently rolling forward into the next month', () => {
+    const feb30 = encodeFixedWidthRecord('level2_207', {
+      date: '02/30',
+      start_time: '10:00:00',
+      duration: '00:01:00',
+      calling_party: '2001',
+      called_party: '2002',
+      completion_status: 'A',
+    });
+    const apr31 = encodeFixedWidthRecord('standard_90', {
+      date: '04/31',
+      start_time: '10:00',
+      duration: '00:01:00',
+      calling_party: '2001',
+      called_party: '2002',
+      completion_status: 'A',
+    });
+    const feb29 = encodeFixedWidthRecord('level2_207', {
+      date: '02/29',
+      start_time: '10:00:00',
+      duration: '00:01:00',
+      calling_party: '2001',
+      called_party: '2002',
+      completion_status: 'A',
+    });
+
+    const rFeb30 = parseSmdrRecord(feb30, 'level2_207', new Date('2026-03-01T12:00:00Z'));
+    expect(rFeb30.ok).toBe(false);
+    expect(rFeb30.errorCode).toBe('INVALID_TIMESTAMP');
+    expect(parseSmdrRecord(feb30, 'auto', new Date('2026-03-01T12:00:00Z')).ok).toBe(false);
+
+    const rApr31 = parseSmdrRecord(apr31, 'standard_90', new Date('2026-05-01T12:00:00Z'));
+    expect(rApr31.ok).toBe(false);
+    expect(rApr31.errorCode).toBe('INVALID_TIMESTAMP');
+    expect(parseSmdrRecord(apr31, 'auto', new Date('2026-05-01T12:00:00Z')).ok).toBe(false);
+
+    const rNonLeapFeb29 = parseSmdrRecord(feb29, 'level2_207', new Date('2026-03-01T12:00:00Z'));
+    expect(rNonLeapFeb29.ok).toBe(false);
+    expect(rNonLeapFeb29.errorCode).toBe('INVALID_TIMESTAMP');
+
+    const rLeapFeb29 = parseSmdrRecord(feb29, 'auto', new Date('2024-03-01T12:00:00Z'));
+    expect(rLeapFeb29.ok).toBe(true);
+    expect(rLeapFeb29.startedAtIso?.startsWith('2024-02-29')).toBe(true);
+  });
+
+  it('automatically detects every MiVB SMDR format from standard_90 (90 chars) to level2_207 (207 chars) in auto mode', () => {
+    const profileCodes = Object.keys(SMDR_PROFILES);
+    for (const code of profileCodes) {
+      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207';
+      const raw = encodeFixedWidthRecord(code, {
+        long_call_flag: ' ',
+        date: '12/05',
+        start_time: isLevel1Or2 ? '14:22:05' : '14:22',
+        duration: '00:04:12',
+        calling_party: '2001',
+        time_to_answer: '003',
+        called_party: 'T001',
+        completion_status: 'A',
+        dialed_digits: '09175550199',
+        account_code: '1001',
+        system_id: '001',
+        ani: '0288102001',
+        dnis: '88102000',
+        call_identifier: 'A0001001',
+        call_sequence_id: '1',
+        associated_call_id: 'A0001000',
+        network_oli: '0001',
+        calling_location: 'LOC-MNL',
+        called_location: 'LOC-CEB',
+      });
+
+      const autoParsed = parseSmdrRecord(raw, 'auto', new Date('2026-12-05T15:00:00Z'));
+      expect(autoParsed.ok).toBe(true);
+      expect(autoParsed.profileCode).toBe(code);
+      expect(autoParsed.callingParty).toBe('2001');
+      expect(autoParsed.calledParty).toBe('T001');
+      expect(autoParsed.dialedDigits).toBe('09175550199');
+      expect(autoParsed.durationSec).toBe(252);
+
+      // Even if a controller has a different legacy default (e.g. standard_90 vs level2_207), auto-detection adapts
+      const mismatchedDefault = code === 'standard_90' ? 'level2_207' : 'standard_90';
+      const adapted = parseSmdrRecord(raw, mismatchedDefault, new Date('2026-12-05T15:00:00Z'));
+      expect(adapted.ok).toBe(true);
+      expect(adapted.profileCode).toBe(code);
+
+      // Trailing-space-trimmed records (as emitted by some terminal servers or log copies) also auto-detect cleanly
+      const trimmed = raw.replace(/ +$/, '');
+      if (trimmed.length >= 65) {
+        const trimmedParsed = parseSmdrRecord(trimmed, 'auto', new Date('2026-12-05T15:00:00Z'));
+        expect(trimmedParsed.ok).toBe(true);
+        expect(trimmedParsed.callingParty).toBe('2001');
+        expect(trimmedParsed.dialedDigits).toBe('09175550199');
+      }
+    }
   });
 });
 

@@ -563,7 +563,7 @@ export function AccountingTariffsView({
   } | null>(null);
 
   // Dialing classifier tab state
-  const [clsHomeArea, setClsHomeArea] = useState('02');
+  const [clsHomeArea, setClsHomeArea] = useState('');
   const [clsInputMode, setClsInputMode] = useState<'user' | 'smdr'>('user');
   const [clsDialedNumber, setClsDialedNumber] = useState('90321234567');
   const [clsResult, setClsResult] = useState<{
@@ -577,18 +577,6 @@ export function AccountingTariffsView({
   const [newAreaCode, setNewAreaCode] = useState('');
   const [newAreaName, setNewAreaName] = useState('');
   const [newAreaDigits, setNewAreaDigits] = useState('7');
-  const [batchTestResult, setBatchTestResult] = useState<{
-    passed: number;
-    total: number;
-    results: Array<{
-      homeAreaCode: string;
-      digitInputMode: string;
-      dialedNumber: string;
-      expected: string;
-      actual: string;
-      pass: boolean;
-    }>;
-  } | null>(null);
 
   // Accounting period, chargeback, statement, adjustments & markup preview state
   const [selectedPeriodId, setSelectedPeriodId] = useState<number | null>(null);
@@ -689,33 +677,15 @@ export function AccountingTariffsView({
     return match ? match.subscriber_markup_pct : 15;
   }
 
-  async function loadChargeback(periodId: number | null) {
+  async function loadChargeback(periodId: number | null, signal?: { cancelled: boolean }) {
     try {
       const q = periodId ? `?periodId=${periodId}` : '';
       const res = await apiFetch<ChargebackResponse>(`/api/v1/accounting/chargeback${q}`);
-      setChargeback(res);
+      if (!signal?.cancelled) {
+        setChargeback(res);
+      }
     } catch {
       // Leave chargeback silent if transient
-    }
-  }
-
-  async function loadBatchClassifierTests() {
-    try {
-      const res = await apiFetch<{
-        passed: number;
-        total: number;
-        results: Array<{
-          homeAreaCode: string;
-          digitInputMode: string;
-          dialedNumber: string;
-          expected: string;
-          actual: string;
-          pass: boolean;
-        }>;
-      }>('/api/v1/classification/batch-test', { method: 'POST', body: JSON.stringify({}) });
-      setBatchTestResult(res);
-    } catch {
-      // Ignore transient error
     }
   }
 
@@ -736,9 +706,7 @@ export function AccountingTariffsView({
       setSelectedPlanId(resolvedPlanId);
       hydrateDraftFromVersion(res, resolvedPlanId);
 
-      if (res.pbxDefaults?.home_area_code) {
-        setClsHomeArea((prev) => prev || res.pbxDefaults!.home_area_code);
-      }
+      setClsHomeArea((prev) => prev || res.pbxDefaults?.home_area_code || '02');
 
       const defaultPeriod = res.periods.find((p) => p.status === 'open') ?? res.periods[0] ?? null;
       setSelectedPeriodId((prev) => {
@@ -756,7 +724,11 @@ export function AccountingTariffsView({
 
   useEffect(() => {
     if (mode !== 'accounting' || !data) return;
-    loadChargeback(selectedPeriodId);
+    const signal = { cancelled: false };
+    loadChargeback(selectedPeriodId, signal);
+    return () => {
+      signal.cancelled = true;
+    };
   }, [mode, selectedPeriodId, data]);
 
   // Sync default markup percentage when data loads or call type changes
@@ -770,16 +742,25 @@ export function AccountingTariffsView({
     if (mode !== 'accounting' || !data) return;
     const pctNum = Number(markupPct);
     if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) return;
-    apiFetch<MarkupPreviewResponse>('/api/v1/accounting/markup-preview', {
-      method: 'POST',
-      body: JSON.stringify({
-        periodId: selectedPeriodId ?? undefined,
-        callType: markupCallType,
-        newMarkupPct: pctNum,
-      }),
-    })
-      .then(setMarkupPreview)
-      .catch(() => {});
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      apiFetch<MarkupPreviewResponse>('/api/v1/accounting/markup-preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          periodId: selectedPeriodId ?? undefined,
+          callType: markupCallType,
+          newMarkupPct: pctNum,
+        }),
+      })
+        .then((res) => {
+          if (!cancelled) setMarkupPreview(res);
+        })
+        .catch(() => {});
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [mode, data, selectedPeriodId, markupCallType, markupPct]);
 
   // Live tariff version impact preview
@@ -851,12 +832,6 @@ export function AccountingTariffsView({
     }, 100);
     return () => clearTimeout(timer);
   }, [mode, tariffTab, clsHomeArea, clsInputMode, clsDialedNumber, data?.pbxDefaults?.trunk_access_code]);
-
-  useEffect(() => {
-    if (mode === 'tariffs' && tariffTab === 'cls' && !batchTestResult) {
-      loadBatchClassifierTests();
-    }
-  }, [mode, tariffTab, batchTestResult]);
 
   // Hydrate costing simulator if preset is provided
   useEffect(() => {
@@ -1053,6 +1028,9 @@ export function AccountingTariffsView({
       });
       setPlanName('');
       setPlanDesc('');
+      setPlanTax('12');
+      setPlanLocalFree(true);
+      setPlanDefault(false);
       setShowNewPlanForm(false);
       setNotice('New carrier-neutral Tariff Plan created with starter NDD, Mobile, IDD, and Local rules.');
       await loadData(res.id);
@@ -1175,6 +1153,7 @@ export function AccountingTariffsView({
         body: JSON.stringify({
           areaCode: code,
           areaName: name,
+          region: name,
           subscriberLength: dg,
         }),
       });
@@ -1183,7 +1162,6 @@ export function AccountingTariffsView({
       setAreaSearch('');
       setNotice(`Added Philippine area code ${code} (${name}) to database.`);
       await loadData(selectedPlanId);
-      await loadBatchClassifierTests();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save area code');
     }
@@ -1220,6 +1198,7 @@ export function AccountingTariffsView({
     ? data.patterns.filter((p) => p.rate_version_id === baseVersion.id).map(patternToDraft)
     : [];
   const tarDirty = serializeDraftForCompare(draftPatterns) !== serializeDraftForCompare(baseDraftRules);
+  const isEditingHistoricalVersion = Boolean(baseVersion && activeVersion && baseVersion.id !== activeVersion.id);
 
   const selectedDraftRule =
     draftPatterns.find((r) => r.draftKey === selectedDraftKey) ?? draftPatterns[0] ?? null;
@@ -2623,7 +2602,7 @@ export function AccountingTariffsView({
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={!tarDirty || savingVersion || Boolean(tarImpact?.closedPeriod)}
+                          disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion || Boolean(tarImpact?.closedPeriod)}
                           onClick={handleSaveNewVersion}
                           className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
                         >
@@ -2973,68 +2952,6 @@ export function AccountingTariffsView({
                   </div>
                 </section>
               </div>
-
-              {/* Supplied test cases */}
-              <section className="glass-panel rounded-[18px] overflow-hidden">
-                <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Supplied test cases</h2>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      Run live against the backend classifier on this page
-                    </p>
-                  </div>
-                  {batchTestResult && (
-                    <span
-                      className={`text-xs font-semibold tabular-nums ${
-                        batchTestResult.passed === batchTestResult.total
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-red-700 dark:text-red-400'
-                      }`}
-                    >
-                      {batchTestResult.passed} of {batchTestResult.total} pass
-                    </span>
-                  )}
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
-                      <tr>
-                        <th className="text-left px-4 py-2 font-medium">Home area</th>
-                        <th className="text-left px-3 py-2 font-medium">Dialed</th>
-                        <th className="text-left px-3 py-2 font-medium">Expected</th>
-                        <th className="text-left px-3 py-2 font-medium">Result</th>
-                        <th className="text-right px-4 py-2 font-medium"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--glass-line)]">
-                      {(batchTestResult?.results ?? []).map((r, idx) => {
-                        const homeLabel =
-                          r.homeAreaCode === '02'
-                            ? 'Manila (02)'
-                            : r.homeAreaCode === '032'
-                              ? 'Cebu (032)'
-                              : r.homeAreaCode;
-                        return (
-                          <tr key={`${r.homeAreaCode}-${r.dialedNumber}-${idx}`}>
-                            <td className="px-4 py-2 text-slate-700 dark:text-slate-300">{homeLabel}</td>
-                            <td className="px-3 py-2 font-mono tabular-nums">{r.dialedNumber}</td>
-                            <td className="px-3 py-2">{CALL_TYPE_LABELS[r.expected] || r.expected}</td>
-                            <td className="px-3 py-2">{CALL_TYPE_LABELS[r.actual] || r.actual}</td>
-                            <td
-                              className={`px-4 py-2 text-right font-semibold ${
-                                r.pass ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'
-                              }`}
-                            >
-                              {r.pass ? 'Pass' : 'Fail'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
             </div>
           )}
 

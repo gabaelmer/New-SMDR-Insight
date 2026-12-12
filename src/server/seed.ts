@@ -4,7 +4,10 @@ import { ingestRawSmdrLine } from './smdr/collector.ts';
 import { encodeFixedWidthRecord, RECOMMENDED_MIVB_SMDR_OPTIONS, SMDR_PROFILES } from './smdr/profiles.ts';
 import { SIMULATOR_PORT } from './smdr/simulator.ts';
 
-export function seedInitialData(): void {
+export function seedInitialData(options?: { cleanProduction?: boolean }): void {
+  const isProductionClean =
+    options?.cleanProduction ?? (process.env.NODE_ENV === 'production' || process.env.SMDR_CLEAN_INSTALL === 'true');
+
   // Always sync parser_profiles catalog
   const upsertProfile = db.prepare(
     `INSERT OR REPLACE INTO parser_profiles (code, name, record_length, description, config_requirements, fields_json)
@@ -37,29 +40,15 @@ export function seedInitialData(): void {
 
   db.transaction(() => {
     const entRes = db
-      .prepare("INSERT INTO enterprises (name, currency, timezone, commissioned) VALUES ('Nexus Metro Holdings Corp.', 'PHP', 'Asia/Manila', 1)")
-      .run();
+      .prepare('INSERT INTO enterprises (name, currency, timezone, commissioned) VALUES (?, ?, ?, ?)')
+      .run(isProductionClean ? '' : 'Nexus Metro Holdings Corp.', 'PHP', 'Asia/Manila', isProductionClean ? 0 : 1);
     const enterpriseId = Number(entRes.lastInsertRowid);
 
     const siteManilaId = Number(
       db
-        .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (?, 'Manila HQ', 'MNL-HQ', '02', 'Asia/Manila')")
-        .run(enterpriseId).lastInsertRowid
+        .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (?, ?, 'MNL-HQ', '02', 'Asia/Manila')")
+        .run(enterpriseId, isProductionClean ? '' : 'Manila HQ').lastInsertRowid
     );
-
-    const deptIT = Number(
-      db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'IT Infrastructure', 'Technology', 'Marco Villanueva')").run(siteManilaId).lastInsertRowid
-    );
-    const deptSales = Number(
-      db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'Enterprise Sales', 'Commercial', 'Clarissa Mendoza')").run(siteManilaId).lastInsertRowid
-    );
-    const deptFinance = Number(
-      db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'Finance & Accounting', 'Corporate', 'Rafael Santos')").run(siteManilaId).lastInsertRowid
-    );
-
-    const ccIT = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-100-IT', 'IT & Network Ops', ?)").run(deptIT).lastInsertRowid);
-    const ccSales = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-200-SLS', 'Enterprise Sales', ?)").run(deptSales).lastInsertRowid);
-    const ccFin = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-300-FIN', 'Corporate Finance', ?)").run(deptFinance).lastInsertRowid);
 
     // Carrier-Neutral Tariff Plans & Outbound Rules
     const standardPlanId = Number(
@@ -114,55 +103,95 @@ export function seedInitialData(): void {
             site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile,
             connection_mode, collection_enabled, home_area_code, trunk_access_code, digit_input_mode,
             default_tariff_plan_id, status, smdr_options_json
-          ) VALUES (?, 'MiVB-HQ (Live Simulator)', '127.0.0.1', ?, '001', '10.6', 'level2_207', 'tcp_client', 1, '02', '9', 'smdr', ?, 'disconnected', ?)`
+          ) VALUES (?, ?, ?, ?, '001', '10.6', 'auto', 'tcp_client', ?, '02', '9', 'smdr', ?, 'disconnected', ?)`
         )
-        .run(siteManilaId, SIMULATOR_PORT, standardPlanId, smdrOpts).lastInsertRowid
+        .run(
+          siteManilaId,
+          isProductionClean ? 'MiVB-HQ Primary' : 'MiVB-HQ (Live Simulator)',
+          isProductionClean ? '192.168.10.10' : '127.0.0.1',
+          isProductionClean ? 1752 : SIMULATOR_PORT,
+          isProductionClean ? 0 : 1,
+          standardPlanId,
+          smdrOpts
+        ).lastInsertRowid
     );
 
-    // Trunk Groups & Trunks (Carrier-Neutral)
-    const tgPrimary = Number(
-      db.prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id) VALUES (?, 'TG1', 'Primary Public SIP Trunk', 'public', ?)").run(pbxHqId, standardPlanId).lastInsertRowid
-    );
-    const tgSecondary = Number(
-      db.prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id) VALUES (?, 'TG2', 'Secondary Public Breakout', 'public', ?)").run(pbxHqId, regionalPlanId).lastInsertRowid
-    );
-    const tgTie = Number(
-      db.prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id) VALUES (?, 'TG9', 'Inter-Office SIP Tie Trunk', 'private', NULL)").run(pbxHqId).lastInsertRowid
-    );
-
-    db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T001', 'Public SIP Channel 1')").run(pbxHqId, tgPrimary);
-    db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T002', 'Public SIP Channel 2')").run(pbxHqId, tgPrimary);
-    db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T003', 'Secondary Public PRI')").run(pbxHqId, tgSecondary);
-    db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'X010', 'Inter-PBX Tie Trunk')").run(pbxHqId, tgTie);
-
-    // Employees & Extensions
-    const employeesData = [
-      { code: 'EMP-101', name: 'Andrea Bautista', email: 'andrea.bautista@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2001' },
-      { code: 'EMP-102', name: 'Marco Villanueva', email: 'marco.v@nexusmetro.ph', dept: deptIT, cc: ccIT, site: siteManilaId, pbx: pbxHqId, ext: '2002' },
-      { code: 'EMP-103', name: 'Clarissa Mendoza', email: 'clarissa.m@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2003' },
-      { code: 'EMP-104', name: 'Rafael Santos', email: 'rafael.s@nexusmetro.ph', dept: deptFinance, cc: ccFin, site: siteManilaId, pbx: pbxHqId, ext: '2004' },
-      { code: 'EMP-105', name: 'Gabriel Lim', email: 'gabriel.l@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2005' },
-      { code: 'EMP-106', name: 'Patricia Navarro', email: 'patricia.n@nexusmetro.ph', dept: deptIT, cc: ccIT, site: siteManilaId, pbx: pbxHqId, ext: '2006' },
-    ];
-
-    for (const e of employeesData) {
-      const empId = Number(
-        db
-          .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, cost_center_id, site_id) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(e.code, e.name, e.email, e.dept, e.cc, e.site).lastInsertRowid
+    if (!isProductionClean) {
+      const deptIT = Number(
+        db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'IT Infrastructure', 'Technology', 'Marco Villanueva')").run(siteManilaId).lastInsertRowid
       );
-      const extId = Number(
-        db
-          .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
-          .run(e.pbx, e.ext, e.name).lastInsertRowid
+      const deptSales = Number(
+        db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'Enterprise Sales', 'Commercial', 'Clarissa Mendoza')").run(siteManilaId).lastInsertRowid
       );
-      db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, '2026-01-01')").run(extId, empId);
+      const deptFinance = Number(
+        db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'Finance & Accounting', 'Corporate', 'Rafael Santos')").run(siteManilaId).lastInsertRowid
+      );
+
+      const ccIT = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-100-IT', 'IT & Network Ops', ?)").run(deptIT).lastInsertRowid);
+      const ccSales = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-200-SLS', 'Enterprise Sales', ?)").run(deptSales).lastInsertRowid);
+      const ccFin = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-300-FIN', 'Corporate Finance', ?)").run(deptFinance).lastInsertRowid);
+
+      // Trunk Groups & Trunks (Carrier-Neutral)
+      const tgPrimary = Number(
+        db
+          .prepare(
+            "INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id, sip_host, pilot_did, channel_count, transport, notes) VALUES (?, 'TG1', 'Primary Public SIP Trunk', 'public', ?, '10.20.1.10:5060', '0288102000', 30, 'UDP', 'Primary outbound & inbound SIP SBC route')"
+          )
+          .run(pbxHqId, standardPlanId).lastInsertRowid
+      );
+      const tgSecondary = Number(
+        db
+          .prepare(
+            "INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id, sip_host, pilot_did, channel_count, transport, notes) VALUES (?, 'TG2', 'Secondary Public Breakout', 'public', ?, '10.20.2.10:5061', '0288103000', 15, 'TLS', 'Mobile & secondary overflow SIP trunk')"
+          )
+          .run(pbxHqId, regionalPlanId).lastInsertRowid
+      );
+      const tgTie = Number(
+        db
+          .prepare(
+            "INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id, sip_host, pilot_did, channel_count, transport, notes) VALUES (?, 'TG9', 'Inter-Office SIP Tie Trunk', 'private', NULL, '10.30.0.5:5060', '', 16, 'TCP', 'Private inter-PBX internal SIP tie trunk')"
+          )
+          .run(pbxHqId).lastInsertRowid
+      );
+
+      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T001', 'Public SIP Channel 1')").run(pbxHqId, tgPrimary);
+      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T002', 'Public SIP Channel 2')").run(pbxHqId, tgPrimary);
+      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T003', 'Secondary Public PRI')").run(pbxHqId, tgSecondary);
+      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'X010', 'Inter-PBX Tie Trunk')").run(pbxHqId, tgTie);
+
+      // Employees & Extensions
+      const employeesData = [
+        { code: 'EMP-101', name: 'Andrea Bautista', email: 'andrea.bautista@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2001' },
+        { code: 'EMP-102', name: 'Marco Villanueva', email: 'marco.v@nexusmetro.ph', dept: deptIT, cc: ccIT, site: siteManilaId, pbx: pbxHqId, ext: '2002' },
+        { code: 'EMP-103', name: 'Clarissa Mendoza', email: 'clarissa.m@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2003' },
+        { code: 'EMP-104', name: 'Rafael Santos', email: 'rafael.s@nexusmetro.ph', dept: deptFinance, cc: ccFin, site: siteManilaId, pbx: pbxHqId, ext: '2004' },
+        { code: 'EMP-105', name: 'Gabriel Lim', email: 'gabriel.l@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2005' },
+        { code: 'EMP-106', name: 'Patricia Navarro', email: 'patricia.n@nexusmetro.ph', dept: deptIT, cc: ccIT, site: siteManilaId, pbx: pbxHqId, ext: '2006' },
+      ];
+
+      for (const e of employeesData) {
+        const empId = Number(
+          db
+            .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, cost_center_id, site_id) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(e.code, e.name, e.email, e.dept, e.cc, e.site).lastInsertRowid
+        );
+        const extId = Number(
+          db
+            .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
+            .run(e.pbx, e.ext, e.name).lastInsertRowid
+        );
+        db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, '2026-01-01')").run(extId, empId);
+      }
+
+      // Account Codes
+      db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('1001', 'Client Advisory Engagement', ?, 1)").run(ccSales);
+      db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('2001', 'Cloud Migration Project', ?, 1)").run(ccIT);
+      db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('3001', 'Audit & Tax Compliance', ?, 1)").run(ccFin);
+
+      // Report Schedules
+      db.prepare("INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES ('Daily Executive Call Accounting', 'department_summary', 'daily', 'pdf', 'finance@nexusmetro.ph', 1)").run();
+      db.prepare("INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES ('Weekly Toll Fraud & Unrated Audit', 'unrated_calls', 'weekly', 'xlsx', 'it-voice@nexusmetro.ph', 1)").run();
     }
-
-    // Account Codes
-    db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('1001', 'Client Advisory Engagement', ?, 1)").run(ccSales);
-    db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('2001', 'Cloud Migration Project', ?, 1)").run(ccIT);
-    db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('3001', 'Audit & Tax Compliance', ?, 1)").run(ccFin);
 
     // Philippine NTC Area Codes (synced above)
     const insertArea = db.prepare(
@@ -173,8 +202,19 @@ export function seedInitialData(): void {
     }
 
     // Billing Periods
-    db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by) VALUES ('2026-11', '2026-11-01', '2026-11-30', 'locked', '2026-12-01T08:00:00Z', 'system')").run();
-    db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2026-12', '2026-12-01', '2026-12-31', 'open')").run();
+    const now = new Date();
+    const currentCode = now.toISOString().slice(0, 7);
+    const lastDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+    if (isProductionClean) {
+      db.prepare("INSERT OR IGNORE INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')").run(
+        currentCode,
+        `${currentCode}-01`,
+        `${currentCode}-${String(lastDay).padStart(2, '0')}`
+      );
+    } else {
+      db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by) VALUES ('2026-11', '2026-11-01', '2026-11-30', 'locked', '2026-12-01T08:00:00Z', 'system')").run();
+      db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2026-12', '2026-12-01', '2026-12-31', 'open')").run();
+    }
 
     // Alert Rules
     db.prepare("INSERT OR IGNORE INTO alert_rules (name, rule_type, threshold_value, severity, enabled, description) VALUES ('High-cost call', 'high_cost_centavos', 15000, 'warning', 1, 'Outbound or billed calls costing at least this amount.')").run();
@@ -184,10 +224,6 @@ export function seedInitialData(): void {
     db.prepare("INSERT OR IGNORE INTO alert_rules (name, rule_type, threshold_value, severity, enabled, description) VALUES ('Repeated destination', 'repeated_destination', 3, 'warning', 1, 'Same external number called at least this many times.')").run();
     db.prepare("INSERT OR IGNORE INTO alert_rules (name, rule_type, threshold_value, severity, enabled, description) VALUES ('Department spending limit', 'dept_spend_limit', 20000, 'warning', 1, 'Billed price per department against the configured spending limit.')").run();
 
-    // Report Schedules
-    db.prepare("INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES ('Daily Executive Call Accounting', 'department_summary', 'daily', 'pdf', 'finance@nexusmetro.ph', 1)").run();
-    db.prepare("INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES ('Weekly Toll Fraud & Unrated Audit', 'unrated_calls', 'weekly', 'xlsx', 'it-voice@nexusmetro.ph', 1)").run();
-
     db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('single_hq_topology_migrated', '1')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_design_style', 'glass')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_color_mode', 'light')").run();
@@ -195,6 +231,8 @@ export function seedInitialData(): void {
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_tint', '72')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_accent_hue', 'teal')").run();
   })();
+
+  if (isProductionClean) return;
 
   // Seed authentic fixed-width SMDR records through the real ingestion pipeline (never mocked summary rows!)
   const seedCalls: Array<{ pbxId: number; raw: string }> = [

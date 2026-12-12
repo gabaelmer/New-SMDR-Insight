@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, RefreshCw, Search, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallFilterPreset, CallRecordRow } from '../types/smdr.ts';
@@ -69,7 +69,10 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
     return () => clearTimeout(timer);
   }, [search]);
 
+  const loadSeqRef = useRef(0);
+
   async function loadCalls(targetPage = page) {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -103,6 +106,7 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
         page: number;
         directionCounts?: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number };
       }>(`/api/v1/calls?${qs}`);
+      if (seq !== loadSeqRef.current) return;
       setCalls(res.items);
       setTotal(res.total);
       setPage(res.page);
@@ -110,9 +114,12 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
         setDirectionCounts(res.directionCounts);
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
@@ -383,7 +390,15 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && loadCalls(1)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (debouncedSearch !== search) {
+                    setDebouncedSearch(search);
+                  } else {
+                    loadCalls(1);
+                  }
+                }
+              }}
               placeholder="Filter calls by extension, party, employee, or Call ID..."
               className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
             />

@@ -106,7 +106,7 @@ export function initSchema(): void {
       smdr_port INTEGER NOT NULL DEFAULT 1752,
       system_id TEXT NOT NULL,
       software_version TEXT NOT NULL DEFAULT '10.6',
-      parser_profile TEXT NOT NULL DEFAULT 'level2_207',
+      parser_profile TEXT NOT NULL DEFAULT 'auto',
       connection_mode TEXT NOT NULL DEFAULT 'tcp_client',
       collection_enabled INTEGER NOT NULL DEFAULT 1,
       home_area_code TEXT NOT NULL DEFAULT '02',
@@ -234,6 +234,11 @@ export function initSchema(): void {
       name TEXT NOT NULL,
       trunk_type TEXT NOT NULL DEFAULT 'public',
       tariff_plan_id INTEGER REFERENCES tariff_plans(id),
+      sip_host TEXT NOT NULL DEFAULT '',
+      pilot_did TEXT NOT NULL DEFAULT '',
+      channel_count INTEGER NOT NULL DEFAULT 30,
+      transport TEXT NOT NULL DEFAULT 'UDP',
+      notes TEXT NOT NULL DEFAULT '',
       UNIQUE(pbx_id, group_code)
     );
 
@@ -495,6 +500,7 @@ export function initSchema(): void {
   migrateToSingleHqTopology();
   migrateGlassThemeDefaults();
   migrateTariffVersioningFields();
+  migrateSipTrunkFields();
   migrateAlertRuleDefaults();
 }
 
@@ -746,6 +752,25 @@ function migrateTariffVersioningFields(): void {
     if (!hasColumn('rate_versions', 'created_by')) {
       db.exec("ALTER TABLE rate_versions ADD COLUMN created_by TEXT NOT NULL DEFAULT 'system'");
     }
+  }
+}
+
+function migrateSipTrunkFields(): void {
+  if (!tableExists('trunk_groups')) return;
+  if (!hasColumn('trunk_groups', 'sip_host')) {
+    db.exec("ALTER TABLE trunk_groups ADD COLUMN sip_host TEXT NOT NULL DEFAULT ''");
+  }
+  if (!hasColumn('trunk_groups', 'pilot_did')) {
+    db.exec("ALTER TABLE trunk_groups ADD COLUMN pilot_did TEXT NOT NULL DEFAULT ''");
+  }
+  if (!hasColumn('trunk_groups', 'channel_count')) {
+    db.exec('ALTER TABLE trunk_groups ADD COLUMN channel_count INTEGER NOT NULL DEFAULT 30');
+  }
+  if (!hasColumn('trunk_groups', 'transport')) {
+    db.exec("ALTER TABLE trunk_groups ADD COLUMN transport TEXT NOT NULL DEFAULT 'UDP'");
+  }
+  if (!hasColumn('trunk_groups', 'notes')) {
+    db.exec("ALTER TABLE trunk_groups ADD COLUMN notes TEXT NOT NULL DEFAULT ''");
   }
 }
 

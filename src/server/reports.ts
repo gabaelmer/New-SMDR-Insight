@@ -64,18 +64,80 @@ export const REPORT_CATALOG: ReportDefinition[] = [
   { id: 'custom_builder', name: 'Custom Report Builder', priority: 'P2', tierLabel: 'Advanced', category: 'Custom', defaultGroup: 'ext', description: 'Flexible template allowing ad-hoc grouping across any dimension and scope.' },
 ];
 
+export type ReportViewMode = 'standard' | 'usage' | 'cost';
+
 export interface ReportFilterInput {
   startDate?: string;
   endDate?: string;
   siteId?: number;
   departmentId?: number;
+  departmentUnassigned?: boolean;
   direction?: string;
   destinationType?: string;
+  trunkKey?: string;
+  trunkGroupId?: number;
+  trunkIdentifier?: string;
   search?: string;
   groupBy?: ReportGroupBy;
+  viewMode?: ReportViewMode;
+}
+
+export interface ReportDrillFilter {
+  reportType: string;
+  startDate?: string;
+  endDate?: string;
+  siteId?: number;
+  departmentId?: number;
+  departmentUnassigned?: boolean;
+  direction?: string;
+  destinationType?: string;
+  trunkKey?: string;
+  trunkGroupId?: number;
+  trunkIdentifier?: string;
+  search?: string;
+}
+
+export interface ReconciliationTotals {
+  calls: number;
+  answeredCalls: number;
+  durationSec: number;
+  baseCostCentavos: number;
+  subscriberChargeCentavos: number;
+  taxCentavos: number;
+  totalWithTaxCentavos: number;
+}
+
+export interface ReconciliationBreakdownRow {
+  dimension: 'site' | 'trunk' | 'destination' | 'combined';
+  label: string;
+  subLabel?: string;
+  siteId?: number | null;
+  siteName?: string | null;
+  trunkKey?: string | null;
+  trunkLabel?: string | null;
+  destinationType?: string | null;
+  destinationLabel?: string | null;
+  calls: number;
+  answeredCalls: number;
+  durationSec: number;
+  baseCostCentavos: number;
+  subscriberChargeCentavos: number;
+  taxCentavos: number;
+  totalWithTaxCentavos: number;
+  drillFilter: ReportDrillFilter;
+}
+
+export interface ReportReconciliationData {
+  totals: ReconciliationTotals;
+  bySite: ReconciliationBreakdownRow[];
+  byTrunk: ReconciliationBreakdownRow[];
+  byDestination: ReconciliationBreakdownRow[];
+  combined: ReconciliationBreakdownRow[];
 }
 
 export interface ReportDatasetResult {
+  reportType: string;
+  viewMode: ReportViewMode;
   title: string;
   priority: 'P0' | 'P1' | 'P2';
   tierLabel: 'Core' | 'Standard' | 'Advanced';
@@ -84,6 +146,7 @@ export interface ReportDatasetResult {
   columns: string[];
   rows: Array<Array<string | number>>;
   footer: Array<string | number> | null;
+  reconciliation: ReportReconciliationData;
 }
 
 function formatPhp(centavos: number): string {
@@ -181,7 +244,19 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
   }
 }
 
-export function buildReportDataset(reportType: string, filters: ReportFilterInput): ReportDatasetResult {
+const TRUNK_KEY_SQL =
+  "CASE WHEN lc.trunk_group_id IS NOT NULL THEN 'TG:' || lc.trunk_group_id WHEN NULLIF(TRIM(lc.trunk_identifier), '') IS NOT NULL THEN 'ID:' || UPPER(TRIM(lc.trunk_identifier)) ELSE 'NONE' END";
+
+const TRUNK_LABEL_SQL =
+  "CASE WHEN lc.trunk_group_id IS NOT NULL THEN COALESCE(tg.name, 'Trunk Group #' || lc.trunk_group_id) || CASE WHEN tg.group_code IS NOT NULL THEN ' (' || tg.group_code || ')' ELSE '' END WHEN NULLIF(TRIM(lc.trunk_identifier), '') IS NOT NULL THEN 'Unmapped Trunk ' || UPPER(TRIM(lc.trunk_identifier)) ELSE 'Internal / No Trunk' END";
+
+const DEST_LABEL_SQL =
+  "CASE lc.destination_type WHEN 'LOCAL' THEN 'Local' WHEN 'NDD' THEN 'National (NDD)' WHEN 'MOBILE' THEN 'Mobile' WHEN 'IDD' THEN 'International (IDD)' WHEN 'TOLL_FREE' THEN 'Toll-Free' WHEN 'SPECIAL_SERVICE' THEN 'Special Service' WHEN 'INVALID' THEN 'Invalid' WHEN 'UNKNOWN' THEN 'Unknown' ELSE 'Internal / Private' END";
+
+export function buildReportWhereClause(
+  reportType: string,
+  filters: ReportFilterInput
+): { whereSql: string; params: unknown[] } {
   const where: string[] = ['1=1'];
   const params: unknown[] = [];
 
@@ -197,7 +272,9 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     where.push('lc.site_id = ?');
     params.push(filters.siteId);
   }
-  if (filters.departmentId) {
+  if (filters.departmentUnassigned) {
+    where.push('lc.department_id IS NULL');
+  } else if (filters.departmentId !== undefined) {
     where.push('lc.department_id = ?');
     params.push(filters.departmentId);
   }
@@ -218,6 +295,32 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     ) {
       where.push('lc.destination_type = ?');
       params.push(normalizedDest);
+    }
+  }
+  if (filters.trunkKey) {
+    if (filters.trunkKey === 'NONE') {
+      where.push("lc.trunk_group_id IS NULL AND (lc.trunk_identifier IS NULL OR TRIM(lc.trunk_identifier) = '')");
+    } else if (filters.trunkKey.startsWith('TG:')) {
+      const tgId = Number(filters.trunkKey.slice(3));
+      if (Number.isInteger(tgId) && tgId > 0) {
+        where.push('lc.trunk_group_id = ?');
+        params.push(tgId);
+      } else {
+        where.push('1 = 0');
+      }
+    } else if (filters.trunkKey.startsWith('ID:')) {
+      const tCode = filters.trunkKey.slice(3).trim().toUpperCase();
+      where.push("lc.trunk_group_id IS NULL AND UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
+      params.push(tCode);
+    }
+  } else {
+    if (filters.trunkGroupId) {
+      where.push('lc.trunk_group_id = ?');
+      params.push(filters.trunkGroupId);
+    }
+    if (filters.trunkIdentifier && filters.trunkIdentifier.trim()) {
+      where.push("UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
+      params.push(filters.trunkIdentifier.trim().toUpperCase());
     }
   }
   if (filters.search && filters.search.trim()) {
@@ -271,6 +374,353 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       break;
   }
 
+  return { whereSql: where.join(' AND '), params };
+}
+
+function buildReconciliationData(
+  reportType: string,
+  filters: ReportFilterInput,
+  whereSql: string,
+  params: unknown[]
+): ReportReconciliationData {
+  const baseDrill: ReportDrillFilter = {
+    reportType,
+    startDate: filters.startDate,
+    endDate: filters.endDate,
+    siteId: filters.siteId,
+    departmentId: filters.departmentId,
+    departmentUnassigned: filters.departmentUnassigned,
+    direction: filters.direction,
+    destinationType: filters.destinationType,
+    trunkKey: filters.trunkKey,
+    trunkGroupId: filters.trunkGroupId,
+    trunkIdentifier: filters.trunkIdentifier,
+    search: filters.search,
+  };
+
+  const totalsRow = db
+    .prepare(
+      `SELECT COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
+              COALESCE(SUM(lc.total_duration_sec), 0) as duration_sec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as base_c,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as sub_c,
+              COALESCE(SUM(lc.tax_centavos), 0) as tax_c
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       WHERE ${whereSql}`
+    )
+    .get(...params) as {
+    calls: number;
+    answered_calls: number;
+    duration_sec: number;
+    base_c: number;
+    sub_c: number;
+    tax_c: number;
+  };
+
+  const totals: ReconciliationTotals = {
+    calls: Number(totalsRow?.calls ?? 0),
+    answeredCalls: Number(totalsRow?.answered_calls ?? 0),
+    durationSec: Number(totalsRow?.duration_sec ?? 0),
+    baseCostCentavos: Number(totalsRow?.base_c ?? 0),
+    subscriberChargeCentavos: Number(totalsRow?.sub_c ?? 0),
+    taxCentavos: Number(totalsRow?.tax_c ?? 0),
+    totalWithTaxCentavos: Number(totalsRow?.sub_c ?? 0) + Number(totalsRow?.tax_c ?? 0),
+  };
+
+  const siteRows = db
+    .prepare(
+      `SELECT lc.site_id as site_id,
+              COALESCE(s.name, 'Unknown Site') as site_name,
+              COALESCE(s.site_code, '') as site_code,
+              COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
+              COALESCE(SUM(lc.total_duration_sec), 0) as duration_sec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as base_c,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as sub_c,
+              COALESCE(SUM(lc.tax_centavos), 0) as tax_c
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       WHERE ${whereSql}
+       GROUP BY lc.site_id, site_name, site_code
+       ORDER BY calls DESC, base_c DESC, site_name ASC`
+    )
+    .all(...params) as Array<{
+    site_id: number | null;
+    site_name: string;
+    site_code: string;
+    calls: number;
+    answered_calls: number;
+    duration_sec: number;
+    base_c: number;
+    sub_c: number;
+    tax_c: number;
+  }>;
+
+  const bySite: ReconciliationBreakdownRow[] = siteRows.map((r) => ({
+    dimension: 'site',
+    label: r.site_name,
+    subLabel: r.site_code || undefined,
+    siteId: r.site_id,
+    siteName: r.site_name,
+    calls: Number(r.calls ?? 0),
+    answeredCalls: Number(r.answered_calls ?? 0),
+    durationSec: Number(r.duration_sec ?? 0),
+    baseCostCentavos: Number(r.base_c ?? 0),
+    subscriberChargeCentavos: Number(r.sub_c ?? 0),
+    taxCentavos: Number(r.tax_c ?? 0),
+    totalWithTaxCentavos: Number(r.sub_c ?? 0) + Number(r.tax_c ?? 0),
+    drillFilter: { ...baseDrill, siteId: r.site_id ?? undefined },
+  }));
+
+  const trunkRows = db
+    .prepare(
+      `SELECT ${TRUNK_KEY_SQL} as trunk_key,
+              ${TRUNK_LABEL_SQL} as trunk_label,
+              COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
+              COALESCE(SUM(lc.total_duration_sec), 0) as duration_sec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as base_c,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as sub_c,
+              COALESCE(SUM(lc.tax_centavos), 0) as tax_c
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+       WHERE ${whereSql}
+       GROUP BY trunk_key, trunk_label
+       ORDER BY calls DESC, base_c DESC, trunk_label ASC`
+    )
+    .all(...params) as Array<{
+    trunk_key: string;
+    trunk_label: string;
+    calls: number;
+    answered_calls: number;
+    duration_sec: number;
+    base_c: number;
+    sub_c: number;
+    tax_c: number;
+  }>;
+
+  const byTrunk: ReconciliationBreakdownRow[] = trunkRows.map((r) => ({
+    dimension: 'trunk',
+    label: r.trunk_label,
+    trunkKey: r.trunk_key,
+    trunkLabel: r.trunk_label,
+    calls: Number(r.calls ?? 0),
+    answeredCalls: Number(r.answered_calls ?? 0),
+    durationSec: Number(r.duration_sec ?? 0),
+    baseCostCentavos: Number(r.base_c ?? 0),
+    subscriberChargeCentavos: Number(r.sub_c ?? 0),
+    taxCentavos: Number(r.tax_c ?? 0),
+    totalWithTaxCentavos: Number(r.sub_c ?? 0) + Number(r.tax_c ?? 0),
+    drillFilter: { ...baseDrill, trunkKey: r.trunk_key },
+  }));
+
+  const destRows = db
+    .prepare(
+      `SELECT lc.destination_type as dest_type,
+              ${DEST_LABEL_SQL} as dest_label,
+              COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
+              COALESCE(SUM(lc.total_duration_sec), 0) as duration_sec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as base_c,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as sub_c,
+              COALESCE(SUM(lc.tax_centavos), 0) as tax_c
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       WHERE ${whereSql}
+       GROUP BY lc.destination_type, dest_label
+       ORDER BY calls DESC, base_c DESC, dest_label ASC`
+    )
+    .all(...params) as Array<{
+    dest_type: string;
+    dest_label: string;
+    calls: number;
+    answered_calls: number;
+    duration_sec: number;
+    base_c: number;
+    sub_c: number;
+    tax_c: number;
+  }>;
+
+  const byDestination: ReconciliationBreakdownRow[] = destRows.map((r) => ({
+    dimension: 'destination',
+    label: r.dest_label,
+    subLabel: r.dest_type,
+    destinationType: r.dest_type,
+    destinationLabel: r.dest_label,
+    calls: Number(r.calls ?? 0),
+    answeredCalls: Number(r.answered_calls ?? 0),
+    durationSec: Number(r.duration_sec ?? 0),
+    baseCostCentavos: Number(r.base_c ?? 0),
+    subscriberChargeCentavos: Number(r.sub_c ?? 0),
+    taxCentavos: Number(r.tax_c ?? 0),
+    totalWithTaxCentavos: Number(r.sub_c ?? 0) + Number(r.tax_c ?? 0),
+    drillFilter: { ...baseDrill, destinationType: r.dest_type },
+  }));
+
+  const combinedRows = db
+    .prepare(
+      `SELECT lc.site_id as site_id,
+              COALESCE(s.name, 'Unknown Site') as site_name,
+              ${TRUNK_KEY_SQL} as trunk_key,
+              ${TRUNK_LABEL_SQL} as trunk_label,
+              lc.destination_type as dest_type,
+              ${DEST_LABEL_SQL} as dest_label,
+              COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
+              COALESCE(SUM(lc.total_duration_sec), 0) as duration_sec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as base_c,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as sub_c,
+              COALESCE(SUM(lc.tax_centavos), 0) as tax_c
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+       WHERE ${whereSql}
+       GROUP BY lc.site_id, site_name, trunk_key, trunk_label, lc.destination_type, dest_label
+       ORDER BY calls DESC, base_c DESC, site_name ASC, trunk_label ASC, dest_label ASC`
+    )
+    .all(...params) as Array<{
+    site_id: number | null;
+    site_name: string;
+    trunk_key: string;
+    trunk_label: string;
+    dest_type: string;
+    dest_label: string;
+    calls: number;
+    answered_calls: number;
+    duration_sec: number;
+    base_c: number;
+    sub_c: number;
+    tax_c: number;
+  }>;
+
+  const combined: ReconciliationBreakdownRow[] = combinedRows.map((r) => ({
+    dimension: 'combined',
+    label: `${r.site_name} · ${r.trunk_label} · ${r.dest_label}`,
+    siteId: r.site_id,
+    siteName: r.site_name,
+    trunkKey: r.trunk_key,
+    trunkLabel: r.trunk_label,
+    destinationType: r.dest_type,
+    destinationLabel: r.dest_label,
+    calls: Number(r.calls ?? 0),
+    answeredCalls: Number(r.answered_calls ?? 0),
+    durationSec: Number(r.duration_sec ?? 0),
+    baseCostCentavos: Number(r.base_c ?? 0),
+    subscriberChargeCentavos: Number(r.sub_c ?? 0),
+    taxCentavos: Number(r.tax_c ?? 0),
+    totalWithTaxCentavos: Number(r.sub_c ?? 0) + Number(r.tax_c ?? 0),
+    drillFilter: {
+      ...baseDrill,
+      siteId: r.site_id ?? undefined,
+      trunkKey: r.trunk_key,
+      destinationType: r.dest_type,
+    },
+  }));
+
+  return {
+    totals,
+    bySite,
+    byTrunk,
+    byDestination,
+    combined,
+  };
+}
+
+export function queryReportDrilldownCalls(params: {
+  reportType: string;
+  filters: ReportFilterInput;
+  page?: number;
+  limit?: number;
+}): {
+  items: unknown[];
+  total: number;
+  page: number;
+  limit: number;
+  totals: ReconciliationTotals;
+} {
+  const page = Math.max(1, params.page ?? 1);
+  const limit = Math.min(200, Math.max(10, params.limit ?? 50));
+  const offset = (page - 1) * limit;
+
+  const { whereSql, params: sqlParams } = buildReportWhereClause(params.reportType, params.filters);
+
+  const summary = db
+    .prepare(
+      `SELECT COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
+              COALESCE(SUM(lc.total_duration_sec), 0) as duration_sec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as base_c,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as sub_c,
+              COALESCE(SUM(lc.tax_centavos), 0) as tax_c
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       WHERE ${whereSql}`
+    )
+    .get(...sqlParams) as {
+    calls: number;
+    answered_calls: number;
+    duration_sec: number;
+    base_c: number;
+    sub_c: number;
+    tax_c: number;
+  };
+
+  const total = Number(summary?.calls ?? 0);
+  const items = db
+    .prepare(
+      `SELECT lc.*, p.name as pbx_name, s.name as site_name,
+              emp.full_name as employee_name, d.name as department_name,
+              tg.name as trunk_group_name, tg.group_code as trunk_group_code,
+              ac.description as account_code_description, ac.billable as account_code_billable,
+              (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
+              (SELECT rv.version_name FROM call_charges ch LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as rate_version_name,
+              (SELECT COALESCE(dp.rate_name, json_extract(ch.trace_json, '$.matchedRateName')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       LEFT JOIN departments d ON d.id = lc.department_id
+       LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+       LEFT JOIN account_codes ac ON LOWER(TRIM(ac.code)) = LOWER(TRIM(lc.account_code))
+       WHERE ${whereSql}
+       ORDER BY lc.started_at DESC, lc.id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...sqlParams, limit, offset);
+
+  return {
+    items,
+    total,
+    page,
+    limit,
+    totals: {
+      calls: total,
+      answeredCalls: Number(summary?.answered_calls ?? 0),
+      durationSec: Number(summary?.duration_sec ?? 0),
+      baseCostCentavos: Number(summary?.base_c ?? 0),
+      subscriberChargeCentavos: Number(summary?.sub_c ?? 0),
+      taxCentavos: Number(summary?.tax_c ?? 0),
+      totalWithTaxCentavos: Number(summary?.sub_c ?? 0) + Number(summary?.tax_c ?? 0),
+    },
+  };
+}
+
+export function buildReportDataset(reportType: string, filters: ReportFilterInput): ReportDatasetResult {
+  const { whereSql, params } = buildReportWhereClause(reportType, filters);
+  const viewMode: ReportViewMode =
+    filters.viewMode === 'usage' || filters.viewMode === 'cost' ? filters.viewMode : 'standard';
+
   const def = REPORT_CATALOG.find((r) => r.id === reportType);
   const title = def?.name ?? 'Call Accounting Report';
   const priority = def?.priority ?? 'P0';
@@ -280,7 +730,81 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       ? filters.groupBy
       : def?.defaultGroup ?? 'dept';
 
-  const whereSql = where.join(' AND ');
+  const reconciliation = buildReconciliationData(reportType, filters, whereSql, params);
+
+  if (viewMode === 'usage') {
+    const t = reconciliation.totals;
+    return {
+      reportType,
+      viewMode,
+      title: `${title} — Usage View`,
+      priority,
+      tierLabel,
+      groupBy: effectiveGroupBy,
+      totalCalls: t.calls,
+      columns: ['Site', 'Trunk / Route', 'Destination', 'Calls', 'Answered', 'Talk time'],
+      rows: reconciliation.combined.map((r) => [
+        r.siteName || 'Unknown Site',
+        r.trunkLabel || 'Internal / No Trunk',
+        r.destinationLabel || r.destinationType || '-',
+        r.calls,
+        r.answeredCalls,
+        formatDuration(r.durationSec),
+      ]),
+      footer:
+        reconciliation.combined.length > 0
+          ? ['Total', 'All Trunks', 'All Destinations', t.calls, t.answeredCalls, formatDuration(t.durationSec)]
+          : null,
+      reconciliation,
+    };
+  }
+
+  if (viewMode === 'cost') {
+    const t = reconciliation.totals;
+    return {
+      reportType,
+      viewMode,
+      title: `${title} — Cost View`,
+      priority,
+      tierLabel,
+      groupBy: effectiveGroupBy,
+      totalCalls: t.calls,
+      columns: [
+        'Site',
+        'Trunk / Route',
+        'Destination',
+        'Calls',
+        'Carrier cost',
+        'Internal charge',
+        'VAT',
+        'Total incl. VAT',
+      ],
+      rows: reconciliation.combined.map((r) => [
+        r.siteName || 'Unknown Site',
+        r.trunkLabel || 'Internal / No Trunk',
+        r.destinationLabel || r.destinationType || '-',
+        r.calls,
+        formatPhp(r.baseCostCentavos),
+        formatPhp(r.subscriberChargeCentavos),
+        formatPhp(r.taxCentavos),
+        formatPhp(r.totalWithTaxCentavos),
+      ]),
+      footer:
+        reconciliation.combined.length > 0
+          ? [
+              'Total',
+              'All Trunks',
+              'All Destinations',
+              t.calls,
+              formatPhp(t.baseCostCentavos),
+              formatPhp(t.subscriberChargeCentavos),
+              formatPhp(t.taxCentavos),
+              formatPhp(t.totalWithTaxCentavos),
+            ]
+          : null,
+      reconciliation,
+    };
+  }
 
   if (effectiveGroupBy === 'call') {
     const countRow = db
@@ -299,7 +823,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
                 COALESCE(emp.full_name, '') as emp_name,
                 COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party, '-') as other_party,
                 lc.direction, lc.destination_type, lc.outcome,
-                lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos
+                lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
          LEFT JOIN employees emp ON emp.id = lc.employee_id
@@ -319,9 +843,12 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       total_duration_sec: number;
       base_cost_centavos: number;
       subscriber_charge_centavos: number;
+      tax_centavos: number;
     }>;
 
     return {
+      reportType,
+      viewMode,
       title,
       priority,
       tierLabel,
@@ -335,8 +862,10 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
         'Category',
         'Duration',
         'Outcome',
-        'Cost',
-        'Billed price',
+        'Carrier cost',
+        'Internal charge',
+        'VAT',
+        'Total incl. VAT',
       ],
       rows: rows.map((r) => [
         r.started_at.replace('T', ' ').slice(0, 19),
@@ -348,8 +877,11 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
         r.outcome,
         formatPhp(r.base_cost_centavos),
         formatPhp(r.subscriber_charge_centavos),
+        formatPhp(r.tax_centavos),
+        formatPhp(r.subscriber_charge_centavos + r.tax_centavos),
       ]),
       footer: null,
+      reconciliation,
     };
   }
 
@@ -365,7 +897,8 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
               SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END) as answered_calls,
               SUM(lc.total_duration_sec) as total_sec,
               SUM(lc.base_cost_centavos) as base_c,
-              SUM(lc.subscriber_charge_centavos) as sub_c
+              SUM(lc.subscriber_charge_centavos) as sub_c,
+              SUM(lc.tax_centavos) as tax_c
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        LEFT JOIN sites s ON s.id = lc.site_id
@@ -384,6 +917,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     total_sec: number;
     base_c: number;
     sub_c: number;
+    tax_c: number;
   }>;
 
   const totals = groupedRows.reduce(
@@ -393,17 +927,30 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       sec: acc.sec + Number(r.total_sec || 0),
       base: acc.base + Number(r.base_c || 0),
       sub: acc.sub + Number(r.sub_c || 0),
+      tax: acc.tax + Number(r.tax_c || 0),
     }),
-    { calls: 0, answered: 0, sec: 0, base: 0, sub: 0 }
+    { calls: 0, answered: 0, sec: 0, base: 0, sub: 0, tax: 0 }
   );
 
   return {
+    reportType,
+    viewMode,
     title,
     priority,
     tierLabel,
     groupBy: effectiveGroupBy,
     totalCalls: totals.calls,
-    columns: [groupMeta.label, 'Calls', 'Answered', 'Talk time', 'Cost', 'Billed price', 'Margin'],
+    columns: [
+      groupMeta.label,
+      'Calls',
+      'Answered',
+      'Talk time',
+      'Carrier cost',
+      'Internal charge',
+      'VAT',
+      'Total incl. VAT',
+      'Margin',
+    ],
     rows: groupedRows.map((r) => [
       r.group_key,
       Number(r.total_calls || 0),
@@ -411,6 +958,8 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       formatDuration(Number(r.total_sec || 0)),
       formatPhp(Number(r.base_c || 0)),
       formatPhp(Number(r.sub_c || 0)),
+      formatPhp(Number(r.tax_c || 0)),
+      formatPhp(Number(r.sub_c || 0) + Number(r.tax_c || 0)),
       formatPhp(Number(r.sub_c || 0) - Number(r.base_c || 0)),
     ]),
     footer:
@@ -422,9 +971,12 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
             formatDuration(totals.sec),
             formatPhp(totals.base),
             formatPhp(totals.sub),
+            formatPhp(totals.tax),
+            formatPhp(totals.sub + totals.tax),
             formatPhp(totals.sub - totals.base),
           ]
         : null,
+    reconciliation,
   };
 }
 

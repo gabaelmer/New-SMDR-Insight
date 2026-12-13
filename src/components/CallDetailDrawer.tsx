@@ -5,6 +5,7 @@ import type { CallRecordRow } from '../types/smdr.ts';
 
 interface CallDetailDrawerProps {
   callId: number | null;
+  initialTab?: 'overview' | 'timeline' | 'accounting' | 'raw' | 'fields';
   onClose: () => void;
 }
 
@@ -30,14 +31,50 @@ interface CallLegItem {
   diagnostics_json: string;
 }
 
+interface ComputedChargeTrace {
+  status?: string;
+  matchedRateName?: string | null;
+  matchedPattern?: string | null;
+  matchedCallType?: string | null;
+  initialIntervalSec?: number;
+  subsequentIntervalSec?: number;
+  roundingMode?: 'ceil' | 'proportional';
+  subscriberMarkupPct?: number;
+  minimumChargeCentavos?: number;
+  fixedFeeCentavos?: number;
+  markupAmountCentavos?: number;
+  durationSec?: number;
+  initialChargeCentavos?: number;
+  subsequentUnits?: string | number;
+  subsequentChargeCentavos?: number;
+  connectionFeeCentavos?: number;
+  baseSubtotalCentavos?: number;
+  subscriberChargeCentavos?: number;
+  taxPercent?: number;
+  taxCentavos?: number;
+  totalSubscriberWithTaxCentavos?: number;
+  reason?: string;
+  traceSteps?: Array<[string, string]>;
+}
+
 interface ChargeItem {
   id: number;
   tariff_plan_name: string | null;
   rate_version_name: string | null;
+  rate_version_effective_from?: string | null;
+  rate_version_notes?: string | null;
+  rule_pattern?: string | null;
+  rule_call_type?: string | null;
+  rule_time_band?: string | null;
+  rule_rounding_mode?: string | null;
+  rule_initial_interval_sec?: number | null;
+  rule_subsequent_interval_sec?: number | null;
+  rule_subscriber_markup_pct?: number | null;
   base_cost_centavos: number;
   subscriber_charge_centavos: number;
   tax_centavos: number;
   trace_json: string;
+  computed_trace?: ComputedChargeTrace;
   rated_at: string;
 }
 
@@ -67,8 +104,8 @@ function buildRuler(length: number): string {
   return `${tens}\n${ones}`;
 }
 
-export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
-  const [tab, setTab] = useState<'overview' | 'timeline' | 'accounting' | 'raw' | 'fields' | 'diagnostics' | 'lifecycle'>('overview');
+export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDrawerProps) {
+  const [tab, setTab] = useState<'overview' | 'timeline' | 'accounting' | 'raw' | 'fields' | 'diagnostics' | 'lifecycle'>(initialTab || 'overview');
   const [data, setData] = useState<{ call: CallRecordRow; legs: CallLegItem[]; charges: ChargeItem[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -85,7 +122,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
     setLoading(true);
     setErrorMsg('');
     setHighlightField(null);
-    setTab('overview');
+    setTab(initialTab || 'overview');
     apiFetch<{ call: CallRecordRow; legs: CallLegItem[]; charges: ChargeItem[] }>(`/api/v1/calls/${callId}`)
       .then((res) => {
         if (!cancelled) setData(res);
@@ -102,7 +139,7 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
     return () => {
       cancelled = true;
     };
-  }, [callId]);
+  }, [callId, initialTab]);
 
   useEffect(() => {
     if (!callId) return;
@@ -130,15 +167,8 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
     : [];
   const diagnostics = firstLeg ? safeJsonParse<string[]>(firstLeg.diagnostics_json, []) : [];
   const latestCharge = data?.charges[0];
-  const trace = latestCharge
-    ? safeJsonParse<{
-        matchedRateName?: string;
-        initialChargeCentavos?: number;
-        subsequentUnits?: number;
-        subsequentChargeCentavos?: number;
-        taxPercent?: number;
-        reason?: string;
-      } | null>(latestCharge.trace_json, null)
+  const trace: ComputedChargeTrace | null = latestCharge
+    ? latestCharge.computed_trace ?? safeJsonParse<ComputedChargeTrace | null>(latestCharge.trace_json, null)
     : null;
 
   const activeHighlight = parsedFields.find((f) => f.name === highlightField) ?? null;
@@ -259,15 +289,12 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Base Tariff Cost</div>
-                      <div className="text-sm font-mono font-medium tabular-nums mt-0.5">
-                        {formatPhp(data.call.base_cost_centavos)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Subscriber Charge</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Carrier / Subscriber / Incl. VAT</div>
                       <div className="text-sm font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300 mt-0.5">
-                        {formatPhp(data.call.subscriber_charge_centavos)}
+                        {formatPhp(data.call.subscriber_charge_centavos + data.call.tax_centavos)}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        Base {formatPhp(data.call.base_cost_centavos)} · Sub {formatPhp(data.call.subscriber_charge_centavos)} · VAT {formatPhp(data.call.tax_centavos)}
                       </div>
                     </div>
                   </div>
@@ -314,42 +341,119 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
                 <div className="space-y-4">
                   {latestCharge ? (
                     <div className="glass-subsurface border rounded-[14px] p-4 space-y-3 text-sm">
-                      <div className="flex justify-between">
-                        <span className="text-slate-500 dark:text-slate-400">Tariff Plan</span>
-                        <span className="font-medium">{latestCharge.tariff_plan_name || 'Default'}</span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-3 border-b border-slate-200/60 dark:border-white/10 text-xs">
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">Tariff Plan</div>
+                          <div className="font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                            {latestCharge.tariff_plan_name || 'Default'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">Tariff Version</div>
+                          <div className="font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                            {latestCharge.rate_version_name || '—'}
+                            {latestCharge.rate_version_effective_from
+                              ? ` (eff. ${latestCharge.rate_version_effective_from})`
+                              : ''}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">Matched Rule</div>
+                          <div className="font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                            {trace?.matchedRateName || 'None (Unrated / Zero)'}
+                            {trace?.matchedCallType ? ` · ${trace.matchedCallType}` : ''}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">Pattern & Rounding</div>
+                          <div className="font-mono text-slate-900 dark:text-slate-100 mt-0.5">
+                            {trace?.matchedPattern || latestCharge.rule_pattern || '—'}
+                            {trace?.roundingMode || latestCharge.rule_rounding_mode
+                              ? ` · ${trace?.roundingMode || latestCharge.rule_rounding_mode}`
+                              : ''}
+                            {latestCharge.rule_time_band ? ` · ${latestCharge.rule_time_band}` : ''}
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500 dark:text-slate-400">Rate Version</span>
-                        <span className="font-medium">{latestCharge.rate_version_name || '—'}</span>
+
+                      <div className="space-y-2 text-xs">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">Charge Calculation</div>
+                        {trace?.traceSteps && trace.traceSteps.length > 0 ? (
+                          trace.traceSteps.map(([stepLabel, stepAmt], idx) => {
+                            const isTotalRow = idx === (trace.traceSteps?.length ?? 0) - 1;
+                            const isSubtotalRow = stepLabel === 'Provider cost';
+                            return (
+                              <div
+                                key={`${stepLabel}-${idx}`}
+                                className={`flex justify-between gap-3 tabular-nums ${
+                                  isTotalRow
+                                    ? 'pt-2 border-t border-slate-200/60 dark:border-white/10 font-semibold text-teal-700 dark:text-teal-300'
+                                    : isSubtotalRow
+                                      ? 'pt-1.5 border-t border-slate-200/50 dark:border-white/10 font-medium text-slate-900 dark:text-slate-100'
+                                      : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                <span>{stepLabel}</span>
+                                <span className="font-mono shrink-0">{stepAmt}</span>
+                              </div>
+                            );
+                          })
+                        ) : (
+                          <>
+                            {(trace?.connectionFeeCentavos ?? 0) > 0 && (
+                              <div className="flex justify-between tabular-nums">
+                                <span>Connection Fee</span>
+                                <span className="font-mono">{formatPhp(trace?.connectionFeeCentavos ?? 0)}</span>
+                              </div>
+                            )}
+                            <div className="flex justify-between tabular-nums">
+                              <span>
+                                Initial Interval
+                                {trace?.initialIntervalSec ? ` (${trace.initialIntervalSec}s)` : ''}
+                              </span>
+                              <span className="font-mono">{formatPhp(trace?.initialChargeCentavos ?? 0)}</span>
+                            </div>
+                            <div className="flex justify-between tabular-nums">
+                              <span>
+                                Subsequent Units ({trace?.subsequentUnits ?? 0}
+                                {trace?.subsequentIntervalSec ? ` × ${trace.subsequentIntervalSec}s` : ''})
+                              </span>
+                              <span className="font-mono">{formatPhp(trace?.subsequentChargeCentavos ?? 0)}</span>
+                            </div>
+                          </>
+                        )}
                       </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500 dark:text-slate-400">Matched Tariff Rule</span>
-                        <span className="font-medium">{trace?.matchedRateName || 'None (Unrated / Zero)'}</span>
+
+                      <div className="border-t border-slate-200/60 dark:border-white/10 pt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">Carrier Cost</div>
+                          <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {formatPhp(latestCharge.base_cost_centavos)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">Subscriber Subtotal</div>
+                          <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {formatPhp(latestCharge.subscriber_charge_centavos)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">VAT ({trace?.taxPercent ?? 0}%)</div>
+                          <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {formatPhp(latestCharge.tax_centavos)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">Total incl. VAT</div>
+                          <div className="font-mono font-bold text-teal-700 dark:text-teal-300 mt-0.5">
+                            {formatPhp(latestCharge.subscriber_charge_centavos + latestCharge.tax_centavos)}
+                          </div>
+                        </div>
                       </div>
-                      <div className="border-t border-slate-200/60 dark:border-white/10 pt-3 space-y-2 text-xs">
-                        <div className="flex justify-between tabular-nums">
-                          <span>Initial Interval Charge</span>
-                          <span className="font-mono">{formatPhp(trace?.initialChargeCentavos ?? 0)}</span>
-                        </div>
-                        <div className="flex justify-between tabular-nums">
-                          <span>Subsequent Units ({trace?.subsequentUnits ?? 0})</span>
-                          <span className="font-mono">{formatPhp(trace?.subsequentChargeCentavos ?? 0)}</span>
-                        </div>
-                        <div className="flex justify-between tabular-nums font-medium">
-                          <span>Base Cost Subtotal</span>
-                          <span className="font-mono">{formatPhp(latestCharge.base_cost_centavos)}</span>
-                        </div>
-                        <div className="flex justify-between tabular-nums font-medium">
-                          <span>Subscriber Charge (Internal Allocation)</span>
-                          <span className="font-mono">{formatPhp(latestCharge.subscriber_charge_centavos)}</span>
-                        </div>
-                        <div className="flex justify-between tabular-nums">
-                          <span>VAT ({trace?.taxPercent ?? 0}%)</span>
-                          <span className="font-mono">{formatPhp(latestCharge.tax_centavos)}</span>
-                        </div>
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200/60 dark:border-white/10">
-                        {trace?.reason}
+
+                      <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                        <span>{trace?.reason}</span>
+                        <span className="font-mono tabular-nums">Rated {formatTimestamp(latestCharge.rated_at)}</span>
                       </div>
                     </div>
                   ) : (

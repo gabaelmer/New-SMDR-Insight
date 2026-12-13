@@ -1,7 +1,8 @@
-import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
-import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
+import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
+import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import type { CallFilterPreset, CallRecordRow, UserRole } from '../types/smdr.ts';
 
 interface ReportItem {
   id: string;
@@ -30,7 +31,64 @@ interface ReportDepartmentOption {
   division: string;
 }
 
+type ReportViewMode = 'standard' | 'usage' | 'cost';
+
+interface ReportDrillFilter {
+  reportType: string;
+  startDate?: string;
+  endDate?: string;
+  siteId?: number;
+  departmentId?: number;
+  departmentUnassigned?: boolean;
+  direction?: string;
+  destinationType?: string;
+  trunkKey?: string;
+  trunkGroupId?: number;
+  trunkIdentifier?: string;
+  search?: string;
+}
+
+interface ReconciliationTotals {
+  calls: number;
+  answeredCalls: number;
+  durationSec: number;
+  baseCostCentavos: number;
+  subscriberChargeCentavos: number;
+  taxCentavos: number;
+  totalWithTaxCentavos: number;
+}
+
+interface ReconciliationBreakdownRow {
+  dimension: 'site' | 'trunk' | 'destination' | 'combined';
+  label: string;
+  subLabel?: string;
+  siteId?: number | null;
+  siteName?: string | null;
+  trunkKey?: string | null;
+  trunkLabel?: string | null;
+  destinationType?: string | null;
+  destinationLabel?: string | null;
+  calls: number;
+  answeredCalls: number;
+  durationSec: number;
+  baseCostCentavos: number;
+  subscriberChargeCentavos: number;
+  taxCentavos: number;
+  totalWithTaxCentavos: number;
+  drillFilter: ReportDrillFilter;
+}
+
+interface ReportReconciliationData {
+  totals: ReconciliationTotals;
+  bySite: ReconciliationBreakdownRow[];
+  byTrunk: ReconciliationBreakdownRow[];
+  byDestination: ReconciliationBreakdownRow[];
+  combined: ReconciliationBreakdownRow[];
+}
+
 interface ReportPreviewData {
+  reportType?: string;
+  viewMode?: ReportViewMode;
   title: string;
   priority?: 'P0' | 'P1' | 'P2';
   tierLabel?: 'Core' | 'Standard' | 'Advanced';
@@ -39,6 +97,7 @@ interface ReportPreviewData {
   columns: string[];
   rows: Array<Array<string | number>>;
   footer: Array<string | number> | null;
+  reconciliation?: ReportReconciliationData;
 }
 
 interface ReportJob {
@@ -203,10 +262,24 @@ export function ReportsAlertsView({
   const [directionFilter, setDirectionFilter] = useState('');
   const [destinationFilter, setDestinationFilter] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
+  const [viewMode, setViewMode] = useState<ReportViewMode>('standard');
   const [preview, setPreview] = useState<ReportPreviewData | null>(null);
   const [runningReport, setRunningReport] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [copiedCsv, setCopiedCsv] = useState(false);
+  const [drillFilter, setDrillFilter] = useState<ReportDrillFilter | null>(null);
+  const [drillTitle, setDrillTitle] = useState('');
+  const [drillTrunkLabel, setDrillTrunkLabel] = useState('');
+  const [drillLoading, setDrillLoading] = useState(false);
+  const [drillError, setDrillError] = useState('');
+  const [drillData, setDrillData] = useState<{
+    items: CallRecordRow[];
+    total: number;
+    page: number;
+    limit: number;
+    totals: ReconciliationTotals;
+  } | null>(null);
+  const [selectedDrillCallId, setSelectedDrillCallId] = useState<number | null>(null);
   const [showAddSchedule, setShowAddSchedule] = useState(false);
   const [schedName, setSchedName] = useState('');
   const [schedFrequency, setSchedFrequency] = useState('1st of month, 06:00');
@@ -314,6 +387,7 @@ export function ReportsAlertsView({
       direction?: string;
       destinationType?: string;
       search?: string;
+      viewMode?: ReportViewMode;
     }
   ) {
     setErrorMsg('');
@@ -325,6 +399,7 @@ export function ReportsAlertsView({
     const dir = overrides && overrides.direction !== undefined ? overrides.direction : directionFilter;
     const dest = overrides && overrides.destinationType !== undefined ? overrides.destinationType : destinationFilter;
     const q = overrides && overrides.search !== undefined ? overrides.search : searchFilter;
+    const vMode = overrides && overrides.viewMode !== undefined ? overrides.viewMode : viewMode;
 
     try {
       const res = await apiFetch<ReportPreviewData>('/api/v1/reports/preview', {
@@ -332,8 +407,9 @@ export function ReportsAlertsView({
         body: JSON.stringify({
           reportType,
           groupBy: gBy || undefined,
+          viewMode: vMode,
           siteId: numericSiteId,
-          departmentId: dId ? Number(dId) : undefined,
+          departmentId: dId === 'unassigned' ? 'unassigned' : dId ? Number(dId) : undefined,
           startDate: sDate || undefined,
           endDate: eDate || undefined,
           direction: dir || undefined,
@@ -347,6 +423,77 @@ export function ReportsAlertsView({
     } finally {
       setRunningReport(false);
     }
+  }
+
+  async function openReconciliationDrilldown(filter: ReportDrillFilter, title: string, trunkLabel = '', page = 1) {
+    setDrillFilter(filter);
+    setDrillTitle(title);
+    setDrillTrunkLabel(trunkLabel);
+    setDrillLoading(true);
+    setDrillError('');
+    try {
+      const res = await apiFetch<{
+        items: CallRecordRow[];
+        total: number;
+        page: number;
+        limit: number;
+        totals: ReconciliationTotals;
+      }>('/api/v1/reports/drilldown', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...filter,
+          departmentId: filter.departmentUnassigned ? 'unassigned' : filter.departmentId,
+          page,
+          limit: 25,
+        }),
+      });
+      setDrillData(res);
+    } catch (err) {
+      setDrillError(err instanceof Error ? err.message : 'Failed to load reconciliation calls');
+    } finally {
+      setDrillLoading(false);
+    }
+  }
+
+  function buildCallPresetFromDrillFilter(filter: ReportDrillFilter, title: string): CallFilterPreset {
+    let direction = filter.direction;
+    let outcome: string | undefined;
+    let billingStatus: string | undefined;
+    let destinationType = filter.destinationType;
+    let minDur: number | undefined;
+    let minCost: number | undefined;
+    if (!direction) {
+      if (filter.reportType === 'outbound_detail' || filter.reportType === 'top_called_numbers') {
+        direction = 'OUTBOUND';
+      } else if (filter.reportType === 'inbound_detail') {
+        direction = 'INBOUND';
+      } else if (filter.reportType === 'internal_detail') {
+        direction = 'INTERNAL';
+      }
+    }
+    if (filter.reportType === 'unrated_calls') billingStatus = 'UNRATED';
+    if (filter.reportType === 'long_duration_calls') minDur = 900;
+    if (filter.reportType === 'high_cost_calls') minCost = 5000;
+    if (filter.reportType === 'unanswered_failed') outcome = 'NOT_ANSWERED';
+
+    return {
+      view: 'calls',
+      startDate: filter.startDate,
+      endDate: filter.endDate,
+      siteId: filter.siteId,
+      departmentId: filter.departmentUnassigned ? 'unassigned' : filter.departmentId,
+      direction,
+      destinationType,
+      outcome,
+      billingStatus,
+      minDur,
+      minCost,
+      trunkKey: filter.trunkKey,
+      trunkLabel: drillTrunkLabel || filter.trunkKey,
+      search: filter.search,
+      defaultDrawerTab: 'accounting',
+      scopeLabel: title,
+    };
   }
 
   async function loadAlerts() {
@@ -387,8 +534,14 @@ export function ReportsAlertsView({
           reportType: selectedReport,
           format,
           groupBy: groupBy || undefined,
+          viewMode,
           siteId: numericSiteId,
-          departmentId: departmentFilter ? Number(departmentFilter) : undefined,
+          departmentId:
+            departmentFilter === 'unassigned'
+              ? 'unassigned'
+              : departmentFilter
+                ? Number(departmentFilter)
+                : undefined,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           direction: directionFilter || undefined,
@@ -1161,14 +1314,39 @@ export function ReportsAlertsView({
                   {currentDef?.description ? ` · ${currentDef.description}` : ''}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={runningReport}
-                onClick={() => loadPreview(selectedReport)}
-                className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                {runningReport ? 'Running...' : 'Run report'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="glass-seg" role="tablist" aria-label="Report reconciliation view">
+                  {(
+                    [
+                      ['standard', 'Summary'],
+                      ['usage', 'Usage View'],
+                      ['cost', 'Cost View'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === id}
+                      onClick={() => {
+                        setViewMode(id);
+                        loadPreview(selectedReport, { viewMode: id });
+                      }}
+                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={runningReport}
+                  onClick={() => loadPreview(selectedReport)}
+                  className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {runningReport ? 'Running...' : 'Run report'}
+                </button>
+              </div>
             </div>
 
             <div className="p-5 space-y-4 text-xs">
@@ -1251,6 +1429,9 @@ export function ReportsAlertsView({
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   >
                     <option value="">All departments</option>
+                    {(!userRole || !['Department Manager', 'Employee'].includes(userRole)) && (
+                      <option value="unassigned">Unassigned</option>
+                    )}
                     {departments.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.name}
@@ -1336,94 +1517,421 @@ export function ReportsAlertsView({
               </div>
 
               {/* Scope summary line */}
-              <div className="text-slate-600 dark:text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
                 <span>
                   {currentDef?.name || preview?.title}, {dateRangeLabel}, {currentSiteLabel}.{' '}
                   <strong className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                     {(preview?.totalCalls ?? 0).toLocaleString()}
                   </strong>{' '}
                   calls in scope
-                  {preview?.groupBy === 'call' ? ', showing up to 500.' : '.'}
+                  {preview?.groupBy === 'call' && viewMode === 'standard' ? ', showing up to 500.' : '.'}
                 </span>
+                {preview?.reconciliation && preview.reconciliation.totals.calls > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openReconciliationDrilldown(
+                        {
+                          reportType: selectedReport,
+                          startDate: startDate || undefined,
+                          endDate: endDate || undefined,
+                          siteId: numericSiteId,
+                          departmentId:
+                            departmentFilter && departmentFilter !== 'unassigned'
+                              ? Number(departmentFilter)
+                              : undefined,
+                          departmentUnassigned: departmentFilter === 'unassigned' ? true : undefined,
+                          direction: directionFilter || undefined,
+                          destinationType: destinationFilter || undefined,
+                          search: searchFilter.trim() || undefined,
+                        },
+                        `${currentDef?.name || 'Report'} · All Matching Calls`
+                      )
+                    }
+                    className="text-teal-700 dark:text-teal-300 font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Inspect matching calls ({preview.reconciliation.totals.calls.toLocaleString()})</span>
+                  </button>
+                )}
               </div>
 
-              {/* Output Table */}
-              <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
-                <div className="overflow-x-auto max-h-[380px]">
-                  {preview ? (
-                    <table className="w-full text-xs">
-                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
-                        <tr>
-                          {preview.columns.map((col, idx) => (
-                            <th
-                              key={col}
-                              className={`px-3 py-2 font-medium whitespace-nowrap ${
-                                isRightAlignedCol(col, idx, preview.groupBy === 'call') ? 'text-right' : 'text-left'
-                              }`}
-                            >
-                              {col}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--glass-line)]">
-                        {preview.rows.length === 0 ? (
-                          <tr>
-                            <td
-                              colSpan={preview.columns.length}
-                              className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
-                            >
-                              No calls in scope for this report and filter combination.
-                            </td>
-                          </tr>
-                        ) : (
-                          preview.rows.slice(0, 100).map((row, rIdx) => (
-                            <tr key={rIdx} className="hover:bg-[var(--glass-hover)]">
-                              {row.map((cell, cIdx) => {
-                                const right = isRightAlignedCol(
-                                  preview.columns[cIdx] || '',
-                                  cIdx,
-                                  preview.groupBy === 'call'
-                                );
-                                return (
-                                  <td
-                                    key={cIdx}
-                                    className={`px-3 py-2 whitespace-nowrap ${
-                                      right ? 'text-right font-mono tabular-nums' : 'text-left'
-                                    } ${cIdx === 0 ? 'font-medium text-slate-900 dark:text-slate-100' : ''}`}
-                                  >
-                                    {String(cell)}
+              {/* Usage View vs Cost View Reconciliation Panels */}
+              {(viewMode === 'usage' || viewMode === 'cost') && preview?.reconciliation ? (
+                <div className="space-y-4">
+                  {/* Shared Reconciliation Totals Bar */}
+                  <div className="glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-7 gap-3">
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Calls</div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                        {preview.reconciliation.totals.calls.toLocaleString()}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Answered</div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                        {preview.reconciliation.totals.answeredCalls.toLocaleString()}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                        {formatDuration(preview.reconciliation.totals.durationSec)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Carrier Cost</div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                        {formatPhp(preview.reconciliation.totals.baseCostCentavos)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Internal Charge</div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                        {formatPhp(preview.reconciliation.totals.subscriberChargeCentavos)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">VAT</div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                        {formatPhp(preview.reconciliation.totals.taxCentavos)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
+                      <div className="text-sm font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300 mt-0.5">
+                        {formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3 Dimension Tables: By Site, By Trunk / Route, By Destination */}
+                  <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+                    {(
+                      [
+                        ['By Site', preview.reconciliation.bySite],
+                        ['By Trunk / Route', preview.reconciliation.byTrunk],
+                        ['By Destination', preview.reconciliation.byDestination],
+                      ] as const
+                    ).map(([dimTitle, dimRows]) => (
+                      <div
+                        key={dimTitle}
+                        className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden flex flex-col"
+                      >
+                        <div className="px-3 py-2 glass-subsurface border-b border-[var(--glass-line)] flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">{dimTitle}</span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">Click row to reconcile calls</span>
+                        </div>
+                        <div className="overflow-x-auto max-h-[240px]">
+                          <table className="w-full text-xs">
+                            <thead className="border-b border-[var(--glass-line)] text-slate-500 dark:text-slate-400">
+                              <tr>
+                                <th className="text-left px-3 py-1.5 font-medium">{dimTitle.replace('By ', '')}</th>
+                                {viewMode === 'usage' ? (
+                                  <>
+                                    <th className="text-right px-2 py-1.5 font-medium">Calls</th>
+                                    <th className="text-right px-2 py-1.5 font-medium">Ans</th>
+                                    <th className="text-right px-3 py-1.5 font-medium">Talk</th>
+                                  </>
+                                ) : (
+                                  <>
+                                    <th className="text-right px-2 py-1.5 font-medium">Carrier</th>
+                                    <th className="text-right px-2 py-1.5 font-medium">Charge</th>
+                                    <th className="text-right px-3 py-1.5 font-medium">incl. VAT</th>
+                                  </>
+                                )}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--glass-line)]">
+                              {dimRows.length === 0 ? (
+                                <tr>
+                                  <td colSpan={4} className="px-3 py-4 text-center text-slate-500 dark:text-slate-400">
+                                    No records
                                   </td>
-                                );
-                              })}
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                      {preview.footer && preview.rows.length > 0 && (
-                        <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
+                                </tr>
+                              ) : (
+                                dimRows.map((row, idx) => (
+                                  <tr
+                                    key={`${dimTitle}-${idx}-${row.label}`}
+                                    onClick={() =>
+                                      openReconciliationDrilldown(
+                                        row.drillFilter,
+                                        `${dimTitle}: ${row.label}`,
+                                        row.trunkLabel || ''
+                                      )
+                                    }
+                                    className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                                    title="Click to inspect exact underlying call records"
+                                  >
+                                    <td className="px-3 py-1.5 font-medium text-slate-900 dark:text-slate-100 max-w-[150px] truncate">
+                                      {row.label}
+                                    </td>
+                                    {viewMode === 'usage' ? (
+                                      <>
+                                        <td className="px-2 py-1.5 text-right font-mono tabular-nums">
+                                          {row.calls.toLocaleString()}
+                                        </td>
+                                        <td className="px-2 py-1.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                          {row.answeredCalls.toLocaleString()}
+                                        </td>
+                                        <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                                          {formatDuration(row.durationSec)}
+                                        </td>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <td className="px-2 py-1.5 text-right font-mono tabular-nums">
+                                          {formatPhp(row.baseCostCentavos)}
+                                        </td>
+                                        <td className="px-2 py-1.5 text-right font-mono tabular-nums">
+                                          {formatPhp(row.subscriberChargeCentavos)}
+                                        </td>
+                                        <td className="px-3 py-1.5 text-right font-mono tabular-nums font-medium text-teal-700 dark:text-teal-300">
+                                          {formatPhp(row.totalWithTaxCentavos)}
+                                        </td>
+                                      </>
+                                    )}
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Combined Site x Trunk x Destination Reconciliation Table */}
+                  <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
+                    <div className="px-3.5 py-2 glass-subsurface border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Site · Trunk · Destination Breakdown ({viewMode === 'usage' ? 'Usage View' : 'Cost View'})
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Both views reconcile to the exact same call records
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto max-h-[340px]">
+                      <table className="w-full text-xs">
+                        <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
                           <tr>
-                            {preview.footer.map((cell, cIdx) => (
+                            <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Site</th>
+                            <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Trunk / Route</th>
+                            <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Destination</th>
+                            {viewMode === 'usage' ? (
+                              <>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Calls</th>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Answered</th>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Talk time</th>
+                              </>
+                            ) : (
+                              <>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Calls</th>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Carrier cost</th>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Internal charge</th>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">VAT</th>
+                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Total incl. VAT</th>
+                              </>
+                            )}
+                            <th className="text-right px-3 py-2 font-medium whitespace-nowrap"></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--glass-line)]">
+                          {preview.reconciliation.combined.length === 0 ? (
+                            <tr>
                               <td
-                                key={cIdx}
-                                className={`px-3 py-2 whitespace-nowrap ${
-                                  cIdx > 0 ? 'text-right font-mono tabular-nums' : 'text-left'
+                                colSpan={viewMode === 'usage' ? 7 : 9}
+                                className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
+                              >
+                                No calls in scope for this report and filter combination.
+                              </td>
+                            </tr>
+                          ) : (
+                            preview.reconciliation.combined.slice(0, 120).map((row, idx) => (
+                              <tr
+                                key={`combined-${idx}-${row.label}`}
+                                onClick={() =>
+                                  openReconciliationDrilldown(
+                                    row.drillFilter,
+                                    row.label,
+                                    row.trunkLabel || ''
+                                  )
+                                }
+                                className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                              >
+                                <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                  {row.siteName || 'Unknown Site'}
+                                </td>
+                                <td className="px-3 py-2 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                  {row.trunkLabel || 'Internal / No Trunk'}
+                                </td>
+                                <td className="px-3 py-2 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                  {row.destinationLabel || row.destinationType || '-'}
+                                </td>
+                                {viewMode === 'usage' ? (
+                                  <>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      {row.calls.toLocaleString()}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      {row.answeredCalls.toLocaleString()}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      {formatDuration(row.durationSec)}
+                                    </td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      {row.calls.toLocaleString()}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      {formatPhp(row.baseCostCentavos)}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      {formatPhp(row.subscriberChargeCentavos)}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      {formatPhp(row.taxCentavos)}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                                      {formatPhp(row.totalWithTaxCentavos)}
+                                    </td>
+                                  </>
+                                )}
+                                <td className="px-3 py-2 text-right whitespace-nowrap">
+                                  <span className="text-teal-700 dark:text-teal-300 font-medium hover:underline">
+                                    Calls
+                                  </span>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                        {preview.reconciliation.combined.length > 0 && (
+                          <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
+                            <tr>
+                              <td className="px-3 py-2 whitespace-nowrap">Total</td>
+                              <td className="px-3 py-2 whitespace-nowrap text-slate-500 dark:text-slate-400">All Trunks</td>
+                              <td className="px-3 py-2 whitespace-nowrap text-slate-500 dark:text-slate-400">All Destinations</td>
+                              {viewMode === 'usage' ? (
+                                <>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {preview.reconciliation.totals.calls.toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {preview.reconciliation.totals.answeredCalls.toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {formatDuration(preview.reconciliation.totals.durationSec)}
+                                  </td>
+                                </>
+                              ) : (
+                                <>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {preview.reconciliation.totals.calls.toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {formatPhp(preview.reconciliation.totals.baseCostCentavos)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {formatPhp(preview.reconciliation.totals.subscriberChargeCentavos)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                    {formatPhp(preview.reconciliation.totals.taxCentavos)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                                    {formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)}
+                                  </td>
+                                </>
+                              )}
+                              <td className="px-3 py-2" />
+                            </tr>
+                          </tfoot>
+                        )}
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* Standard Summary Output Table */
+                <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
+                  <div className="overflow-x-auto max-h-[380px]">
+                    {preview ? (
+                      <table className="w-full text-xs">
+                        <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
+                          <tr>
+                            {preview.columns.map((col, idx) => (
+                              <th
+                                key={col}
+                                className={`px-3 py-2 font-medium whitespace-nowrap ${
+                                  isRightAlignedCol(col, idx, preview.groupBy === 'call') ? 'text-right' : 'text-left'
                                 }`}
                               >
-                                {String(cell)}
-                              </td>
+                                {col}
+                              </th>
                             ))}
                           </tr>
-                        </tfoot>
-                      )}
-                    </table>
-                  ) : (
-                    <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                      Press Run report to see results for the selected filters.
-                    </div>
-                  )}
+                        </thead>
+                        <tbody className="divide-y divide-[var(--glass-line)]">
+                          {preview.rows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={preview.columns.length}
+                                className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
+                              >
+                                No calls in scope for this report and filter combination.
+                              </td>
+                            </tr>
+                          ) : (
+                            preview.rows.slice(0, 100).map((row, rIdx) => (
+                              <tr key={rIdx} className="hover:bg-[var(--glass-hover)]">
+                                {row.map((cell, cIdx) => {
+                                  const right = isRightAlignedCol(
+                                    preview.columns[cIdx] || '',
+                                    cIdx,
+                                    preview.groupBy === 'call'
+                                  );
+                                  return (
+                                    <td
+                                      key={cIdx}
+                                      className={`px-3 py-2 whitespace-nowrap ${
+                                        right ? 'text-right font-mono tabular-nums' : 'text-left'
+                                      } ${cIdx === 0 ? 'font-medium text-slate-900 dark:text-slate-100' : ''}`}
+                                    >
+                                      {String(cell)}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                        {preview.footer && preview.rows.length > 0 && (
+                          <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
+                            <tr>
+                              {preview.footer.map((cell, cIdx) => (
+                                <td
+                                  key={cIdx}
+                                  className={`px-3 py-2 whitespace-nowrap ${
+                                    cIdx > 0 ? 'text-right font-mono tabular-nums' : 'text-left'
+                                  }`}
+                                >
+                                  {String(cell)}
+                                </td>
+                              ))}
+                            </tr>
+                          </tfoot>
+                        )}
+                      </table>
+                    ) : (
+                      <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                        Press Run report to see results for the selected filters.
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Action row below table */}
               <div className="flex flex-wrap items-center gap-2">
@@ -1653,6 +2161,218 @@ export function ReportsAlertsView({
           </section>
         </div>
       </div>
+
+      {/* Reconciliation Calls Drill-Down Modal */}
+      {drillFilter && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reconciliation Call Drill-Down"
+        >
+          <div className="glass-panel rounded-[20px] w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {drillTitle}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Underlying call records shared by Usage View and Cost View for telecom and finance reconciliation.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {onNavigateCalls && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const preset = buildCallPresetFromDrillFilter(drillFilter, drillTitle);
+                      setDrillFilter(null);
+                      onNavigateCalls(preset);
+                    }}
+                    className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open in Call Records</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDrillFilter(null)}
+                  className="glass-btn-secondary p-1.5 rounded-[11px] shrink-0"
+                  aria-label="Close drill-down"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {drillData && (
+              <div className="px-5 py-3 glass-subsurface border-b border-[var(--glass-line)] grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Calls</div>
+                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {drillData.totals.calls.toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Answered</div>
+                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {drillData.totals.answeredCalls.toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
+                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatDuration(drillData.totals.durationSec)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Carrier Cost</div>
+                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatPhp(drillData.totals.baseCostCentavos)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Internal Charge</div>
+                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatPhp(drillData.totals.subscriberChargeCentavos)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">VAT</div>
+                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatPhp(drillData.totals.taxCentavos)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
+                  <div className="font-mono font-bold tabular-nums text-teal-700 dark:text-teal-300">
+                    {formatPhp(drillData.totals.totalWithTaxCentavos)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-auto">
+              {drillError ? (
+                <div className="p-6 text-xs text-red-700 dark:text-red-300">{drillError}</div>
+              ) : drillLoading && !drillData ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Loading underlying call records...
+                </div>
+              ) : !drillData || drillData.items.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No call records matched this slice.
+                </div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="glass-subsurface border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400 sticky top-0 z-10">
+                    <tr>
+                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Time</th>
+                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Extension / Employee</th>
+                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Site / Trunk</th>
+                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Other Party</th>
+                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Dir / Dest</th>
+                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Talk</th>
+                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Carrier Cost</th>
+                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Internal</th>
+                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">VAT</th>
+                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Total incl. VAT</th>
+                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Rule</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--glass-line)]">
+                    {drillData.items.map((c) => {
+                      const extLabel = c.extension_number || c.calling_party;
+                      const otherParty = c.normalized_number || c.dialed_digits || c.called_party || '-';
+                      const trunkDisplay = c.trunk_group_name
+                        ? `${c.trunk_group_name}${c.trunk_identifier ? ` (${c.trunk_identifier})` : ''}`
+                        : c.trunk_identifier || 'No Trunk';
+                      return (
+                        <tr
+                          key={c.id}
+                          onClick={() => setSelectedDrillCallId(c.id)}
+                          className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                          title="Click to inspect tariff version, matched rule, and calculation trace"
+                        >
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                            {formatTimestamp(c.started_at)}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <span className="font-mono font-medium text-slate-900 dark:text-slate-100">{extLabel}</span>
+                            {c.employee_name && (
+                              <span className="text-slate-500 dark:text-slate-400"> · {c.employee_name}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                            {c.site_name} · {trunkDisplay}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">{otherParty}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {c.direction} / {c.destination_type}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            {formatDuration(c.total_duration_sec)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            {formatPhp(c.base_cost_centavos)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            {formatPhp(c.subscriber_charge_centavos)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            {formatPhp(c.tax_centavos)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                            {formatPhp(c.subscriber_charge_centavos + c.tax_centavos)}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600 dark:text-slate-300 whitespace-nowrap max-w-[160px] truncate">
+                            {c.matched_rule_name || c.rate_version_name || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {drillData && drillData.total > 0 && (
+              <div className="px-5 py-3 border-t border-[var(--glass-line)] flex items-center justify-between gap-3 text-xs">
+                <span className="text-slate-600 dark:text-slate-400 tabular-nums">
+                  Showing {((drillData.page - 1) * drillData.limit + 1).toLocaleString()}–
+                  {Math.min(drillData.page * drillData.limit, drillData.total).toLocaleString()} of{' '}
+                  {drillData.total.toLocaleString()} matching calls
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={drillLoading || drillData.page <= 1}
+                    onClick={() => openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page - 1)}
+                    className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={drillLoading || drillData.page * drillData.limit >= drillData.total}
+                    onClick={() => openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page + 1)}
+                    className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <CallDetailDrawer
+        callId={selectedDrillCallId}
+        initialTab="accounting"
+        onClose={() => setSelectedDrillCallId(null)}
+      />
     </div>
   );
 }

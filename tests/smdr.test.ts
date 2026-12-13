@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MIVB_SMDR_GOLDEN_RULES } from '../src/lib/mivbGuidelines.ts';
 import { classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from '../src/server/smdr/classifier.ts';
 import { cleanTelnetAndLineEndings, parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord, SMDR_PROFILES } from '../src/server/smdr/profiles.ts';
@@ -437,6 +438,20 @@ describe('Decimal Call Rating Engine', () => {
     expect(idd.status).toBe('RATED');
     expect(idd.matchedRateName).toBe('US / Canada IDD');
     expect(idd.baseSubtotalCentavos).toBe(4000);
+  });
+});
+
+describe('MiVoice Business SMDR Options Configuration Guidelines', () => {
+  it('defines all 36 official MiVB SMDR option rules with unique field names', () => {
+    expect(MIVB_SMDR_GOLDEN_RULES).toHaveLength(36);
+    const names = new Set(MIVB_SMDR_GOLDEN_RULES.map((r) => r.field));
+    expect(names.size).toBe(36);
+    for (const rule of MIVB_SMDR_GOLDEN_RULES) {
+      expect(rule.field.trim().length).toBeGreaterThan(0);
+      expect(typeof rule.defaultVal).toBe('string');
+      expect(typeof rule.requiredVal).toBe('string');
+      expect(typeof rule.notes).toBe('string');
+    }
   });
 });
 

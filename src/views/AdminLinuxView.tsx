@@ -1,20 +1,61 @@
 import {
   Activity,
+  Archive,
   Check,
   CheckCircle2,
   ClipboardCheck,
   Database,
   Download,
+  Eye,
+  EyeOff,
   FileText,
+  KeyRound,
+  Play,
   Search,
   Sparkles,
   Upload,
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
+import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
+import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { normalizeUiTheme } from '../lib/theme.ts';
 import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
+
+interface DataRetentionPolicy {
+  enabled: boolean;
+  rawRecordsDays: number;
+  callRecordsDays: number;
+  eventsAndAlertsDays: number;
+  auditLogsDays: number;
+  backupRetentionCount: number;
+  archiveBeforePurge: boolean;
+  lastRunAt: string | null;
+  lastRunSummary: string | null;
+}
+
+interface DataRetentionPreview {
+  checkedAt: string;
+  policy: DataRetentionPolicy;
+  counts: {
+    rawRecords: number;
+    callLegs: number;
+    callRecords: number;
+    skippedOpenPeriodCalls: number;
+    parseErrors: number;
+    pbxEvents: number;
+    acknowledgedAlerts: number;
+    auditLogs: number;
+    backupsToPrune: number;
+  };
+  totalDatabaseRows: number;
+}
+
+interface ArchiveFileItem {
+  fileName: string;
+  sizeBytes: number;
+  createdAt: string;
+}
 
 interface AdminOverview {
   users: Array<{
@@ -26,6 +67,7 @@ interface AdminOverview {
     department_id?: number | null;
     active: number;
     last_login_at: string | null;
+    password_changed_at?: string | null;
   }>;
   departments?: Array<{
     id: number;
@@ -47,6 +89,8 @@ interface AdminOverview {
     contents?: string;
     status?: string;
   }>;
+  archives?: ArchiveFileItem[];
+  retentionPolicy?: DataRetentionPolicy;
   services?: Array<{
     unit: string;
     fn: string;
@@ -56,6 +100,18 @@ interface AdminOverview {
   spoolSizeBytes: number;
   uiTheme?: UiThemeSettings;
 }
+
+const DEFAULT_RETENTION_POLICY: DataRetentionPolicy = {
+  enabled: false,
+  rawRecordsDays: 90,
+  callRecordsDays: 0,
+  eventsAndAlertsDays: 180,
+  auditLogsDays: 0,
+  backupRetentionCount: 14,
+  archiveBeforePurge: true,
+  lastRunAt: null,
+  lastRunSummary: null,
+};
 
 interface DoctorCheck {
   name: string;
@@ -95,236 +151,6 @@ const ACCEPTANCE_ITEMS: Array<{ id: string; label: string }> = [
   { id: 'acc_period', label: 'Open billing period reconciled and verified before month-end lock' },
   { id: 'acc_backup', label: 'Manual SQLite backup snapshot created and verified downloadable' },
   { id: 'acc_systemd', label: 'Linux systemd service & firewall allowlist documented for on-prem cutover' },
-];
-
-interface MivbSmdrOptionRule {
-  field: string;
-  defaultVal: string;
-  requiredVal: string;
-  notes: string;
-}
-
-const MIVB_SMDR_GOLDEN_RULES: MivbSmdrOptionRule[] = [
-  {
-    field: 'Account Code Reporting for Internal Calls',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate reporting of Account Codes',
-  },
-  {
-    field: 'ANI/DNIS/ISDN/CLASS Number Delivery Reporting',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required to populate and report on the ANI and DNIS SMDR fields',
-  },
-  {
-    field: 'DASS II - Call Charge Information Provided',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'Extended Digit Length',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate reporting of devices and durations',
-  },
-  {
-    field: 'Extended Time To Answer',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurately reporting on Time To Answer',
-  },
-  {
-    field: 'External Hot Desk User Reporting',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'Location Information Reporting',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'MCD - Report Transfers',
-    defaultVal: 'No',
-    requiredVal: 'All',
-    notes: 'Required for accurate reporting of transfers',
-  },
-  {
-    field: 'Network Format',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes:
-      'This is required in a Network ACD environment. If your configuration includes Path Gateways and Agent Gateways, having this set to "No" will result in all Agent calls showing as Non-ACD',
-  },
-  {
-    field: 'Number of destination address digits to mask',
-    defaultVal: '0',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'OLI Node ID Format for Incoming Trunk Calls',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'Path Reporting for Internal ACD2 Calls',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate reporting of calls made into a Path internally',
-  },
-  {
-    field: 'Report Account Codes',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for the accurate reporting of Account Codes',
-  },
-  {
-    field: 'Report Attendant Name',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate reporting of Attendant Consoles',
-  },
-  {
-    field: 'Report Incoming Calls',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for the accurate reporting of Incoming Calls',
-  },
-  {
-    field: 'Report Internal Calls',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for the accurate reporting of Internal Calls',
-  },
-  {
-    field: 'Report Internal Unanswered Calls',
-    defaultVal: 'No',
-    requiredVal: 'No/Yes',
-    notes:
-      'The majority of customers will not need this set to "Yes", but there are some business cases where depending on the reports being run, this will need to be set to "Yes"',
-  },
-  {
-    field: 'Report Meter Pulses',
-    defaultVal: 'No',
-    requiredVal: 'No',
-    notes:
-      "This setting will append 5 '0's' to the digits dialed column of the SMDR record and can cause reporting inaccuracies",
-  },
-  {
-    field: 'Report Outgoing Calls',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for the accurate reporting of Outbound Calls',
-  },
-  {
-    field: 'SMDR Extended Reporting Level 1',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate reporting',
-  },
-  {
-    field: 'SMDR Extended Reporting Level 2',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate reporting',
-  },
-  {
-    field: 'SMDR File Transfer',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'SMDR Meter Unit Per Station',
-    defaultVal: 'No',
-    requiredVal: 'No',
-    notes: "'No' is required as a 'Yes' setting changes the SMDR records and can cause inaccurate reports",
-  },
-  {
-    field: 'SMDR Port Enabled',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: '',
-  },
-  {
-    field: 'SMDR Real Time Reporting',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'SMDR Record Transfer',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for the accurate reporting of Outbound Call Transfers',
-  },
-  {
-    field: 'Standardized Call ID Format',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes:
-      'Required to populate the Call ID and Associated Call ID fields in SMDR. MCX uses these to link records across a clustered PBX environment',
-  },
-  {
-    field: 'Standardized Network OLI',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate reporting',
-  },
-  {
-    field: 'Suite Services Reporting',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'Suppress Initial SMDR Record with Account Code Entered Timer',
-    defaultVal: '5',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'System Identification',
-    defaultVal: '0',
-    requiredVal: 'Any number from 0 to 999',
-    notes: 'This is a required field based on Standardized Network OLI being enabled',
-  },
-  {
-    field: 'Tag Call Identifier',
-    defaultVal: '',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'Tag Call Reporting',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
-  {
-    field: 'Time Change Reporting',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required to identify time changes by the MiVB',
-  },
-  {
-    field: 'Twenty-four Hour Time Reporting',
-    defaultVal: 'No',
-    requiredVal: 'Yes',
-    notes: 'Required for accurate duration reporting',
-  },
-  {
-    field: 'Two B-Channel Transfer Reporting',
-    defaultVal: 'No',
-    requiredVal: '',
-    notes: '',
-  },
 ];
 
 interface AdminLinuxViewProps {
@@ -377,20 +203,49 @@ export function AdminLinuxView({
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Admin password reset state
+  const [resetTarget, setResetTarget] = useState<{ id: number; username: string } | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetSaving, setResetSaving] = useState(false);
+
+  // Retention & archival state
+  const [retentionPolicy, setRetentionPolicy] = useState<DataRetentionPolicy>(DEFAULT_RETENTION_POLICY);
+  const [retentionPreview, setRetentionPreview] = useState<DataRetentionPreview | null>(null);
+  const [archives, setArchives] = useState<ArchiveFileItem[]>([]);
+  const [retentionLoading, setRetentionLoading] = useState(false);
+  const [retentionSaving, setRetentionSaving] = useState(false);
+  const [retentionRunning, setRetentionRunning] = useState(false);
+  const [confirmRetentionRun, setConfirmRetentionRun] = useState(false);
+
   // Commissioning SMDR Options reference filter
   const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
   const [guidelineSearch, setGuidelineSearch] = useState('');
 
   async function loadOverview() {
     try {
-      const [res, comm] = await Promise.all([
+      const [res, comm, ret] = await Promise.all([
         apiFetch<AdminOverview>('/api/v1/admin/overview'),
         apiFetch<{ wizard: Record<string, boolean>; acceptance: Record<string, boolean>; updatedAt?: string }>(
           '/api/v1/admin/commissioning'
         ).catch(() => ({ wizard: {}, acceptance: {} })),
+        apiFetch<{
+          policy: DataRetentionPolicy;
+          archives: ArchiveFileItem[];
+          preview: DataRetentionPreview;
+        }>('/api/v1/admin/retention').catch(() => null),
       ]);
       setData(res);
       setCommissioning(comm);
+      if (ret) {
+        setRetentionPolicy(ret.policy);
+        setArchives(ret.archives ?? []);
+        setRetentionPreview(ret.preview);
+      } else {
+        if (res.retentionPolicy) setRetentionPolicy(res.retentionPolicy);
+        if (res.archives) setArchives(res.archives);
+      }
       if (res.departments && res.departments.length > 0) {
         setDepartmentId((prev) => prev || String(res.departments![0].id));
       }
@@ -560,6 +415,128 @@ export function AdminLinuxView({
     }
   }
 
+  async function handleResetUserPassword(e: FormEvent) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setNotice('');
+    setErrorMsg('');
+    if (resetNewPassword.length < 8) {
+      setErrorMsg('New password must be at least 8 characters.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setErrorMsg('Reset password and confirmation do not match.');
+      return;
+    }
+    setResetSaving(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; username: string; token?: string }>(
+        `/api/v1/admin/users/${resetTarget.id}/reset-password`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ newPassword: resetNewPassword }),
+        }
+      );
+      if (res.token) {
+        setAuthToken(res.token);
+      }
+      setNotice(`Password reset for "${res.username}". All prior sessions for this operator have been revoked.`);
+      setResetTarget(null);
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setShowResetPassword(false);
+      await loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset operator password');
+    } finally {
+      setResetSaving(false);
+    }
+  }
+
+  function retentionPayload(policy: DataRetentionPolicy) {
+    return {
+      enabled: policy.enabled,
+      rawRecordsDays: policy.rawRecordsDays,
+      callRecordsDays: policy.callRecordsDays,
+      eventsAndAlertsDays: policy.eventsAndAlertsDays,
+      auditLogsDays: policy.auditLogsDays,
+      backupRetentionCount: policy.backupRetentionCount,
+      archiveBeforePurge: policy.archiveBeforePurge,
+    };
+  }
+
+  async function handlePreviewRetention(overridePolicy: DataRetentionPolicy = retentionPolicy) {
+    setRetentionLoading(true);
+    setErrorMsg('');
+    try {
+      const preview = await apiFetch<DataRetentionPreview>('/api/v1/admin/retention/preview', {
+        method: 'POST',
+        body: JSON.stringify(retentionPayload(overridePolicy)),
+      });
+      setRetentionPreview(preview);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to preview data retention impact');
+    } finally {
+      setRetentionLoading(false);
+    }
+  }
+
+  async function handleSaveRetentionPolicy(e: FormEvent) {
+    e.preventDefault();
+    setNotice('');
+    setErrorMsg('');
+    setRetentionSaving(true);
+    try {
+      const res = await apiFetch<{ policy: DataRetentionPolicy; preview: DataRetentionPreview }>(
+        '/api/v1/admin/retention',
+        {
+          method: 'PUT',
+          body: JSON.stringify(retentionPayload(retentionPolicy)),
+        }
+      );
+      setRetentionPolicy(res.policy);
+      setRetentionPreview(res.preview);
+      setConfirmRetentionRun(false);
+      setNotice(
+        res.policy.enabled
+          ? 'Saved automatic daily data retention & archival policy.'
+          : 'Saved data retention policy (scheduled daily cleanup disabled).'
+      );
+      await loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save retention policy');
+    } finally {
+      setRetentionSaving(false);
+    }
+  }
+
+  async function handleRunRetentionNow() {
+    setNotice('');
+    setErrorMsg('');
+    setRetentionRunning(true);
+    try {
+      const res = await apiFetch<{
+        result: { summary: string; archiveFileName: string | null };
+        policy: DataRetentionPolicy;
+        archives: ArchiveFileItem[];
+        preview: DataRetentionPreview;
+      }>('/api/v1/admin/retention/run', {
+        method: 'POST',
+        body: JSON.stringify(retentionPayload(retentionPolicy)),
+      });
+      setRetentionPolicy(res.policy);
+      setArchives(res.archives ?? []);
+      setRetentionPreview(res.preview);
+      setConfirmRetentionRun(false);
+      setNotice(res.result.summary);
+      await loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Data retention archival run failed');
+    } finally {
+      setRetentionRunning(false);
+    }
+  }
+
   async function toggleCommissioning(kind: 'wizard' | 'acceptance', key: string) {
     if (isAuditor) return;
     setErrorMsg('');
@@ -676,7 +653,9 @@ export function AdminLinuxView({
                     <th className="text-left px-4 py-2 font-medium">Name</th>
                     <th className="text-left px-4 py-2 font-medium">Role</th>
                     <th className="text-left px-4 py-2 font-medium">Last Login</th>
+                    <th className="text-left px-4 py-2 font-medium">Password Updated</th>
                     <th className="text-right px-4 py-2 font-medium">Status</th>
+                    {isSuperAdmin && <th className="text-right px-4 py-2 font-medium">Credentials</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--glass-line)]">
@@ -687,6 +666,9 @@ export function AdminLinuxView({
                       <td className="px-4 py-2">{u.role}</td>
                       <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
                         {formatTimestamp(u.last_login_at)}
+                      </td>
+                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                        {formatTimestamp(u.password_changed_at)}
                       </td>
                       <td className="px-4 py-2 text-right">
                         {isSuperAdmin ? (
@@ -709,11 +691,103 @@ export function AdminLinuxView({
                           </span>
                         )}
                       </td>
+                      {isSuperAdmin && (
+                        <td className="px-4 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTarget({ id: u.id, username: u.username });
+                              setResetNewPassword('');
+                              setResetConfirmPassword('');
+                              setShowResetPassword(false);
+                              setErrorMsg('');
+                              setNotice('');
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>Reset Password</span>
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+
+            {isSuperAdmin && resetTarget && (
+              <form
+                onSubmit={handleResetUserPassword}
+                className="p-4 border-t border-[var(--glass-line)] glass-notice space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Admin Password Reset for <span className="font-mono">{resetTarget.username}</span>
+                    </div>
+                    <div className="text-slate-600 dark:text-slate-300">
+                      Saving sets a new password and immediately revokes all existing sessions for this operator.
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-center">
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      placeholder="New Password (8+ chars)"
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      className="glass-input w-full pl-3 pr-8 py-1.5 rounded-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((v) => !v)}
+                      aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    >
+                      {showResetPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <input
+                    type={showResetPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    placeholder="Confirm New Password"
+                    value={resetConfirmPassword}
+                    onChange={(e) => setResetConfirmPassword(e.target.value)}
+                    className="glass-input w-full px-3 py-1.5 rounded-[11px]"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={resetSaving}
+                      className="glass-btn-primary px-3.5 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
+                    >
+                      {resetSaving ? 'Resetting...' : 'Apply Password Reset'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resetSaving}
+                      onClick={() => {
+                        setResetTarget(null);
+                        setResetNewPassword('');
+                        setResetConfirmPassword('');
+                      }}
+                      className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
 
             {isSuperAdmin && (
               <form
@@ -1341,6 +1415,347 @@ export function AdminLinuxView({
                     {estimatedGiB} GiB
                   </span>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Automated Data Retention & Archival + Archives Table */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={handleSaveRetentionPolicy}
+              className="lg:col-span-7 glass-panel rounded-[18px] p-5 space-y-4 text-xs"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
+                <div className="flex items-start gap-2">
+                  <Archive className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Automated Data Retention &amp; Archival
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      Archive aging records to compressed <span className="font-mono">.json.gz</span> bundles before purge. Calls in open billing periods are always protected.
+                    </p>
+                  </div>
+                </div>
+                {retentionPolicy.lastRunAt && (
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                    Last Run: {formatTimestamp(retentionPolicy.lastRunAt)}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isAuditor}
+                    checked={retentionPolicy.enabled}
+                    onChange={(e) =>
+                      setRetentionPolicy((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Enable Daily Automatic Retention
+                    </div>
+                    <div className="text-slate-600 dark:text-slate-400">
+                      Runs automatically once every 24 hours in the background.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isAuditor}
+                    checked={retentionPolicy.archiveBeforePurge}
+                    onChange={(e) =>
+                      setRetentionPolicy((prev) => ({ ...prev, archiveBeforePurge: e.target.checked }))
+                    }
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Archive to .json.gz Before Purge
+                    </div>
+                    <div className="text-slate-600 dark:text-slate-400">
+                      Writes verified gzipped JSON bundles before deleting rows.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    Raw SMDR (Days)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    disabled={isAuditor}
+                    value={retentionPolicy.rawRecordsDays}
+                    onChange={(e) => {
+                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      setRetentionPolicy((prev) => ({ ...prev, rawRecordsDays: next }));
+                      setConfirmRetentionRun(false);
+                    }}
+                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
+                  />
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 7d</div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    Call Records (Days)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    disabled={isAuditor}
+                    value={retentionPolicy.callRecordsDays}
+                    onChange={(e) => {
+                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      setRetentionPolicy((prev) => ({ ...prev, callRecordsDays: next }));
+                      setConfirmRetentionRun(false);
+                    }}
+                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
+                  />
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 30d</div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    Alerts &amp; Events (Days)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    disabled={isAuditor}
+                    value={retentionPolicy.eventsAndAlertsDays}
+                    onChange={(e) => {
+                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      setRetentionPolicy((prev) => ({ ...prev, eventsAndAlertsDays: next }));
+                      setConfirmRetentionRun(false);
+                    }}
+                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
+                  />
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 7d</div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    Audit Logs (Days)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    disabled={isAuditor}
+                    value={retentionPolicy.auditLogsDays}
+                    onChange={(e) => {
+                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      setRetentionPolicy((prev) => ({ ...prev, auditLogsDays: next }));
+                      setConfirmRetentionRun(false);
+                    }}
+                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
+                  />
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 90d</div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    Keep DB Backups
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    disabled={isAuditor}
+                    value={retentionPolicy.backupRetentionCount}
+                    onChange={(e) => {
+                      const next = Math.max(0, Math.min(365, Number(e.target.value) || 0));
+                      setRetentionPolicy((prev) => ({ ...prev, backupRetentionCount: next }));
+                      setConfirmRetentionRun(false);
+                    }}
+                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
+                  />
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Unlimited · min 3</div>
+                </div>
+              </div>
+
+              {retentionPreview && (
+                <div className="glass-subsurface border rounded-[14px] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Dry-Run Retention Impact Preview
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {retentionPreview.totalDatabaseRows.toLocaleString()} DB rows +{' '}
+                      {retentionPreview.counts.backupsToPrune} backup(s) eligible
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
+                    <div>Raw SMDR: {retentionPreview.counts.rawRecords.toLocaleString()}</div>
+                    <div>
+                      Calls / Legs: {retentionPreview.counts.callRecords.toLocaleString()} /{' '}
+                      {retentionPreview.counts.callLegs.toLocaleString()}
+                    </div>
+                    <div>
+                      Events &amp; Alerts:{' '}
+                      {(
+                        retentionPreview.counts.parseErrors +
+                        retentionPreview.counts.pbxEvents +
+                        retentionPreview.counts.acknowledgedAlerts
+                      ).toLocaleString()}
+                    </div>
+                    <div>Audit Rows: {retentionPreview.counts.auditLogs.toLocaleString()}</div>
+                    <div>Prune Backups: {retentionPreview.counts.backupsToPrune.toLocaleString()}</div>
+                    <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                      Open-Period Calls Protected: {retentionPreview.counts.skippedOpenPeriodCalls.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {retentionPolicy.lastRunSummary && (
+                <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">Last Run Summary: </span>
+                  {retentionPolicy.lastRunSummary}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={retentionLoading}
+                  onClick={() => handlePreviewRetention()}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>{retentionLoading ? 'Calculating...' : 'Preview Impact'}</span>
+                </button>
+
+                {!isAuditor && (
+                  <>
+                    <button
+                      type="submit"
+                      disabled={retentionSaving}
+                      className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{retentionSaving ? 'Saving...' : 'Save Retention Policy'}</span>
+                    </button>
+
+                    {!confirmRetentionRun ? (
+                      <button
+                        type="button"
+                        disabled={retentionRunning}
+                        onClick={async () => {
+                          await handlePreviewRetention();
+                          setConfirmRetentionRun(true);
+                        }}
+                        className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Run Archival &amp; Purge Now</span>
+                      </button>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 glass-notice px-3 py-1.5 rounded-[11px]">
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                          Confirm archival &amp; purge of{' '}
+                          {(retentionPreview?.totalDatabaseRows ?? 0).toLocaleString()} row(s)?
+                        </span>
+                        <button
+                          type="button"
+                          disabled={retentionRunning}
+                          onClick={handleRunRetentionNow}
+                          className="glass-btn-primary px-2.5 py-1 rounded-[9px] font-semibold disabled:opacity-60"
+                        >
+                          {retentionRunning ? 'Running...' : 'Confirm Run'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={retentionRunning}
+                          onClick={() => setConfirmRetentionRun(false)}
+                          className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </form>
+
+            {/* Generated .json.gz Archives Table */}
+            <div className="lg:col-span-5 glass-panel rounded-[18px] overflow-hidden flex flex-col">
+              <div className="px-5 py-3.5 border-b border-[var(--glass-line)]">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Data Archives (.json.gz)
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Compressed historical records written before purge
+                </p>
+              </div>
+              <div className="overflow-x-auto max-h-96 flex-1">
+                <table className="w-full text-xs">
+                  <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
+                    <tr>
+                      <th className="text-left px-4 py-2 font-medium">Archive File</th>
+                      <th className="text-right px-4 py-2 font-medium">Size</th>
+                      {!isAuditor && <th className="text-right px-4 py-2 font-medium">Action</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--glass-line)]">
+                    {archives.length === 0 ? (
+                      <tr>
+                        <td colSpan={isAuditor ? 2 : 3} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                          No archive bundles generated yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      archives.map((a) => (
+                        <tr key={a.fileName} className="hover:bg-[var(--glass-hover)]">
+                          <td className="px-4 py-2.5">
+                            <div className="font-mono text-[11px] font-medium text-slate-900 dark:text-slate-100 truncate max-w-[200px]">
+                              {a.fileName}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {formatTimestamp(a.createdAt)}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
+                            {a.sizeBytes >= 1048576
+                              ? `${(a.sizeBytes / 1048576).toFixed(2)} MiB`
+                              : `${(a.sizeBytes / 1024).toFixed(1)} KiB`}
+                          </td>
+                          {!isAuditor && (
+                            <td className="px-4 py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  apiDownload(`/api/v1/admin/archives/${encodeURIComponent(a.fileName)}`, a.fileName).catch(
+                                    (err) => setErrorMsg(err instanceof Error ? err.message : 'Archive download failed')
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline whitespace-nowrap"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Download</span>
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>

@@ -4,6 +4,28 @@ SMDR Insight is an enterprise call accounting, real-time SMDR collection, Philip
 
 ---
 
+## Web UI Overview
+
+| Executive Telemetry Dashboard | Call Records & Inbound / Outbound / Internal Summary |
+| :---: | :---: |
+| ![Executive Telemetry Dashboard](docs/screenshots/dashboard-overview.jpg) | ![Call Records Summary](docs/screenshots/call-records.jpg) |
+| **Real-time KPIs, hourly volume/cost trends, destination mix, and MiVB collector status** | **Interactive Inbound, Outbound & Internal summary cards with multi-field search and leg inspection** |
+
+| Tariff Plans & Philippine Rate Matrix | Administration, Backups & Automated Data Retention |
+| :---: | :---: |
+| ![Tariff Plans & Rate Matrix](docs/screenshots/accounting-tariffs.jpg) | ![Administration & Automated Retention](docs/screenshots/admin-retention.jpg) |
+| **Carrier-neutral tariff plans, effective-dated rate versions, VAT modeling & costing simulator** | **Live System Doctor, verified `.db` backup/restore, `.json.gz` retention archival & RBAC controls** |
+
+### Key Enterprise Capabilities
+
+- **Mitel MiVoice Business SMDR Engine:** Auto-detects all 8 fixed-width formats (`90–207` chars), stitches multi-leg transfers via Call ID / Associated Call ID, buffers raw captures on disk, and quarantines malformed records for inspection.
+- **Philippine NTC Classification & Carrier-Neutral Rating:** Classifies `LOCAL`, `NDD`, `MOBILE`, `IDD`, `TOLL_FREE`, and `PRIVATE` tie-trunks, calculates base carrier cost, subscriber markup, fixed fees, and VAT, and enforces locked monthly billing periods.
+- **Automated Data Retention & Archival:** Configurable daily lifecycle scheduler for raw SMDR lines, closed-period call records, alerts/events, audit logs, and `.db` backup rotation — writing downloadable `.json.gz` archive bundles before purging while automatically protecting open billing periods.
+- **Account Security & RBAC:** 8 granular operator roles with fail-closed department scoping, `HttpOnly` session cookies, self-service password change for all operators, Super Administrator password resets with instant session revocation, and full peer-change Audit Logs.
+- **25 Built-in Reports & Fraud Alerts:** Preview, schedule, and export CSV / Excel (`.xlsx`) / PDF reports plus automated alerts for high-cost calls, long duration, IDD, after-hours activity, repeated destinations, and department spend limits.
+
+---
+
 ## One-Command Linux Installation (Ubuntu / Debian)
 
 Run this single command on a fresh Ubuntu or Debian server:

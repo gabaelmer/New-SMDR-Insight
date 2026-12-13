@@ -24,6 +24,15 @@ export interface RatingTrace {
   reason: string;
   matchedPatternId: number | null;
   matchedRateName: string | null;
+  matchedPattern?: string | null;
+  matchedCallType?: string | null;
+  initialIntervalSec?: number;
+  subsequentIntervalSec?: number;
+  roundingMode?: 'ceil' | 'proportional';
+  subscriberMarkupPct?: number;
+  minimumChargeCentavos?: number;
+  fixedFeeCentavos?: number;
+  markupAmountCentavos?: number;
   durationSec: number;
   initialChargeCentavos: number;
   subsequentUnits: string;
@@ -35,6 +44,7 @@ export interface RatingTrace {
   taxCentavos: number;
   totalBaseWithTaxCentavos: number;
   totalSubscriberWithTaxCentavos: number;
+  traceSteps?: Array<[string, string]>;
 }
 
 function fmtPhpCentavos(centavos: number): string {
@@ -330,6 +340,15 @@ export function rateClassifiedCall(params: {
     reason: `Matched '${matched.rateName}' (${matched.callType})`,
     matchedPatternId: matched.id,
     matchedRateName: matched.rateName,
+    matchedPattern: matched.pattern,
+    matchedCallType: matched.callType,
+    initialIntervalSec: matched.initialIntervalSec,
+    subsequentIntervalSec: matched.subsequentIntervalSec,
+    roundingMode: matched.roundingMode,
+    subscriberMarkupPct: matched.subscriberMarkupPct,
+    minimumChargeCentavos: matched.minimumChargeCentavos ?? 0,
+    fixedFeeCentavos: calc.fixedFeeCentavos,
+    markupAmountCentavos: calc.markupAmountCentavos,
     durationSec: params.durationSec,
     initialChargeCentavos: matched.initialChargeCentavos,
     subsequentUnits: calc.subsequentUnitsDisplay,
@@ -341,5 +360,6 @@ export function rateClassifiedCall(params: {
     taxCentavos: calc.taxCentavos,
     totalBaseWithTaxCentavos: calc.baseCostCentavos + baseTax,
     totalSubscriberWithTaxCentavos: calc.subscriberChargeCentavos + calc.taxCentavos,
+    traceSteps: calc.traceSteps,
   };
 }

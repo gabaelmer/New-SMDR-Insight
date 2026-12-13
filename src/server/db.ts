@@ -10,9 +10,10 @@ export const SPOOL_DIR = path.join(DATA_DIR, 'spool');
 export const IMPORTS_DIR = path.join(DATA_DIR, 'imports');
 export const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
 export const REPORTS_DIR = path.join(DATA_DIR, 'reports');
+export const ARCHIVES_DIR = path.join(DATA_DIR, 'archives');
 export const DB_PATH = path.join(DATA_DIR, 'smdr-insight.db');
 
-for (const dir of [DATA_DIR, SPOOL_DIR, IMPORTS_DIR, BACKUPS_DIR, REPORTS_DIR]) {
+for (const dir of [DATA_DIR, SPOOL_DIR, IMPORTS_DIR, BACKUPS_DIR, REPORTS_DIR, ARCHIVES_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -474,6 +475,8 @@ export function initSchema(): void {
       role TEXT NOT NULL,
       department_id INTEGER REFERENCES departments(id),
       password_hash TEXT NOT NULL,
+      token_version INTEGER NOT NULL DEFAULT 1,
+      password_changed_at TEXT,
       active INTEGER NOT NULL DEFAULT 1,
       last_login_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -505,6 +508,16 @@ export function initSchema(): void {
   migrateTariffVersioningFields();
   migrateSipTrunkFields();
   migrateAlertRuleDefaults();
+  migrateUserSecurityFields();
+}
+
+function migrateUserSecurityFields(): void {
+  if (!hasColumn('users', 'token_version')) {
+    db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!hasColumn('users', 'password_changed_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN password_changed_at TEXT');
+  }
 }
 
 function hasColumn(table: string, col: string): boolean {

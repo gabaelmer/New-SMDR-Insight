@@ -2,6 +2,8 @@ import {
   Banknote,
   Calculator,
   FileBarChart2,
+  HelpCircle,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -17,7 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import smdrAppLogo from './assets/images/smdr_app_logo_1796549504432.jpg';
 import { AuthGate } from './components/AuthGate.tsx';
+import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { applyUiThemeToDocument, DEFAULT_CLIENT_UI_THEME, normalizeUiTheme } from './lib/theme.ts';
 import type { CallFilterPreset, SessionUser, UiThemeSettings } from './types/smdr.ts';
@@ -26,6 +30,7 @@ import { AdminLinuxView } from './views/AdminLinuxView.tsx';
 import { AuditLogsView } from './views/AuditLogsView.tsx';
 import { CallRecordsView } from './views/CallRecordsView.tsx';
 import { DashboardView } from './views/DashboardView.tsx';
+import { HelpView } from './views/HelpView.tsx';
 import { PbxOrganizationView } from './views/PbxOrganizationView.tsx';
 import { ReportsAlertsView } from './views/ReportsAlertsView.tsx';
 import { SmdrInspectorView } from './views/SmdrInspectorView.tsx';
@@ -41,7 +46,8 @@ export type NavModuleId =
   | 'alerts'
   | 'inspector'
   | 'audit'
-  | 'admin';
+  | 'admin'
+  | 'help';
 
 const NAV_ITEMS: Array<{ id: NavModuleId; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -55,9 +61,36 @@ const NAV_ITEMS: Array<{ id: NavModuleId; label: string; icon: typeof LayoutDash
   { id: 'inspector', label: 'SMDR Inspector', icon: Terminal },
   { id: 'audit', label: 'Audit Logs', icon: ScrollText },
   { id: 'admin', label: 'Administration', icon: Settings },
+  { id: 'help', label: 'Help', icon: HelpCircle },
 ];
 
 const FALLBACK_UI_THEME: UiThemeSettings = DEFAULT_CLIENT_UI_THEME;
+const ACTIVE_TAB_STORAGE_KEY = 'smdr_active_tab';
+const SITE_FILTER_STORAGE_KEY = 'smdr_site_filter';
+
+function readStoredTab(): NavModuleId {
+  try {
+    const saved = window.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+    if (saved && NAV_ITEMS.some((item) => item.id === saved)) {
+      return saved as NavModuleId;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'dashboard';
+}
+
+function readStoredSiteFilter(): string {
+  try {
+    const saved = window.sessionStorage.getItem(SITE_FILTER_STORAGE_KEY);
+    if (saved && (saved === 'all' || /^\d+$/.test(saved))) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'all';
+}
 
 export default function App() {
   const [authStatus, setAuthStatus] = useState<{
@@ -72,8 +105,9 @@ export default function App() {
     uiTheme?: UiThemeSettings;
   } | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
+  const [sessionRestoring, setSessionRestoring] = useState(true);
   const [sessionNotice, setSessionNotice] = useState('');
-  const [activeTab, setActiveTab] = useState<NavModuleId>('dashboard');
+  const [activeTab, setActiveTab] = useState<NavModuleId>(() => readStoredTab());
   const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(null);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
@@ -81,17 +115,23 @@ export default function App() {
     tariffPlanId?: number;
     direction?: string;
   } | null>(null);
-  const [siteFilter, setSiteFilter] = useState('all');
+  const [siteFilter, setSiteFilter] = useState<string>(() => readStoredSiteFilter());
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
   const [openAlertsCount, setOpenAlertsCount] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [uiTheme, setUiTheme] = useState<UiThemeSettings>(FALLBACK_UI_THEME);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setUser(null);
       setActiveTab('dashboard');
+      try {
+        window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+      } catch {
+        // Ignore storage access errors
+      }
       setSessionNotice('Your session expired or was revoked. Please sign in again.');
     });
     return () => setUnauthorizedHandler(null);
@@ -142,8 +182,37 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshAuthStatus();
+    let cancelled = false;
+    Promise.all([
+      refreshAuthStatus(),
+      apiFetch<{ user: SessionUser }>('/api/v1/auth/me')
+        .then((res) => {
+          if (!cancelled && res?.user) {
+            setUser(res.user);
+          }
+        })
+        .catch(() => {
+          // No active session cookie; remain on sign-in gate
+        }),
+    ]).finally(() => {
+      if (!cancelled) {
+        setSessionRestoring(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [refreshAuthStatus]);
+
+  useEffect(() => {
+    if (!user) return;
+    try {
+      window.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+      window.sessionStorage.setItem(SITE_FILTER_STORAGE_KEY, siteFilter);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [user, activeTab, siteFilter]);
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
@@ -211,7 +280,27 @@ export default function App() {
     }
   }
 
-  if (!authStatus) {
+  async function handleSignOut() {
+    try {
+      await apiFetch('/api/v1/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local state even if server logout fails
+    } finally {
+      setAuthToken(null);
+      setSessionNotice('');
+      setActiveTab('dashboard');
+      setSiteFilter('all');
+      try {
+        window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+        window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
+      } catch {
+        // Ignore storage access errors
+      }
+      setUser(null);
+    }
+  }
+
+  if (!authStatus || sessionRestoring) {
     return (
       <div className="min-h-screen glass-canvas flex items-center justify-center p-6">
         <div className="glass-panel rounded-[18px] px-6 py-4 text-xs text-slate-600 dark:text-slate-300 font-medium">
@@ -261,7 +350,7 @@ export default function App() {
           {!collapsed && (
             <div className="flex items-center gap-2.5 min-w-0">
               <img
-                src="/src/assets/images/smdr_app_logo_1796549504432.jpg"
+                src={smdrAppLogo}
                 alt="SMDR Insight Logo"
                 referrerPolicy="no-referrer"
                 className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/60 dark:border-white/15 shadow-xs"
@@ -329,12 +418,20 @@ export default function App() {
             </div>
           )}
           <button
+            type="button"
             onClick={() => {
-              setAuthToken(null);
-              setSessionNotice('');
-              setActiveTab('dashboard');
-              setUser(null);
+              if (isMobileDrawer) setMobileNavOpen(false);
+              setChangePasswordOpen(true);
             }}
+            title="Change Password"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 rounded-lg hover:bg-white/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+          >
+            <KeyRound className="w-3.5 h-3.5 shrink-0" />
+            {!collapsed && <span>Change Password</span>}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
             title="Sign Out"
             className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-white/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
           >
@@ -345,7 +442,7 @@ export default function App() {
             {collapsed ? (
               <div
                 title="Develop by: elmertech.work"
-                className="text-[10px] font-medium text-center text-slate-500 dark:text-slate-400 truncate"
+                className="text-[10px] font-medium text-center text-[#15325F] dark:text-[#4CC3FF] truncate"
               >
                 et.w
               </div>
@@ -354,7 +451,7 @@ export default function App() {
                 href="https://elmertech.work"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="block text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors truncate"
+                className="block text-[11px] font-medium text-[#15325F] dark:text-[#4CC3FF] hover:text-[#00A1F4] dark:hover:text-[#7DD3FC] transition-colors truncate"
               >
                 Develop by: elmertech.work
               </a>
@@ -458,6 +555,7 @@ export default function App() {
               <AccountingTariffsView
                 mode="accounting"
                 userRole={user.role}
+                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
               />
             )}
             {activeTab === 'tariffs' && (
@@ -485,7 +583,14 @@ export default function App() {
                 }
               />
             )}
-            {activeTab === 'reports' && <ReportsAlertsView mode="reports" siteFilter={siteFilter} userRole={user.role} />}
+            {activeTab === 'reports' && (
+              <ReportsAlertsView
+                mode="reports"
+                siteFilter={siteFilter}
+                userRole={user.role}
+                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+              />
+            )}
             {activeTab === 'alerts' && (
               <ReportsAlertsView
                 mode="alerts"
@@ -508,9 +613,24 @@ export default function App() {
                 onOpenAuditLogs={() => setActiveTab('audit')}
               />
             )}
+            {activeTab === 'help' && (
+              <HelpView
+                userRole={user.role}
+                onNavigate={(target) => navigateToModule(target)}
+              />
+            )}
           </div>
         </main>
       </div>
+
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        username={user.username}
+        onClose={() => setChangePasswordOpen(false)}
+        onPasswordChanged={(updatedUser) => {
+          setUser(updatedUser);
+        }}
+      />
     </div>
   );
 }

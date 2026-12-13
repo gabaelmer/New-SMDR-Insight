@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { db, initSchema } from './src/server/db.ts';
+import { startRetentionScheduler, stopRetentionScheduler } from './src/server/retention.ts';
 import { apiRouter } from './src/server/routes.ts';
 import { seedInitialData } from './src/server/seed.ts';
 import { smdrCollector } from './src/server/smdr/collector.ts';
@@ -31,6 +32,7 @@ async function bootstrapServer() {
     await startSmdrSimulator();
   }
   smdrCollector.startAll();
+  startRetentionScheduler();
 
   const app = express();
   app.disable('x-powered-by');
@@ -155,6 +157,7 @@ async function bootstrapServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(walCheckpointTimer);
+    stopRetentionScheduler();
     smdrCollector.stopAll();
     stopSmdrSimulator();
     httpServer.close(() => {

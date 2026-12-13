@@ -1,5 +1,6 @@
 import { ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import smdrAppLogo from '../assets/images/smdr_app_logo_1796549504432.jpg';
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
 
@@ -195,7 +196,7 @@ export function AuthGate({
       <div className={`w-full ${mode === 'bootstrap' ? 'max-w-lg' : 'max-w-md'} glass-panel rounded-2xl p-8 ui-card-enter`}>
         <div className="flex items-center gap-3.5 mb-6">
           <img
-            src="/src/assets/images/smdr_app_logo_1796549504432.jpg"
+            src={smdrAppLogo}
             alt="SMDR Insight Logo"
             referrerPolicy="no-referrer"
             className="w-11 h-11 rounded-xl object-cover shrink-0 shadow-md border border-white/60 dark:border-white/15"

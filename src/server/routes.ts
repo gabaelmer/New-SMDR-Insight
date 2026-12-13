@@ -7,25 +7,39 @@ import { z } from 'zod';
 import {
   checkLoginRateLimit,
   clearLoginFailures,
+  clearSessionCookie,
   envPasscodeConfigured,
+  extractCookieToken,
   hasAdminUser,
   hashPassword,
   logAudit,
   recordLoginFailure,
   requireAuth,
   requireRole,
+  setSessionCookie,
   signToken,
+  verifyCookieCsrf,
   verifyPassword,
+  verifyToken,
   type UserRole,
 } from './auth.ts';
-import { BACKUPS_DIR, db, DB_PATH, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, SPOOL_DIR } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, DB_PATH, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, SPOOL_DIR } from './db.ts';
+import {
+  getDataRetentionPolicy,
+  listArchiveFiles,
+  previewDataRetention,
+  runDataRetention,
+  saveDataRetentionPolicy,
+} from './retention.ts';
 import {
   buildReportDataset,
   escapeCsvCell,
+  queryReportDrilldownCalls,
   REPORT_CATALOG,
   REPORT_GROUP_OPTIONS,
   REPORT_GROUP_SET,
   type ReportGroupBy,
+  type ReportViewMode,
   writeReportExportFile,
 } from './reports.ts';
 import { classifyPhilippineNumber, type AreaCodeRule } from './smdr/classifier.ts';
@@ -73,6 +87,17 @@ export function parsePositiveInt(val: unknown): number | null {
   if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
     const parsed = Number(val.trim());
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+export function parseNonNegativeInt(val: unknown): number | null {
+  if (typeof val === 'number') {
+    return Number.isSafeInteger(val) && val >= 0 ? val : null;
+  }
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const parsed = Number(val.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
   }
   return null;
 }
@@ -346,6 +371,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
   ].filter(Boolean);
   logAudit(user.username, 'ADMIN_BOOTSTRAP', 'user', user.id, detailParts.join(' '));
   const token = signToken(user);
+  setSessionCookie(req, res, token);
   res.status(201).json({ token, user, enterpriseName: resolvedEnterpriseName });
 });
 
@@ -426,7 +452,9 @@ apiRouter.post('/auth/login', (req, res) => {
     };
     db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(adminRow.id);
     logAudit(sessionUser.username, 'LOGIN', 'session', adminRow.id, 'Authenticated via ADMIN_PASSCODE');
-    res.json({ token: signToken(sessionUser), user: sessionUser });
+    const token = signToken(sessionUser);
+    setSessionCookie(req, res, token);
+    res.json({ token, user: sessionUser });
     return;
   }
 
@@ -462,11 +490,110 @@ apiRouter.post('/auth/login', (req, res) => {
     departmentId: row.department_id,
   };
   logAudit(sessionUser.username, 'LOGIN', 'session', row.id, 'User authenticated');
-  res.json({ token: signToken(sessionUser), user: sessionUser });
+  const token = signToken(sessionUser);
+  setSessionCookie(req, res, token);
+  res.json({ token, user: sessionUser });
+});
+
+apiRouter.post('/auth/logout', (req, res) => {
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const cookieToken = extractCookieToken(req);
+
+  if (!bearerToken && cookieToken && !verifyCookieCsrf(req)) {
+    res.status(403).json({ error: 'Cross-origin request blocked' });
+    return;
+  }
+
+  const activeToken = bearerToken || cookieToken;
+  if (activeToken) {
+    const user = verifyToken(activeToken);
+    if (user) {
+      logAudit(user.username, 'LOGOUT', 'session', user.id, 'User signed out');
+    }
+  }
+
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
 });
 
 apiRouter.get('/auth/me', requireAuth, (req, res) => {
   res.json({ user: req.user });
+});
+
+apiRouter.put('/auth/password', requireAuth, (req, res) => {
+  const schema = z.object({
+    currentPassword: z.string().min(1, 'Current password is required.').max(256),
+    newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password change payload.' });
+    return;
+  }
+
+  const { currentPassword, newPassword } = parsed.data;
+  if (currentPassword === newPassword) {
+    res.status(400).json({ error: 'New password must be different from your current password.' });
+    return;
+  }
+
+  const row = db
+    .prepare(
+      'SELECT id, username, full_name, email, role, department_id, password_hash, token_version, active FROM users WHERE id = ?'
+    )
+    .get(req.user!.id) as
+    | {
+        id: number;
+        username: string;
+        full_name: string;
+        email: string;
+        role: UserRole;
+        department_id: number | null;
+        password_hash: string;
+        token_version: number;
+        active: number;
+      }
+    | undefined;
+
+  if (!row || !row.active) {
+    res.status(401).json({ error: 'Account not found or inactive.' });
+    return;
+  }
+
+  if (!verifyPassword(currentPassword, row.password_hash)) {
+    res.status(400).json({ error: 'Current password is incorrect.' });
+    return;
+  }
+
+  const nextTokenVersion = row.token_version + 1;
+  const nextHash = hashPassword(newPassword);
+  db.prepare(
+    "UPDATE users SET password_hash = ?, token_version = ?, password_changed_at = datetime('now') WHERE id = ?"
+  ).run(nextHash, nextTokenVersion, row.id);
+
+  const refreshedUser = {
+    id: row.id,
+    username: row.username,
+    fullName: row.full_name,
+    email: row.email,
+    role: row.role,
+    departmentId: row.department_id,
+    tokenVersion: nextTokenVersion,
+  };
+  const newToken = signToken(refreshedUser);
+  setSessionCookie(req, res, newToken);
+
+  logAudit(row.username, 'CHANGE_OWN_PASSWORD', 'users', row.id, 'User changed their own account password');
+  res.json({
+    ok: true,
+    token: newToken,
+    user: refreshedUser,
+    envPasscodeNotice:
+      envPasscodeConfigured() && row.username.toLowerCase() === 'admin'
+        ? 'ADMIN_PASSCODE environment override is still enabled on the server.'
+        : undefined,
+  });
 });
 
 // Dashboard Summary
@@ -617,6 +744,12 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     )
     .all(...params);
 
+  const controllersWhere: string[] = ['1=1'];
+  const controllersParams: unknown[] = [];
+  if (siteId) {
+    controllersWhere.push('p.site_id = ?');
+    controllersParams.push(siteId);
+  }
   const controllers = db
     .prepare(
       `SELECT p.id, p.name, s.name as siteName, p.ip_address as ipAddress, p.smdr_port as smdrPort,
@@ -626,15 +759,44 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
                ORDER BY r.id DESC LIMIT 1) as lastDetectedProfile,
               p.records_received as recordsReceived,
               p.error_count as errorCount, p.last_record_at as lastRecordAt
-       FROM pbx_systems p JOIN sites s ON s.id = p.site_id`
+       FROM pbx_systems p JOIN sites s ON s.id = p.site_id
+       WHERE ${controllersWhere.join(' AND ')}`
     )
-    .all();
+    .all(...controllersParams);
 
+  const quarantineWhere = siteId
+    ? 'resolved = 0 AND pbx_id IN (SELECT id FROM pbx_systems WHERE site_id = ?)'
+    : 'resolved = 0';
   const openQuarantine = (
-    db.prepare('SELECT COUNT(*) as cnt FROM smdr_parse_errors WHERE resolved = 0').get() as { cnt: number }
+    (siteId
+      ? db.prepare(`SELECT COUNT(*) as cnt FROM smdr_parse_errors WHERE ${quarantineWhere}`).get(siteId)
+      : db.prepare(`SELECT COUNT(*) as cnt FROM smdr_parse_errors WHERE ${quarantineWhere}`).get()) as { cnt: number }
   ).cnt;
+
+  const alertCountWhere: string[] = ['ae.acknowledged = 0'];
+  const alertCountParams: unknown[] = [];
+  if (siteId) {
+    alertCountWhere.push('COALESCE(lc.site_id, p.site_id) = ?');
+    alertCountParams.push(siteId);
+  }
+  if (deptScope.scoped) {
+    if (deptScope.departmentId) {
+      alertCountWhere.push('lc.department_id = ?');
+      alertCountParams.push(deptScope.departmentId);
+    } else {
+      alertCountWhere.push('1 = 0');
+    }
+  }
   const openAlerts = (
-    db.prepare('SELECT COUNT(*) as cnt FROM alert_events WHERE acknowledged = 0').get() as { cnt: number }
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt
+         FROM alert_events ae
+         LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
+         LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+         WHERE ${alertCountWhere.join(' AND ')}`
+      )
+      .get(...alertCountParams) as { cnt: number }
   ).cnt;
 
   res.json({
@@ -686,13 +848,17 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     baseParams.push(req.query.billingStatus);
   }
   if (typeof req.query.outcome === 'string' && req.query.outcome !== 'ALL' && req.query.outcome !== '') {
-    const allowedOutcomes = new Set(['ANSWERED', 'UNANSWERED', 'BUSY', 'FAILED', 'TOLL_DENIED', 'DND']);
-    if (!allowedOutcomes.has(req.query.outcome)) {
-      res.status(400).json({ error: 'Invalid outcome query parameter' });
-      return;
+    if (req.query.outcome === 'NOT_ANSWERED') {
+      baseWhere.push("lc.outcome != 'ANSWERED'");
+    } else {
+      const allowedOutcomes = new Set(['ANSWERED', 'UNANSWERED', 'BUSY', 'FAILED', 'TOLL_DENIED', 'DND']);
+      if (!allowedOutcomes.has(req.query.outcome)) {
+        res.status(400).json({ error: 'Invalid outcome query parameter' });
+        return;
+      }
+      baseWhere.push('lc.outcome = ?');
+      baseParams.push(req.query.outcome);
     }
-    baseWhere.push('lc.outcome = ?');
-    baseParams.push(req.query.outcome);
   }
   if (req.query.startDate !== undefined && req.query.startDate !== '') {
     if (!isValidIsoDate(req.query.startDate)) {
@@ -719,12 +885,69 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     baseParams.push(Number(req.query.minDur.trim()));
   }
   if (req.query.minCost !== undefined && req.query.minCost !== '') {
-    if (typeof req.query.minCost !== 'string' || !/^\d+$/.test(req.query.minCost.trim())) {
+    const minCost = parseNonNegativeInt(req.query.minCost);
+    if (minCost === null) {
       res.status(400).json({ error: 'Invalid minCost query parameter' });
       return;
     }
+    if (req.query.minSubtotal === undefined || req.query.minSubtotal === '') {
+      baseWhere.push('lc.subscriber_charge_centavos >= ?');
+      baseParams.push(minCost);
+    }
+  }
+  if (req.query.minBaseCost !== undefined && req.query.minBaseCost !== '') {
+    const val = parseNonNegativeInt(req.query.minBaseCost);
+    if (val === null) {
+      res.status(400).json({ error: 'Invalid minBaseCost query parameter' });
+      return;
+    }
+    baseWhere.push('lc.base_cost_centavos >= ?');
+    baseParams.push(val);
+  }
+  if (req.query.maxBaseCost !== undefined && req.query.maxBaseCost !== '') {
+    const val = parseNonNegativeInt(req.query.maxBaseCost);
+    if (val === null) {
+      res.status(400).json({ error: 'Invalid maxBaseCost query parameter' });
+      return;
+    }
+    baseWhere.push('lc.base_cost_centavos <= ?');
+    baseParams.push(val);
+  }
+  if (req.query.minSubtotal !== undefined && req.query.minSubtotal !== '') {
+    const val = parseNonNegativeInt(req.query.minSubtotal);
+    if (val === null) {
+      res.status(400).json({ error: 'Invalid minSubtotal query parameter' });
+      return;
+    }
     baseWhere.push('lc.subscriber_charge_centavos >= ?');
-    baseParams.push(Number(req.query.minCost.trim()));
+    baseParams.push(val);
+  }
+  if (req.query.maxSubtotal !== undefined && req.query.maxSubtotal !== '') {
+    const val = parseNonNegativeInt(req.query.maxSubtotal);
+    if (val === null) {
+      res.status(400).json({ error: 'Invalid maxSubtotal query parameter' });
+      return;
+    }
+    baseWhere.push('lc.subscriber_charge_centavos <= ?');
+    baseParams.push(val);
+  }
+  if (req.query.minTotalWithTax !== undefined && req.query.minTotalWithTax !== '') {
+    const val = parseNonNegativeInt(req.query.minTotalWithTax);
+    if (val === null) {
+      res.status(400).json({ error: 'Invalid minTotalWithTax query parameter' });
+      return;
+    }
+    baseWhere.push('(lc.subscriber_charge_centavos + lc.tax_centavos) >= ?');
+    baseParams.push(val);
+  }
+  if (req.query.maxTotalWithTax !== undefined && req.query.maxTotalWithTax !== '') {
+    const val = parseNonNegativeInt(req.query.maxTotalWithTax);
+    if (val === null) {
+      res.status(400).json({ error: 'Invalid maxTotalWithTax query parameter' });
+      return;
+    }
+    baseWhere.push('(lc.subscriber_charge_centavos + lc.tax_centavos) <= ?');
+    baseParams.push(val);
   }
   if (req.query.pbxId !== undefined && req.query.pbxId !== '') {
     const pbxId = parsePositiveInt(req.query.pbxId);
@@ -743,6 +966,71 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     }
     baseWhere.push('lc.site_id = ?');
     baseParams.push(siteId);
+  }
+  if (req.query.departmentId !== undefined && req.query.departmentId !== '' && req.query.departmentId !== 'ALL') {
+    if (req.query.departmentId === 'unassigned') {
+      baseWhere.push('lc.department_id IS NULL');
+    } else {
+      const departmentId = parsePositiveInt(req.query.departmentId);
+      if (!departmentId) {
+        res.status(400).json({ error: 'Invalid departmentId query parameter' });
+        return;
+      }
+      baseWhere.push('lc.department_id = ?');
+      baseParams.push(departmentId);
+    }
+  }
+  if (req.query.billingPeriodId !== undefined && req.query.billingPeriodId !== '') {
+    const billingPeriodId = parsePositiveInt(req.query.billingPeriodId);
+    if (!billingPeriodId) {
+      res.status(400).json({ error: 'Invalid billingPeriodId query parameter' });
+      return;
+    }
+    const periodRow = db
+      .prepare('SELECT id, start_date, end_date FROM billing_periods WHERE id = ?')
+      .get(billingPeriodId) as { id: number; start_date: string; end_date: string } | undefined;
+    if (!periodRow) {
+      res.status(404).json({ error: 'Billing period not found.' });
+      return;
+    }
+    baseWhere.push(
+      '(lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))'
+    );
+    baseParams.push(periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`);
+  }
+  if (typeof req.query.trunkKey === 'string' && req.query.trunkKey !== '') {
+    const tk = req.query.trunkKey.trim();
+    if (tk === 'NONE') {
+      baseWhere.push("lc.trunk_group_id IS NULL AND (lc.trunk_identifier IS NULL OR TRIM(lc.trunk_identifier) = '')");
+    } else if (tk.startsWith('TG:')) {
+      const tgId = parsePositiveInt(tk.slice(3));
+      if (!tgId) {
+        res.status(400).json({ error: 'Invalid trunkKey query parameter' });
+        return;
+      }
+      baseWhere.push('lc.trunk_group_id = ?');
+      baseParams.push(tgId);
+    } else if (tk.startsWith('ID:')) {
+      baseWhere.push("lc.trunk_group_id IS NULL AND UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
+      baseParams.push(tk.slice(3).trim().toUpperCase());
+    } else {
+      res.status(400).json({ error: 'Invalid trunkKey query parameter' });
+      return;
+    }
+  } else {
+    if (req.query.trunkGroupId !== undefined && req.query.trunkGroupId !== '') {
+      const tgId = parsePositiveInt(req.query.trunkGroupId);
+      if (!tgId) {
+        res.status(400).json({ error: 'Invalid trunkGroupId query parameter' });
+        return;
+      }
+      baseWhere.push('lc.trunk_group_id = ?');
+      baseParams.push(tgId);
+    }
+    if (typeof req.query.trunkIdentifier === 'string' && req.query.trunkIdentifier.trim() !== '') {
+      baseWhere.push("UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
+      baseParams.push(req.query.trunkIdentifier.trim().toUpperCase());
+    }
   }
   if (req.query.afterHours === '1' || req.query.afterHours === 'true') {
     baseWhere.push(
@@ -874,6 +1162,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     duration: 'lc.total_duration_sec',
     base_cost: 'lc.base_cost_centavos',
     charge: 'lc.subscriber_charge_centavos',
+    tax: 'lc.tax_centavos',
+    total_with_tax: '(lc.subscriber_charge_centavos + lc.tax_centavos)',
   };
   const sortKey = typeof req.query.sortBy === 'string' && SORT_COLUMN_MAP[req.query.sortBy] ? SORT_COLUMN_MAP[req.query.sortBy] : 'lc.started_at';
   const sortDir = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
@@ -892,7 +1182,12 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
               emp.full_name as employee_name, d.name as department_name,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
-              ac.description as account_code_description, ac.billable as account_code_billable
+              ac.description as account_code_description, ac.billable as account_code_billable,
+              (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
+              (SELECT rv.version_name FROM call_charges ch LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as rate_version_name,
+              (SELECT rv.effective_from FROM call_charges ch LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as rate_version_effective_from,
+              (SELECT COALESCE(dp.rate_name, json_extract(ch.trace_json, '$.matchedRateName')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name,
+              (SELECT COALESCE(dp.pattern, json_extract(ch.trace_json, '$.matchedPattern')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_pattern
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        JOIN sites s ON s.id = lc.site_id
@@ -918,6 +1213,494 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       INTERNAL: directionSummary.INTERNAL.count,
     },
     directionSummary,
+  });
+});
+
+apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
+  const view = typeof req.query.view === 'string' ? req.query.view : 'unknown_extensions';
+  if (view !== 'unknown_extensions' && view !== 'zero_usage') {
+    res.status(400).json({ error: 'Invalid view query parameter (expected unknown_extensions or zero_usage).' });
+    return;
+  }
+
+  let page = 1;
+  if (req.query.page !== undefined && req.query.page !== '') {
+    const parsedPage = parsePositiveInt(req.query.page);
+    if (!parsedPage) {
+      res.status(400).json({ error: 'Invalid page query parameter' });
+      return;
+    }
+    page = parsedPage;
+  }
+  let limit = 25;
+  if (req.query.limit !== undefined && req.query.limit !== '') {
+    const parsedLimit = parsePositiveInt(req.query.limit);
+    if (!parsedLimit) {
+      res.status(400).json({ error: 'Invalid limit query parameter' });
+      return;
+    }
+    limit = Math.min(100, Math.max(10, parsedLimit));
+  }
+  const offset = (page - 1) * limit;
+
+  let siteId: number | null = null;
+  if (req.query.siteId !== undefined && req.query.siteId !== '') {
+    siteId = parsePositiveInt(req.query.siteId);
+    if (!siteId) {
+      res.status(400).json({ error: 'Invalid siteId query parameter' });
+      return;
+    }
+  }
+  if (req.query.startDate !== undefined && req.query.startDate !== '' && !isValidIsoDate(req.query.startDate)) {
+    res.status(400).json({ error: 'Invalid startDate query parameter (expected YYYY-MM-DD)' });
+    return;
+  }
+  if (req.query.endDate !== undefined && req.query.endDate !== '' && !isValidIsoDate(req.query.endDate)) {
+    res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
+    return;
+  }
+  const startDate = typeof req.query.startDate === 'string' && req.query.startDate ? req.query.startDate : '';
+  const endDate = typeof req.query.endDate === 'string' && req.query.endDate ? req.query.endDate : '';
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  const deptScope = getDepartmentScope(req.user);
+
+  const callExtExpr =
+    "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))";
+
+  if (view === 'unknown_extensions') {
+    const exceptionType = typeof req.query.exceptionType === 'string' ? req.query.exceptionType : 'ALL';
+    if (!['ALL', 'missing_directory', 'unassigned_on_date'].includes(exceptionType)) {
+      res.status(400).json({ error: 'Invalid exceptionType query parameter' });
+      return;
+    }
+
+    const baseWhere: string[] = [
+      `${callExtExpr} != ''`,
+      `UPPER(${callExtExpr}) NOT IN ('SYSTEM', 'UNKNOWN')`,
+      `${callExtExpr} NOT GLOB '[TtXxCc][0-9]*'`,
+    ];
+    const baseParams: unknown[] = [];
+
+    if (siteId) {
+      baseWhere.push('lc.site_id = ?');
+      baseParams.push(siteId);
+    }
+    if (startDate) {
+      baseWhere.push('lc.started_at >= ?');
+      baseParams.push(startDate);
+    }
+    if (endDate) {
+      baseWhere.push('lc.started_at <= ?');
+      baseParams.push(`${endDate}T23:59:59Z`);
+    }
+    if (search) {
+      const q = `%${search}%`;
+      baseWhere.push(
+        `(${callExtExpr} LIKE ? OR lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR p.name LIKE ?)`
+      );
+      baseParams.push(q, q, q, q, q);
+    }
+    if (deptScope.scoped) {
+      if (deptScope.departmentId) {
+        baseWhere.push('lc.department_id = ?');
+        baseParams.push(deptScope.departmentId);
+      } else {
+        baseWhere.push('1 = 0');
+      }
+    }
+
+    const missingDirCond = `NOT EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr})`;
+    const unassignedOnDateCond = `EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr}) AND NOT EXISTS (SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ea.extension_id = ext.id WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr} AND ea.effective_from <= substr(lc.started_at, 1, 10) AND (ea.effective_to IS NULL OR ea.effective_to >= substr(lc.started_at, 1, 10)))`;
+
+    const allUnknownCond = `(${missingDirCond} OR (${unassignedOnDateCond}))`;
+    const baseWhereSql = [...baseWhere, allUnknownCond].join(' AND ');
+
+    const aggRow = db
+      .prepare(
+        `SELECT COUNT(*) as totalCalls,
+                COALESCE(SUM(CASE WHEN ${missingDirCond} THEN 1 ELSE 0 END), 0) as missingDirectoryCalls,
+                COALESCE(SUM(CASE WHEN ${missingDirCond} THEN 0 ELSE 1 END), 0) as unassignedOnDateCalls,
+                COUNT(DISTINCT lc.pbx_id || ':' || ${callExtExpr}) as distinctExtensions
+         FROM logical_calls lc
+         JOIN pbx_systems p ON p.id = lc.pbx_id
+         WHERE ${baseWhereSql}`
+      )
+      .get(...baseParams) as {
+      totalCalls: number;
+      missingDirectoryCalls: number;
+      unassignedOnDateCalls: number;
+      distinctExtensions: number;
+    };
+
+    const filterCond =
+      exceptionType === 'missing_directory'
+        ? missingDirCond
+        : exceptionType === 'unassigned_on_date'
+          ? unassignedOnDateCond
+          : allUnknownCond;
+    const whereSql = [...baseWhere, filterCond].join(' AND ');
+
+    const total = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as cnt
+           FROM logical_calls lc
+           JOIN pbx_systems p ON p.id = lc.pbx_id
+           WHERE ${whereSql}`
+        )
+        .get(...baseParams) as { cnt: number }
+    ).cnt;
+
+    const summaryByExtension = db
+      .prepare(
+        `SELECT lc.pbx_id as pbxId,
+                p.name as pbxName,
+                s.name as siteName,
+                ${callExtExpr} as extensionNumber,
+                CASE WHEN ${missingDirCond} THEN 'missing_directory' ELSE 'unassigned_on_date' END as exceptionCode,
+                CASE WHEN ${missingDirCond} THEN 'Missing from directory' ELSE 'No active assignment on call date' END as exceptionReason,
+                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr} LIMIT 1) as directoryLabel,
+                COUNT(*) as callCount,
+                COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
+                COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos,
+                MAX(lc.started_at) as lastSeenAt
+         FROM logical_calls lc
+         JOIN pbx_systems p ON p.id = lc.pbx_id
+         JOIN sites s ON s.id = lc.site_id
+         WHERE ${whereSql}
+         GROUP BY lc.pbx_id, ${callExtExpr}, exceptionCode
+         ORDER BY callCount DESC, lastSeenAt DESC
+         LIMIT 50`
+      )
+      .all(...baseParams);
+
+    const items = db
+      .prepare(
+        `SELECT lc.*, p.name as pbx_name, s.name as site_name,
+                emp.full_name as employee_name, d.name as department_name,
+                tg.name as trunk_group_name, tg.group_code as trunk_group_code,
+                ${callExtExpr} as resolved_extension,
+                CASE WHEN ${missingDirCond} THEN 'missing_directory' ELSE 'unassigned_on_date' END as exception_code,
+                CASE WHEN ${missingDirCond} THEN 'Missing from directory' ELSE 'No active assignment on call date' END as exception_reason,
+                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr} LIMIT 1) as directory_label,
+                (SELECT e2.full_name || ' (' || ea2.effective_from || ' to ' || COALESCE(ea2.effective_to, 'present') || ')'
+                 FROM extensions ext2
+                 JOIN extension_assignments ea2 ON ea2.extension_id = ext2.id
+                 JOIN employees e2 ON e2.id = ea2.employee_id
+                 WHERE ext2.pbx_id = lc.pbx_id AND TRIM(ext2.extension_number) = ${callExtExpr}
+                 ORDER BY ea2.effective_from DESC LIMIT 1) as nearest_assignment
+         FROM logical_calls lc
+         JOIN pbx_systems p ON p.id = lc.pbx_id
+         JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN employees emp ON emp.id = lc.employee_id
+         LEFT JOIN departments d ON d.id = lc.department_id
+         LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+         WHERE ${whereSql}
+         ORDER BY lc.started_at DESC, lc.id DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...baseParams, limit, offset);
+
+    res.json({
+      view: 'unknown_extensions',
+      summary: {
+        totalCalls: Number(aggRow?.totalCalls ?? 0),
+        missingDirectoryCalls: Number(aggRow?.missingDirectoryCalls ?? 0),
+        unassignedOnDateCalls: Number(aggRow?.unassignedOnDateCalls ?? 0),
+        distinctExtensions: Number(aggRow?.distinctExtensions ?? 0),
+      },
+      summaryByExtension,
+      items,
+      total,
+      page,
+      limit,
+    });
+    return;
+  }
+
+  // Zero Usage View
+  const silenceFilter = typeof req.query.silenceFilter === 'string' ? req.query.silenceFilter : 'ALL';
+  if (!['ALL', 'genuine', 'gap'].includes(silenceFilter)) {
+    res.status(400).json({ error: 'Invalid silenceFilter query parameter' });
+    return;
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  let periodStart = startDate;
+  let periodEnd = endDate;
+  if (!periodStart && !periodEnd) {
+    const activePeriod = db
+      .prepare(
+        "SELECT start_date, end_date FROM billing_periods ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, period_code DESC LIMIT 1"
+      )
+      .get() as { start_date: string; end_date: string } | undefined;
+    if (activePeriod) {
+      periodStart = activePeriod.start_date;
+      periodEnd = activePeriod.end_date;
+    } else {
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 86400 * 1000).toISOString().slice(0, 10);
+      periodStart = thirtyDaysAgo;
+      periodEnd = todayIso;
+    }
+  } else if (periodStart && !periodEnd) {
+    periodEnd = todayIso >= periodStart ? todayIso : periodStart;
+  } else if (!periodStart && periodEnd) {
+    const d = new Date(`${periodEnd}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 30);
+    periodStart = d.toISOString().slice(0, 10);
+  }
+
+  const periodEndTs = `${periodEnd}T23:59:59Z`;
+
+  // Site & PBX collection-gap assessment over [periodStart, periodEnd]
+  const siteWhere = siteId ? 'WHERE s.id = ?' : '';
+  const siteList = db
+    .prepare(`SELECT s.id, s.name, s.site_code FROM sites s ${siteWhere} ORDER BY s.name ASC`)
+    .all(...(siteId ? [siteId] : [])) as Array<{ id: number; name: string; site_code: string }>;
+
+  const pbxStats = db
+    .prepare(
+      `SELECT p.id, p.site_id, p.name, p.status, p.collection_enabled, p.last_record_at, p.records_received, p.error_count,
+              (SELECT COUNT(*) FROM logical_calls lc WHERE lc.pbx_id = p.id AND lc.started_at >= ? AND lc.started_at <= ?) as calls_in_period,
+              (SELECT COUNT(*) FROM smdr_parse_errors spe WHERE spe.pbx_id = p.id AND spe.resolved = 0) as unresolved_parse_errors,
+              (SELECT COUNT(*) FROM pbx_connection_events ev WHERE ev.pbx_id = p.id AND ev.event_type IN ('error', 'disconnected') AND ev.occurred_at >= ? AND ev.occurred_at <= ?) as gap_events_in_period
+       FROM pbx_systems p
+       ${siteId ? 'WHERE p.site_id = ?' : ''}
+       ORDER BY p.id ASC`
+    )
+    .all(
+      periodStart,
+      periodEndTs,
+      periodStart,
+      periodEndTs,
+      ...(siteId ? [siteId] : [])
+    ) as Array<{
+    id: number;
+    site_id: number;
+    name: string;
+    status: string;
+    collection_enabled: number;
+    last_record_at: string | null;
+    records_received: number;
+    error_count: number;
+    calls_in_period: number;
+    unresolved_parse_errors: number;
+    gap_events_in_period: number;
+  }>;
+
+  const pbxGapMap = new Map<number, { hasGap: boolean; reasons: string[] }>();
+  const siteGaps = siteList.map((site) => {
+    const sitePbxs = pbxStats.filter((p) => p.site_id === site.id);
+    const reasons: string[] = [];
+    const callsInPeriod = sitePbxs.reduce((sum, p) => sum + Number(p.calls_in_period || 0), 0);
+    const connectedPbxCount = sitePbxs.filter((p) => p.status === 'connected').length;
+    const enabledPbxCount = sitePbxs.filter((p) => p.collection_enabled === 1).length;
+    let lastRecordAt: string | null = null;
+
+    for (const p of sitePbxs) {
+      const pReasons: string[] = [];
+      if (p.last_record_at && (!lastRecordAt || p.last_record_at > lastRecordAt)) {
+        lastRecordAt = p.last_record_at;
+      }
+      if (p.collection_enabled === 0) {
+        pReasons.push(`${p.name}: SMDR collection disabled`);
+      }
+      if (p.status === 'error') {
+        pReasons.push(`${p.name}: collector socket/stream error`);
+      }
+      if (Number(p.calls_in_period || 0) === 0) {
+        if (p.status === 'disconnected') {
+          pReasons.push(`${p.name}: disconnected with zero calls captured in period`);
+        } else if (!p.last_record_at) {
+          pReasons.push(`${p.name}: no SMDR records ever received`);
+        } else if (p.last_record_at.slice(0, 10) < periodStart) {
+          pReasons.push(`${p.name}: stale stream (last record ${p.last_record_at.slice(0, 10)})`);
+        }
+        if (Number(p.unresolved_parse_errors || 0) > 0) {
+          pReasons.push(`${p.name}: ${p.unresolved_parse_errors} unresolved SMDR parse error(s)`);
+        }
+      }
+      if (Number(p.gap_events_in_period || 0) > 0 && Number(p.calls_in_period || 0) === 0) {
+        pReasons.push(`${p.name}: collector disconnect/error event logged during period`);
+      }
+      pbxGapMap.set(p.id, { hasGap: pReasons.length > 0, reasons: pReasons });
+      for (const r of pReasons) reasons.push(r);
+    }
+
+    if (sitePbxs.length === 0) {
+      reasons.push('No PBX collector configured for this site');
+    } else if (callsInPeriod === 0 && !reasons.some((r) => r.includes('zero calls') || r.includes('never received'))) {
+      reasons.push('Zero SMDR calls collected site-wide in period');
+    }
+
+    const uniqueReasons = Array.from(new Set(reasons));
+    return {
+      siteId: site.id,
+      siteName: site.name,
+      siteCode: site.site_code,
+      pbxCount: sitePbxs.length,
+      connectedPbxCount,
+      enabledPbxCount,
+      callsInPeriod,
+      lastRecordAt,
+      hasCollectionGap: uniqueReasons.length > 0,
+      gapReasons: uniqueReasons,
+    };
+  });
+  const siteGapMap = new Map(siteGaps.map((sg) => [sg.siteId, sg]));
+
+  // Start from assigned-extension inventory overlapping [periodStart, periodEnd]
+  const invWhere: string[] = [
+    'ea.effective_from <= ?',
+    '(ea.effective_to IS NULL OR ea.effective_to >= ?)',
+  ];
+  const invParams: unknown[] = [periodEnd, periodStart];
+
+  if (siteId) {
+    invWhere.push('p.site_id = ?');
+    invParams.push(siteId);
+  }
+  if (req.query.departmentId !== undefined && req.query.departmentId !== '' && req.query.departmentId !== 'ALL') {
+    if (req.query.departmentId === 'unassigned') {
+      invWhere.push('emp.department_id IS NULL');
+    } else {
+      const deptId = parsePositiveInt(req.query.departmentId);
+      if (!deptId) {
+        res.status(400).json({ error: 'Invalid departmentId query parameter' });
+        return;
+      }
+      invWhere.push('emp.department_id = ?');
+      invParams.push(deptId);
+    }
+  }
+  if (search) {
+    const q = `%${search}%`;
+    invWhere.push(
+      `(ext.extension_number LIKE ? OR COALESCE(ext.label, '') LIKE ? OR emp.full_name LIKE ? OR COALESCE(d.name, '') LIKE ? OR s.name LIKE ?)`
+    );
+    invParams.push(q, q, q, q, q);
+  }
+  if (deptScope.scoped) {
+    if (deptScope.departmentId) {
+      invWhere.push('emp.department_id = ?');
+      invParams.push(deptScope.departmentId);
+    } else {
+      invWhere.push('1 = 0');
+    }
+  }
+
+  const invWhereSql = invWhere.join(' AND ');
+  const inventoryRows = db
+    .prepare(
+      `SELECT ext.id as extensionId,
+              ext.pbx_id as pbxId,
+              p.name as pbxName,
+              p.site_id as siteId,
+              s.name as siteName,
+              s.site_code as siteCode,
+              ext.extension_number as extensionNumber,
+              ext.label as extensionLabel,
+              ext.extension_type as extensionType,
+              emp.id as employeeId,
+              emp.employee_code as employeeCode,
+              emp.full_name as employeeName,
+              emp.department_id as departmentId,
+              COALESCE(d.name, 'Unassigned') as departmentName,
+              ea.effective_from as effectiveFrom,
+              ea.effective_to as effectiveTo,
+              (SELECT COUNT(*) FROM logical_calls lc
+               WHERE lc.pbx_id = ext.pbx_id
+                 AND ${callExtExpr} = TRIM(ext.extension_number)
+                 AND lc.started_at >= ?
+                 AND lc.started_at <= ?) as callsInPeriod,
+              (SELECT MAX(lc.started_at) FROM logical_calls lc
+               WHERE lc.pbx_id = ext.pbx_id
+                 AND ${callExtExpr} = TRIM(ext.extension_number)) as lastCallAt
+       FROM extensions ext
+       JOIN pbx_systems p ON p.id = ext.pbx_id
+       JOIN sites s ON s.id = p.site_id
+       JOIN extension_assignments ea ON ea.extension_id = ext.id
+       JOIN employees emp ON emp.id = ea.employee_id
+       LEFT JOIN departments d ON d.id = emp.department_id
+       WHERE ${invWhereSql}
+       ORDER BY ext.id ASC, ea.effective_from DESC`
+    )
+    .all(periodStart, periodEndTs, ...invParams) as Array<{
+    extensionId: number;
+    pbxId: number;
+    pbxName: string;
+    siteId: number;
+    siteName: string;
+    siteCode: string;
+    extensionNumber: string;
+    extensionLabel: string | null;
+    extensionType: string;
+    employeeId: number;
+    employeeCode: string;
+    employeeName: string;
+    departmentId: number | null;
+    departmentName: string;
+    effectiveFrom: string;
+    effectiveTo: string | null;
+    callsInPeriod: number;
+    lastCallAt: string | null;
+  }>;
+
+  // Deduplicate per extension (prefer latest effective assignment in period)
+  const dedupedInventory: typeof inventoryRows = [];
+  const seenExtIds = new Set<number>();
+  for (const r of inventoryRows) {
+    if (seenExtIds.has(r.extensionId)) continue;
+    seenExtIds.add(r.extensionId);
+    dedupedInventory.push(r);
+  }
+
+  const allZeroUsage = dedupedInventory
+    .filter((r) => Number(r.callsInPeriod || 0) === 0)
+    .map((r) => {
+      const siteGap = siteGapMap.get(r.siteId);
+      const pbxGap = pbxGapMap.get(r.pbxId);
+      const gapReasons = Array.from(
+        new Set([...(pbxGap?.reasons ?? []), ...(siteGap?.gapReasons ?? [])])
+      );
+      const hasCollectionGap = Boolean(pbxGap?.hasGap || siteGap?.hasCollectionGap);
+      return {
+        ...r,
+        hasCollectionGap,
+        silenceClassification: hasCollectionGap ? ('collection_gap' as const) : ('genuine_zero_usage' as const),
+        collectionGapReasons: gapReasons,
+      };
+    });
+
+  const genuineZeroUsageCount = allZeroUsage.filter((r) => !r.hasCollectionGap).length;
+  const collectionGapCount = allZeroUsage.filter((r) => r.hasCollectionGap).length;
+
+  const filteredZeroUsage =
+    silenceFilter === 'genuine'
+      ? allZeroUsage.filter((r) => !r.hasCollectionGap)
+      : silenceFilter === 'gap'
+        ? allZeroUsage.filter((r) => r.hasCollectionGap)
+        : allZeroUsage;
+
+  const total = filteredZeroUsage.length;
+  const pagedItems = filteredZeroUsage.slice(offset, offset + limit);
+
+  res.json({
+    view: 'zero_usage',
+    periodStart,
+    periodEnd,
+    summary: {
+      totalAssignedInventory: dedupedInventory.length,
+      zeroUsageCount: allZeroUsage.length,
+      genuineZeroUsageCount,
+      collectionGapCount,
+      sitesWithGapsCount: siteGaps.filter((s) => s.hasCollectionGap).length,
+    },
+    siteGaps,
+    items: pagedItems,
+    total,
+    page,
+    limit,
   });
 });
 
@@ -968,16 +1751,87 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
     )
     .all(id);
 
-  const charges = db
+  const rawCharges = db
     .prepare(
-      `SELECT ch.*, tp.name as tariff_plan_name, rv.version_name as rate_version_name
+      `SELECT ch.*, tp.name as tariff_plan_name, tp.tax_percent as plan_tax_percent,
+              rv.version_name as rate_version_name, rv.effective_from as rate_version_effective_from, rv.note as rate_version_notes,
+              dp.rate_name as rule_rate_name, dp.call_type as rule_call_type, dp.pattern as rule_pattern,
+              dp.initial_charge_centavos as rule_initial_charge_centavos,
+              dp.initial_interval_sec as rule_initial_interval_sec,
+              dp.subsequent_charge_centavos as rule_subsequent_charge_centavos,
+              dp.subsequent_interval_sec as rule_subsequent_interval_sec,
+              dp.subscriber_markup_pct as rule_subscriber_markup_pct,
+              dp.min_duration_sec as rule_min_duration_sec,
+              dp.connection_fee_centavos as rule_connection_fee_centavos,
+              dp.minimum_charge_centavos as rule_minimum_charge_centavos,
+              dp.fixed_fee_centavos as rule_fixed_fee_centavos,
+              dp.rounding_mode as rule_rounding_mode,
+              dp.time_band as rule_time_band,
+              dp.tax_percent as rule_tax_percent
        FROM call_charges ch
        LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id
        LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id
+       LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id
        WHERE ch.logical_call_id = ?
        ORDER BY ch.id DESC`
     )
-    .all(id);
+    .all(id) as Array<Record<string, unknown>>;
+
+  const callDur = Number((call as { billable_duration_sec?: number; total_duration_sec?: number }).billable_duration_sec ?? (call as { total_duration_sec?: number }).total_duration_sec ?? 0);
+
+  const charges = rawCharges.map((ch) => {
+    let parsedTrace: Record<string, unknown> = {};
+    try {
+      parsedTrace = typeof ch.trace_json === 'string' ? JSON.parse(ch.trace_json) : {};
+    } catch {
+      parsedTrace = {};
+    }
+    const hasRule = Boolean(ch.digit_pattern_id && ch.rule_rate_name);
+    const recomputed = hasRule
+      ? calculateChargeFromRule({
+          durationSec: Number(parsedTrace.durationSec ?? callDur),
+          initialChargeCentavos: Number(ch.rule_initial_charge_centavos ?? 0),
+          initialIntervalSec: Number(ch.rule_initial_interval_sec ?? 60),
+          subsequentChargeCentavos: Number(ch.rule_subsequent_charge_centavos ?? 0),
+          subsequentIntervalSec: Number(ch.rule_subsequent_interval_sec ?? 60),
+          connectionFeeCentavos: Number(ch.rule_connection_fee_centavos ?? 0),
+          subscriberMarkupPct: Number(ch.rule_subscriber_markup_pct ?? 0),
+          roundingMode: ch.rule_rounding_mode === 'proportional' ? 'proportional' : 'ceil',
+          taxPercent: Number(ch.rule_tax_percent ?? parsedTrace.taxPercent ?? 12),
+          minDurationSec: Number(ch.rule_min_duration_sec ?? 1),
+          minimumChargeCentavos: Number(ch.rule_minimum_charge_centavos ?? 0),
+          fixedFeeCentavos: Number(ch.rule_fixed_fee_centavos ?? 0),
+        })
+      : null;
+
+    const enrichedTrace = {
+      ...parsedTrace,
+      matchedRateName: parsedTrace.matchedRateName ?? ch.rule_rate_name ?? null,
+      matchedPattern: parsedTrace.matchedPattern ?? ch.rule_pattern ?? null,
+      matchedCallType: parsedTrace.matchedCallType ?? ch.rule_call_type ?? null,
+      initialIntervalSec: parsedTrace.initialIntervalSec ?? (hasRule ? Number(ch.rule_initial_interval_sec) : undefined),
+      subsequentIntervalSec: parsedTrace.subsequentIntervalSec ?? (hasRule ? Number(ch.rule_subsequent_interval_sec) : undefined),
+      roundingMode: parsedTrace.roundingMode ?? (hasRule ? ch.rule_rounding_mode : undefined),
+      subscriberMarkupPct: parsedTrace.subscriberMarkupPct ?? (hasRule ? Number(ch.rule_subscriber_markup_pct) : undefined),
+      minimumChargeCentavos: parsedTrace.minimumChargeCentavos ?? (hasRule ? Number(ch.rule_minimum_charge_centavos ?? 0) : 0),
+      fixedFeeCentavos: parsedTrace.fixedFeeCentavos ?? recomputed?.fixedFeeCentavos ?? 0,
+      markupAmountCentavos:
+        parsedTrace.markupAmountCentavos ??
+        recomputed?.markupAmountCentavos ??
+        Math.max(0, Number(ch.subscriber_charge_centavos ?? 0) - Number(ch.base_cost_centavos ?? 0) - Number(parsedTrace.fixedFeeCentavos ?? 0)),
+      traceSteps:
+        Array.isArray(parsedTrace.traceSteps) && parsedTrace.traceSteps.length > 0
+          ? parsedTrace.traceSteps
+          : recomputed?.traceSteps ?? [],
+      totalSubscriberWithTaxCentavos:
+        Number(parsedTrace.totalSubscriberWithTaxCentavos ?? (Number(ch.subscriber_charge_centavos ?? 0) + Number(ch.tax_centavos ?? 0))),
+    };
+
+    return {
+      ...ch,
+      computed_trace: enrichedTrace,
+    };
+  });
 
   res.json({ call, legs, charges });
 });
@@ -1139,7 +1993,13 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
             lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id, bp.status as period_status
      FROM logical_calls lc
      LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-     WHERE COALESCE(bp.status, 'open') = 'open'`;
+     WHERE COALESCE(bp.status, 'open') = 'open'
+       AND NOT EXISTS (
+         SELECT 1 FROM billing_periods bp_lock
+         WHERE bp_lock.status = 'locked'
+           AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+           AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+       )`;
   if (parsed.data.onlyUnrated) {
     callsSql += " AND lc.billing_status = 'UNRATED'";
   } else if (parsed.data.callIds && parsed.data.callIds.length > 0) {
@@ -2624,6 +3484,12 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
            FROM logical_calls lc
            LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
            WHERE COALESCE(bp.status, 'open') = 'open'
+             AND NOT EXISTS (
+               SELECT 1 FROM billing_periods bp_lock
+               WHERE bp_lock.status = 'locked'
+                 AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                 AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+             )
              AND lc.started_at >= ?`
         )
         .all(effectiveFrom) as Array<{
@@ -2708,10 +3574,20 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const startDate = `${periodCode}-01`;
   const endDate = `${periodCode}-${String(lastDay).padStart(2, '0')}`;
-  const info = db
-    .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')")
-    .run(periodCode, startDate, endDate);
-  const id = Number(info.lastInsertRowid);
+  let id = 0;
+  db.transaction(() => {
+    const info = db
+      .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')")
+      .run(periodCode, startDate, endDate);
+    id = Number(info.lastInsertRowid);
+    db.prepare(
+      `UPDATE logical_calls
+       SET billing_period_id = ?
+       WHERE billing_period_id IS NULL
+         AND substr(started_at, 1, 10) >= ?
+         AND substr(started_at, 1, 10) <= ?`
+    ).run(id, startDate, endDate);
+  })();
   logAudit(req.user!.username, 'CREATE_BILLING_PERIOD', 'billing_periods', id, `Opened billing period ${periodCode} (${startDate} to ${endDate})`);
   res.status(201).json({ id, periodCode, startDate, endDate, status: 'open' });
 });
@@ -2722,8 +3598,8 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
     res.status(400).json({ error: 'Invalid billing period ID' });
     return;
   }
-  const period = db.prepare('SELECT id, period_code, status FROM billing_periods WHERE id = ?').get(id) as
-    | { id: number; period_code: string; status: string }
+  const period = db.prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ?').get(id) as
+    | { id: number; period_code: string; start_date: string; end_date: string; status: string }
     | undefined;
   if (!period) {
     res.status(404).json({ error: 'Billing period not found' });
@@ -2733,10 +3609,19 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
     res.status(409).json({ error: `Billing period ${period.period_code} is already locked.` });
     return;
   }
-  db.prepare("UPDATE billing_periods SET status = 'locked', locked_at = datetime('now'), locked_by = ? WHERE id = ?").run(
-    req.user!.username,
-    id
-  );
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE logical_calls
+       SET billing_period_id = ?
+       WHERE billing_period_id IS NULL
+         AND substr(started_at, 1, 10) >= ?
+         AND substr(started_at, 1, 10) <= ?`
+    ).run(id, period.start_date, period.end_date);
+    db.prepare("UPDATE billing_periods SET status = 'locked', locked_at = datetime('now'), locked_by = ? WHERE id = ?").run(
+      req.user!.username,
+      id
+    );
+  })();
   logAudit(req.user!.username, 'LOCK_BILLING_PERIOD', 'billing_periods', id, `Finalized and locked billing period ${period.period_code}`);
   res.json({ locked: true });
 });
@@ -3119,6 +4004,12 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
        WHERE COALESCE(bp.status, 'open') = 'open'
+         AND NOT EXISTS (
+           SELECT 1 FROM billing_periods bp_lock
+           WHERE bp_lock.status = 'locked'
+             AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+             AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+         )
          AND lc.billing_status = 'RATED'
          AND lc.destination_type = ?
          AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))`
@@ -3127,6 +4018,12 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
        WHERE COALESCE(bp.status, 'open') = 'open'
+         AND NOT EXISTS (
+           SELECT 1 FROM billing_periods bp_lock
+           WHERE bp_lock.status = 'locked'
+             AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+             AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+         )
          AND lc.billing_status = 'RATED'
          AND lc.destination_type = ?`;
 
@@ -3788,6 +4685,12 @@ apiRouter.post('/organization/trunks', requireAuth, requireRole('System Administ
              SELECT lc.id FROM logical_calls lc
              LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
              WHERE COALESCE(bp.status, 'open') = 'open'
+               AND NOT EXISTS (
+                 SELECT 1 FROM billing_periods bp_lock
+                 WHERE bp_lock.status = 'locked'
+                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+               )
            )`
       )
       .run(d.trunkGroupId, d.pbxId, cleanTrunkId);
@@ -3869,6 +4772,12 @@ apiRouter.put('/organization/trunks/:id', requireAuth, requireRole('System Admin
              SELECT lc.id FROM logical_calls lc
              LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
              WHERE COALESCE(bp.status, 'open') = 'open'
+               AND NOT EXISTS (
+                 SELECT 1 FROM billing_periods bp_lock
+                 WHERE bp_lock.status = 'locked'
+                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+               )
            )`
       ).run(existing.pbx_id, existing.trunk_identifier.trim().toUpperCase());
     }
@@ -3882,6 +4791,12 @@ apiRouter.put('/organization/trunks/:id', requireAuth, requireRole('System Admin
              SELECT lc.id FROM logical_calls lc
              LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
              WHERE COALESCE(bp.status, 'open') = 'open'
+               AND NOT EXISTS (
+                 SELECT 1 FROM billing_periods bp_lock
+                 WHERE bp_lock.status = 'locked'
+                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+               )
            )`
       )
       .run(d.trunkGroupId, d.pbxId, cleanTrunkId);
@@ -4618,8 +5533,12 @@ apiRouter.post('/reports/preview', requireAuth, (req, res) => {
     return;
   }
   const rawDeptId = req.body?.departmentId;
-  const parsedDeptId = rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' ? parsePositiveInt(rawDeptId) : undefined;
-  if (rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
+  const departmentUnassigned = rawDeptId === 'unassigned';
+  const parsedDeptId =
+    !departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== ''
+      ? parsePositiveInt(rawDeptId)
+      : undefined;
+  if (!departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
     res.status(400).json({ error: 'Invalid departmentId filter.' });
     return;
   }
@@ -4638,8 +5557,14 @@ apiRouter.post('/reports/preview', requireAuth, (req, res) => {
     res.status(400).json({ error: `Unsupported groupBy dimension "${String(rawGroupBy)}".` });
     return;
   }
+  const rawViewMode = typeof req.body?.viewMode === 'string' ? req.body.viewMode : 'standard';
+  if (!['standard', 'usage', 'cost'].includes(rawViewMode)) {
+    res.status(400).json({ error: `Unsupported viewMode "${rawViewMode}".` });
+    return;
+  }
   const rawDirection = typeof req.body?.direction === 'string' ? req.body.direction.toUpperCase() : undefined;
   const rawDestinationType = typeof req.body?.destinationType === 'string' ? req.body.destinationType.toUpperCase() : undefined;
+  const rawTrunkKey = typeof req.body?.trunkKey === 'string' && req.body.trunkKey ? req.body.trunkKey : undefined;
   const rawSearch = typeof req.body?.search === 'string' ? req.body.search.slice(0, 80) : undefined;
 
   const deptScope = getDepartmentScope(req.user);
@@ -4649,12 +5574,113 @@ apiRouter.post('/reports/preview', requireAuth, (req, res) => {
     endDate: typeof rawEndDate === 'string' && rawEndDate ? rawEndDate : undefined,
     siteId: siteId ?? undefined,
     departmentId: scopedDepartmentId ?? undefined,
+    departmentUnassigned: deptScope.scoped ? false : departmentUnassigned,
     direction: rawDirection || undefined,
     destinationType: rawDestinationType || undefined,
+    trunkKey: rawTrunkKey,
     search: rawSearch || undefined,
     groupBy: rawGroupBy ? (String(rawGroupBy) as ReportGroupBy) : undefined,
+    viewMode: rawViewMode as ReportViewMode,
   });
   res.json(dataset);
+});
+
+apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
+  const reportType = String(req.body?.reportType || 'detailed_calls');
+  if (!REPORT_ID_SET.has(reportType)) {
+    res.status(400).json({ error: `Unsupported report type "${reportType}".` });
+    return;
+  }
+  const rawSiteId = req.body?.siteId;
+  const siteId = rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' ? parsePositiveInt(rawSiteId) : undefined;
+  if (rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' && !siteId) {
+    res.status(400).json({ error: 'Invalid siteId filter.' });
+    return;
+  }
+  const rawDeptId = req.body?.departmentId;
+  const departmentUnassigned = rawDeptId === 'unassigned' || Boolean(req.body?.departmentUnassigned);
+  const parsedDeptId =
+    !departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== ''
+      ? parsePositiveInt(rawDeptId)
+      : undefined;
+  if (!departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
+    res.status(400).json({ error: 'Invalid departmentId filter.' });
+    return;
+  }
+  const rawStartDate = req.body?.startDate;
+  if (rawStartDate !== undefined && rawStartDate !== null && rawStartDate !== '' && !isValidIsoDate(rawStartDate)) {
+    res.status(400).json({ error: 'Invalid startDate filter (expected YYYY-MM-DD).' });
+    return;
+  }
+  const rawEndDate = req.body?.endDate;
+  if (rawEndDate !== undefined && rawEndDate !== null && rawEndDate !== '' && !isValidIsoDate(rawEndDate)) {
+    res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
+    return;
+  }
+  const rawTrunkKey = typeof req.body?.trunkKey === 'string' && req.body.trunkKey ? req.body.trunkKey.trim() : undefined;
+  if (rawTrunkKey && rawTrunkKey !== 'NONE' && !/^TG:\d+$/.test(rawTrunkKey) && !rawTrunkKey.startsWith('ID:')) {
+    res.status(400).json({ error: 'Invalid trunkKey filter.' });
+    return;
+  }
+  const rawTrunkGroupId = req.body?.trunkGroupId;
+  const trunkGroupId =
+    rawTrunkGroupId !== undefined && rawTrunkGroupId !== null && rawTrunkGroupId !== ''
+      ? parsePositiveInt(rawTrunkGroupId)
+      : undefined;
+  if (rawTrunkGroupId !== undefined && rawTrunkGroupId !== null && rawTrunkGroupId !== '' && !trunkGroupId) {
+    res.status(400).json({ error: 'Invalid trunkGroupId filter.' });
+    return;
+  }
+  const rawTrunkIdentifier =
+    typeof req.body?.trunkIdentifier === 'string' && req.body.trunkIdentifier.trim()
+      ? req.body.trunkIdentifier.trim().slice(0, 40)
+      : undefined;
+
+  let page = 1;
+  if (req.body?.page !== undefined && req.body?.page !== '') {
+    const p = parsePositiveInt(req.body.page);
+    if (!p) {
+      res.status(400).json({ error: 'Invalid page parameter.' });
+      return;
+    }
+    page = p;
+  }
+  let limit = 50;
+  if (req.body?.limit !== undefined && req.body?.limit !== '') {
+    const l = parsePositiveInt(req.body.limit);
+    if (!l) {
+      res.status(400).json({ error: 'Invalid limit parameter.' });
+      return;
+    }
+    limit = l;
+  }
+
+  const deptScope = getDepartmentScope(req.user);
+  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsedDeptId;
+  const rawDirection = typeof req.body?.direction === 'string' ? req.body.direction.toUpperCase() : undefined;
+  const rawDestinationType = typeof req.body?.destinationType === 'string' ? req.body.destinationType.toUpperCase() : undefined;
+  const rawSearch = typeof req.body?.search === 'string' ? req.body.search.slice(0, 80) : undefined;
+
+  const result = queryReportDrilldownCalls({
+    reportType,
+    filters: {
+      startDate: typeof rawStartDate === 'string' && rawStartDate ? rawStartDate : undefined,
+      endDate: typeof rawEndDate === 'string' && rawEndDate ? rawEndDate : undefined,
+      siteId: siteId ?? undefined,
+      departmentId: scopedDepartmentId ?? undefined,
+      departmentUnassigned: deptScope.scoped ? false : departmentUnassigned,
+      direction: rawDirection || undefined,
+      destinationType: rawDestinationType || undefined,
+      trunkKey: rawTrunkKey,
+      trunkGroupId: trunkGroupId ?? undefined,
+      trunkIdentifier: rawTrunkIdentifier,
+      search: rawSearch || undefined,
+    },
+    page,
+    limit,
+  });
+
+  res.json(result);
 });
 
 apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) => {
@@ -4664,11 +5690,14 @@ apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) =
     startDate: z.string().optional(),
     endDate: z.string().optional(),
     siteId: z.number().int().positive().optional(),
-    departmentId: z.number().int().positive().optional(),
+    departmentId: z.union([z.number().int().positive(), z.literal('unassigned')]).optional(),
+    departmentUnassigned: z.boolean().optional(),
     direction: z.string().optional(),
     destinationType: z.string().optional(),
+    trunkKey: z.string().optional(),
     search: z.string().max(80).optional(),
     groupBy: z.string().optional(),
+    viewMode: z.enum(['standard', 'usage', 'cost']).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success || !REPORT_ID_SET.has(parsed.data.reportType)) {
@@ -4688,7 +5717,14 @@ apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) =
     return;
   }
   const deptScope = getDepartmentScope(req.user);
-  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsed.data.departmentId;
+  const wantsUnassigned =
+    !deptScope.scoped &&
+    (parsed.data.departmentId === 'unassigned' || Boolean(parsed.data.departmentUnassigned));
+  const scopedDepartmentId = deptScope.scoped
+    ? (deptScope.departmentId ?? -1)
+    : typeof parsed.data.departmentId === 'number'
+      ? parsed.data.departmentId
+      : undefined;
   const result = await writeReportExportFile({
     reportType: parsed.data.reportType,
     format: parsed.data.format,
@@ -4697,10 +5733,13 @@ apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) =
       endDate: parsed.data.endDate || undefined,
       siteId: parsed.data.siteId,
       departmentId: scopedDepartmentId,
+      departmentUnassigned: wantsUnassigned,
       direction: parsed.data.direction ? parsed.data.direction.toUpperCase() : undefined,
       destinationType: parsed.data.destinationType ? parsed.data.destinationType.toUpperCase() : undefined,
+      trunkKey: parsed.data.trunkKey || undefined,
       search: parsed.data.search || undefined,
       groupBy: parsed.data.groupBy ? (parsed.data.groupBy as ReportGroupBy) : undefined,
+      viewMode: parsed.data.viewMode || 'standard',
     },
     generatedBy: req.user!.username,
   });
@@ -5106,10 +6145,14 @@ apiRouter.post(
 // Administration, Users, Backups & Native Linux Deployment Console
 apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
   const users = db
-    .prepare('SELECT id, username, full_name, email, role, department_id, active, last_login_at, created_at FROM users ORDER BY id')
+    .prepare(
+      'SELECT id, username, full_name, email, role, department_id, active, last_login_at, password_changed_at, created_at FROM users ORDER BY id'
+    )
     .all();
   const departments = db.prepare('SELECT id, name, division FROM departments ORDER BY name').all();
   const auditLogs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 80').all();
+  const retentionPolicy = getDataRetentionPolicy();
+  const archives = listArchiveFiles();
   const backups = fs.existsSync(BACKUPS_DIR)
     ? fs
         .readdirSync(BACKUPS_DIR)
@@ -5214,7 +6257,17 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
     },
   ];
 
-  res.json({ users, departments, auditLogs, backups, spoolSizeBytes, services, uiTheme: getUiThemeSettings() });
+  res.json({
+    users,
+    departments,
+    auditLogs,
+    backups,
+    archives,
+    retentionPolicy,
+    spoolSizeBytes,
+    services,
+    uiTheme: getUiThemeSettings(),
+  });
 });
 
 apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), (req, res) => {
@@ -5293,9 +6346,71 @@ apiRouter.patch('/admin/users/:id/toggle', requireAuth, requireRole('Super Admin
     }
   }
   const nextActive = target.active ? 0 : 1;
-  db.prepare('UPDATE users SET active = ? WHERE id = ?').run(nextActive, id);
+  db.prepare('UPDATE users SET active = ?, token_version = token_version + 1 WHERE id = ?').run(nextActive, id);
   logAudit(req.user!.username, 'TOGGLE_USER_ACTIVE', 'users', id, `${target.username} ${nextActive ? 'activated' : 'deactivated'}`);
   res.json({ active: Boolean(nextActive) });
+});
+
+apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Super Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid user ID' });
+    return;
+  }
+  const schema = z.object({
+    newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid reset password payload.' });
+    return;
+  }
+
+  const target = db
+    .prepare('SELECT id, username, full_name, email, role, department_id, token_version FROM users WHERE id = ?')
+    .get(id) as
+    | {
+        id: number;
+        username: string;
+        full_name: string;
+        email: string;
+        role: UserRole;
+        department_id: number | null;
+        token_version: number;
+      }
+    | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Operator account not found' });
+    return;
+  }
+
+  const nextTokenVersion = target.token_version + 1;
+  db.prepare(
+    "UPDATE users SET password_hash = ?, token_version = ?, password_changed_at = datetime('now') WHERE id = ?"
+  ).run(hashPassword(parsed.data.newPassword), nextTokenVersion, id);
+
+  let selfToken: string | undefined;
+  if (req.user && req.user.id === target.id) {
+    selfToken = signToken({
+      id: target.id,
+      username: target.username,
+      fullName: target.full_name,
+      email: target.email,
+      role: target.role,
+      departmentId: target.department_id,
+      tokenVersion: nextTokenVersion,
+    });
+    setSessionCookie(req, res, selfToken);
+  }
+
+  logAudit(
+    req.user!.username,
+    'RESET_USER_PASSWORD',
+    'users',
+    id,
+    `Reset password and revoked prior sessions for operator ${target.username}`
+  );
+  res.json({ ok: true, username: target.username, token: selfToken });
 });
 
 apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
@@ -5422,6 +6537,7 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
   for (const [label, dir] of [
     ['Disk Spool Directory', SPOOL_DIR],
     ['Backups Directory', BACKUPS_DIR],
+    ['Archives Directory', ARCHIVES_DIR],
     ['Reports Export Directory', REPORTS_DIR],
   ] as const) {
     try {
@@ -5431,6 +6547,15 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
       checks.push({ name: label, status: 'fail', detail: `Not writable: ${dir}` });
     }
   }
+
+  const retentionPolicy = getDataRetentionPolicy();
+  checks.push({
+    name: 'Data Retention & Archival',
+    status: retentionPolicy.enabled ? 'pass' : 'warn',
+    detail: retentionPolicy.enabled
+      ? `Enabled · Raw ${retentionPolicy.rawRecordsDays || '∞'}d · Calls ${retentionPolicy.callRecordsDays || '∞'}d · Backups max ${retentionPolicy.backupRetentionCount || '∞'}`
+      : 'Automatic daily retention disabled (manual archival available)',
+  });
 
   const pbxStats = db
     .prepare(
@@ -5517,6 +6642,91 @@ apiRouter.put('/admin/commissioning', requireAuth, requireRole('System Administr
   res.json(next);
 });
 
+const retentionPolicySchema = z.object({
+  enabled: z.boolean().optional(),
+  rawRecordsDays: z.number().int().min(0).max(3650).optional(),
+  callRecordsDays: z.number().int().min(0).max(3650).optional(),
+  eventsAndAlertsDays: z.number().int().min(0).max(3650).optional(),
+  auditLogsDays: z.number().int().min(0).max(3650).optional(),
+  backupRetentionCount: z.number().int().min(0).max(365).optional(),
+  archiveBeforePurge: z.boolean().optional(),
+});
+
+apiRouter.get('/admin/retention', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
+  res.json({
+    policy: getDataRetentionPolicy(),
+    archives: listArchiveFiles(),
+    preview: previewDataRetention(),
+  });
+});
+
+apiRouter.put('/admin/retention', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const parsed = retentionPolicySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid retention policy configuration', issues: parsed.error.issues });
+    return;
+  }
+  const policy = saveDataRetentionPolicy(parsed.data);
+  logAudit(
+    req.user!.username,
+    'UPDATE_DATA_RETENTION',
+    'system_settings',
+    'data_retention_policy',
+    `Enabled=${policy.enabled}, Raw=${policy.rawRecordsDays}d, Calls=${policy.callRecordsDays}d, Events=${policy.eventsAndAlertsDays}d, Audit=${policy.auditLogsDays}d, Backups=${policy.backupRetentionCount}, ArchiveBeforePurge=${policy.archiveBeforePurge}`
+  );
+  res.json({
+    policy,
+    preview: previewDataRetention(),
+  });
+});
+
+apiRouter.post('/admin/retention/preview', requireAuth, requireRole('System Administrator', 'Auditor'), (req, res) => {
+  const parsed = retentionPolicySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid retention preview configuration', issues: parsed.error.issues });
+    return;
+  }
+  res.json(previewDataRetention(parsed.data));
+});
+
+apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const parsed = retentionPolicySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid retention run configuration', issues: parsed.error.issues });
+    return;
+  }
+  try {
+    const result = runDataRetention({
+      triggeredBy: req.user!.username,
+      policyOverride: Object.keys(parsed.data).length > 0 ? parsed.data : undefined,
+    });
+    res.json({
+      result,
+      policy: getDataRetentionPolicy(),
+      archives: listArchiveFiles(),
+      preview: previewDataRetention(),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Data retention job failed.';
+    res.status(msg.includes('already running') ? 409 : 500).json({ error: msg });
+  }
+});
+
+apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const cleanName = path.basename(String(req.params.fileName));
+  if (!cleanName || (!cleanName.endsWith('.json.gz') && !cleanName.endsWith('.json'))) {
+    res.status(400).json({ error: 'Invalid archive filename' });
+    return;
+  }
+  const target = path.resolve(ARCHIVES_DIR, cleanName);
+  if (!target.startsWith(ARCHIVES_DIR + path.sep) || !fs.existsSync(target)) {
+    res.status(404).json({ error: 'Archive file not found' });
+    return;
+  }
+  logAudit(req.user!.username, 'DOWNLOAD_ARCHIVE', 'backup', cleanName, 'Downloaded archived SMDR data bundle');
+  res.download(target, cleanName);
+});
+
 const AUDIT_CATEGORY_FILTERS: Record<string, string> = {
   users: "al.entity_type IN ('users', 'user')",
   tariffs: "al.entity_type IN ('tariff_plans', 'digit_patterns', 'rate_versions')",
@@ -5527,7 +6737,7 @@ const AUDIT_CATEGORY_FILTERS: Record<string, string> = {
   reports: "al.entity_type IN ('report_jobs', 'report_schedules')",
   alerts: "al.entity_type IN ('alert_rules', 'alert_events')",
   system: "al.entity_type IN ('system_settings', 'backup', 'audit_logs')",
-  auth: "(al.entity_type = 'session' OR al.action IN ('LOGIN', 'ADMIN_BOOTSTRAP'))",
+  auth: "(al.entity_type = 'session' OR al.action IN ('LOGIN', 'LOGOUT', 'ADMIN_BOOTSTRAP'))",
 };
 
 function parseAuditQueryFilters(req: Request, res: Response): {

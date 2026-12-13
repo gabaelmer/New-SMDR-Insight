@@ -19,6 +19,7 @@ export interface SessionUser {
   email: string;
   role: UserRole;
   departmentId: number | null;
+  tokenVersion?: number;
 }
 
 declare global {
@@ -110,11 +111,23 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 }
 
 export function signToken(user: SessionUser): string {
+  let tokenVersion = user.tokenVersion;
+  if (tokenVersion === undefined) {
+    try {
+      const row = db.prepare('SELECT token_version FROM users WHERE id = ?').get(user.id) as
+        | { token_version: number }
+        | undefined;
+      tokenVersion = row?.token_version ?? 1;
+    } catch {
+      tokenVersion = 1;
+    }
+  }
   const payload = Buffer.from(
     JSON.stringify({
       sub: user.id,
       username: user.username,
       role: user.role,
+      tv: tokenVersion,
       exp: Date.now() + 1000 * 60 * 60 * 12,
     })
   ).toString('base64url');
@@ -143,7 +156,7 @@ export function verifyToken(token: string): SessionUser | null {
       return null;
     }
     const row = db
-      .prepare('SELECT id, username, full_name, email, role, department_id, active FROM users WHERE id = ?')
+      .prepare('SELECT id, username, full_name, email, role, department_id, token_version, active FROM users WHERE id = ?')
       .get(parsed.sub) as
       | {
           id: number;
@@ -152,10 +165,14 @@ export function verifyToken(token: string): SessionUser | null {
           email: string;
           role: UserRole;
           department_id: number | null;
+          token_version: number;
           active: number;
         }
       | undefined;
     if (!row || !row.active) return null;
+    if (typeof parsed.tv === 'number' && parsed.tv !== row.token_version) {
+      return null;
+    }
     return {
       id: row.id,
       username: row.username,
@@ -163,6 +180,7 @@ export function verifyToken(token: string): SessionUser | null {
       email: row.email,
       role: row.role,
       departmentId: row.department_id,
+      tokenVersion: row.token_version,
     };
   } catch {
     return null;
@@ -192,15 +210,117 @@ export function logAudit(
   ).run(username, action, entityType, entityId !== null ? String(entityId) : null, details);
 }
 
+export const SESSION_COOKIE_NAME = 'smdr_session';
+const SESSION_MAX_AGE_SEC = 60 * 60 * 12;
+
+export function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const forwardedProto = req.get('x-forwarded-proto');
+  if (forwardedProto) {
+    const first = forwardedProto.split(',')[0].trim().toLowerCase();
+    if (first === 'https') return true;
+  }
+  const origin = req.get('origin');
+  if (origin && origin.toLowerCase().startsWith('https://')) {
+    return true;
+  }
+  return false;
+}
+
+function buildSessionCookieHeader(req: Request, value: string, maxAgeSec: number): string {
+  const base = `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly`;
+  if (isHttpsRequest(req)) {
+    return `${base}; Secure; SameSite=None; Partitioned`;
+  }
+  return `${base}; SameSite=Lax`;
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string): void {
+  res.append('Set-Cookie', buildSessionCookieHeader(req, token, SESSION_MAX_AGE_SEC));
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  res.append('Set-Cookie', buildSessionCookieHeader(req, '', 0));
+}
+
+export function extractCookieToken(req: Request, cookieName = SESSION_COOKIE_NAME): string | null {
+  const rawCookie = req.headers.cookie;
+  if (!rawCookie) return null;
+  for (const part of rawCookie.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name !== cookieName) continue;
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!rawVal) return null;
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return null;
+}
+
+export function verifyCookieCsrf(req: Request): boolean {
+  const allowedHosts = new Set<string>();
+  const fwdHost = req.get('x-forwarded-host');
+  if (fwdHost) {
+    const first = fwdHost.split(',')[0].trim().toLowerCase();
+    if (first) allowedHosts.add(first);
+  }
+  const host = req.get('host');
+  if (host) {
+    allowedHosts.add(host.trim().toLowerCase());
+  }
+
+  const origin = req.get('origin');
+  if (origin) {
+    try {
+      const parsedOrigin = new URL(origin);
+      return allowedHosts.size > 0 && allowedHosts.has(parsedOrigin.host.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  // If Origin is omitted (e.g. non-browser client), require explicit X-Requested-With custom header
+  const requestedWith = req.get('x-requested-with');
+  return Boolean(requestedWith && requestedWith.trim().length > 0);
+}
+
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  let token: string | null = null;
+  let authMethod: 'bearer' | 'cookie' | null = null;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+    authMethod = 'bearer';
+  } else {
+    token = extractCookieToken(req);
+    if (token) {
+      authMethod = 'cookie';
+    }
+  }
+
+  if (!token || !authMethod) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const token = authHeader.slice(7).trim();
+
+  if (authMethod === 'cookie' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+    if (!verifyCookieCsrf(req)) {
+      res.status(403).json({ error: 'Cross-origin request blocked' });
+      return;
+    }
+  }
+
   const user = verifyToken(token);
   if (!user) {
+    if (authMethod === 'cookie') {
+      clearSessionCookie(req, res);
+    }
     res.status(401).json({ error: 'Invalid or expired session token' });
     return;
   }

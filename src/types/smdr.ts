@@ -27,6 +27,7 @@ export interface UiThemeSettings {
 }
 
 export interface CallFilterPreset {
+  view?: 'calls' | 'unknown_extensions' | 'zero_usage';
   direction?: string;
   destinationType?: string;
   billingStatus?: string;
@@ -38,7 +39,22 @@ export interface CallFilterPreset {
   endDate?: string;
   minDur?: number;
   minCost?: number;
+  minBaseCost?: number;
+  maxBaseCost?: number;
+  minSubtotal?: number;
+  maxSubtotal?: number;
+  minTotalWithTax?: number;
+  maxTotalWithTax?: number;
+  departmentId?: number | 'unassigned';
+  departmentName?: string;
+  billingPeriodId?: number;
+  periodLabel?: string;
+  siteId?: number;
+  trunkKey?: string;
+  trunkLabel?: string;
   afterHours?: boolean;
+  defaultDrawerTab?: 'overview' | 'timeline' | 'accounting' | 'raw' | 'fields';
+  scopeLabel?: string;
 }
 
 export interface CallRecordRow {
@@ -77,6 +93,70 @@ export interface CallRecordRow {
   base_cost_centavos: number;
   subscriber_charge_centavos: number;
   tax_centavos: number;
+  tariff_plan_name?: string | null;
+  rate_version_name?: string | null;
+  rate_version_effective_from?: string | null;
+  matched_rule_name?: string | null;
+  matched_pattern?: string | null;
+}
+
+export interface UnknownExtensionCallRow extends CallRecordRow {
+  resolved_extension: string;
+  exception_code: 'missing_directory' | 'unassigned_on_date';
+  exception_reason: string;
+  directory_label: string | null;
+  nearest_assignment: string | null;
+}
+
+export interface UnknownExtensionSummaryItem {
+  pbxId: number;
+  pbxName: string;
+  siteName: string;
+  extensionNumber: string;
+  exceptionCode: 'missing_directory' | 'unassigned_on_date';
+  exceptionReason: string;
+  directoryLabel: string | null;
+  callCount: number;
+  totalDurationSec: number;
+  subscriberChargeCentavos: number;
+  lastSeenAt: string;
+}
+
+export interface SiteCollectionGap {
+  siteId: number;
+  siteName: string;
+  siteCode: string;
+  pbxCount: number;
+  connectedPbxCount: number;
+  enabledPbxCount: number;
+  callsInPeriod: number;
+  lastRecordAt: string | null;
+  hasCollectionGap: boolean;
+  gapReasons: string[];
+}
+
+export interface ZeroUsageExtensionRow {
+  extensionId: number;
+  pbxId: number;
+  pbxName: string;
+  siteId: number;
+  siteName: string;
+  siteCode: string;
+  extensionNumber: string;
+  extensionLabel: string | null;
+  extensionType: string;
+  employeeId: number;
+  employeeCode: string;
+  employeeName: string;
+  departmentId: number | null;
+  departmentName: string;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  callsInPeriod: number;
+  lastCallAt: string | null;
+  hasCollectionGap: boolean;
+  silenceClassification: 'collection_gap' | 'genuine_zero_usage';
+  collectionGapReasons: string[];
 }
 
 export interface CallDirectionBucket {

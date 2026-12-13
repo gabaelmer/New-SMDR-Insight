@@ -1,5 +1,6 @@
 import {
   Check,
+  ExternalLink,
   Lock,
   Play,
   Plus,
@@ -9,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch, formatPhp } from '../lib/api.ts';
-import type { UserRole } from '../types/smdr.ts';
+import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 
 interface TariffPlan {
   id: number;
@@ -528,6 +529,7 @@ export interface AccountingTariffsViewProps {
     tariffPlanId?: number;
     direction?: string;
   }) => void;
+  onNavigateCalls?: (preset: CallFilterPreset) => void;
 }
 
 export function AccountingTariffsView({
@@ -536,6 +538,7 @@ export function AccountingTariffsView({
   simulatorPreset,
   onClearSimulatorPreset,
   onOpenSimulator: _onOpenSimulator,
+  onNavigateCalls,
 }: AccountingTariffsViewProps) {
   const canManageTariffs = !userRole || userRole === 'Super Administrator' || userRole === 'Billing Administrator';
   const canManageAreas = canManageTariffs || userRole === 'System Administrator';
@@ -1490,7 +1493,29 @@ export function AccountingTariffsView({
                                 {row.costCenterCode || '—'}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                                {row.billableCalls.toLocaleString()}
+                                {onNavigateCalls && row.billableCalls > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateCalls({
+                                        view: 'calls',
+                                        departmentId: row.departmentId,
+                                        departmentName: row.departmentName,
+                                        billingPeriodId: currentPeriod.id,
+                                        periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                        billingStatus: 'RATED',
+                                        defaultDrawerTab: 'accounting',
+                                        scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)} · Billable`,
+                                      })
+                                    }
+                                    title="Open exact billable calls and rating calculations"
+                                    className="font-mono tabular-nums text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                                  >
+                                    {row.billableCalls.toLocaleString()}
+                                  </button>
+                                ) : (
+                                  row.billableCalls.toLocaleString()
+                                )}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                                 {formatDurationCompact(row.durationSec)}
@@ -1512,16 +1537,60 @@ export function AccountingTariffsView({
                                 {formatSignedPhp(row.adjustmentCentavos)}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                                {formatPhp(row.totalDueCentavos)}
+                                {onNavigateCalls && row.totalCalls > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateCalls({
+                                        view: 'calls',
+                                        departmentId: row.departmentId,
+                                        departmentName: row.departmentName,
+                                        billingPeriodId: currentPeriod.id,
+                                        periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                        defaultDrawerTab: 'accounting',
+                                        scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                                      })
+                                    }
+                                    title="Open matching calls for this department total"
+                                    className="font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                                  >
+                                    {formatPhp(row.totalDueCentavos)}
+                                  </button>
+                                ) : (
+                                  formatPhp(row.totalDueCentavos)
+                                )}
                               </td>
                               <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => setStatementDeptId(isStmtOpen ? null : row.departmentId)}
-                                  className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
-                                >
-                                  {isStmtOpen ? 'Hide' : 'Statement'}
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {onNavigateCalls && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onNavigateCalls({
+                                          view: 'calls',
+                                          departmentId: row.departmentId,
+                                          departmentName: row.departmentName,
+                                          billingPeriodId: currentPeriod.id,
+                                          periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                          defaultDrawerTab: 'accounting',
+                                          scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                                        })
+                                      }
+                                      title="Open exact matching calls with tariff version, matched rule, and calculation trace"
+                                      className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap shrink-0"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                      <span>Calls</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setStatementDeptId(isStmtOpen ? null : row.departmentId)}
+                                    className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap shrink-0"
+                                  >
+                                    {isStmtOpen ? 'Hide' : 'Statement'}
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1600,13 +1669,35 @@ export function AccountingTariffsView({
                         {formatPeriodLabel(currentPeriod.period_code)}, {currentPeriod.start_date} to {currentPeriod.end_date} ({currentPeriod.status}). Not a tax invoice.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setStatementDeptId(null)}
-                      className="glass-btn-secondary px-3 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
-                    >
-                      Close
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onNavigateCalls && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onNavigateCalls({
+                              view: 'calls',
+                              departmentId: statementRow.departmentId,
+                              departmentName: statementRow.departmentName,
+                              billingPeriodId: currentPeriod.id,
+                              periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                              defaultDrawerTab: 'accounting',
+                              scopeLabel: `${statementRow.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                            })
+                          }
+                          className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-[9px] text-xs font-semibold whitespace-nowrap shrink-0"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>View Exact Calls</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setStatementDeptId(null)}
+                        className="glass-btn-secondary px-3 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap shrink-0"
+                      >
+                        Close
+                      </button>
+                    </div>
                   </div>
 
                   <div className="p-4 space-y-4">
@@ -1658,25 +1749,55 @@ export function AccountingTariffsView({
                             </tr>
                           ) : (
                             <>
-                              {(statementRow.categories ?? []).map((cat) => (
-                                <tr key={cat.callType}>
-                                  <td className="px-4 py-2 font-medium text-slate-900 dark:text-slate-100">
-                                    {CALL_TYPE_LABELS[cat.callType] || cat.callType}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                    {cat.calls.toLocaleString()}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                    {formatDurationCompact(cat.durationSec)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                    {formatPhp(cat.baseCostCentavos)}
-                                  </td>
-                                  <td className="px-4 py-2 text-right font-mono tabular-nums">
-                                    {formatPhp(cat.subscriberChargeCentavos)}
-                                  </td>
-                                </tr>
-                              ))}
+                              {(statementRow.categories ?? []).map((cat) => {
+                                const canDrillCategory = Boolean(onNavigateCalls && cat.calls > 0);
+                                const drillCategory = () =>
+                                  onNavigateCalls?.({
+                                    view: 'calls',
+                                    departmentId: statementRow.departmentId,
+                                    departmentName: statementRow.departmentName,
+                                    billingPeriodId: currentPeriod.id,
+                                    periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                    destinationType: cat.callType,
+                                    billingStatus: 'RATED',
+                                    defaultDrawerTab: 'accounting',
+                                    scopeLabel: `${statementRow.departmentName} · ${CALL_TYPE_LABELS[cat.callType] || cat.callType} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                                  });
+                                return (
+                                  <tr
+                                    key={cat.callType}
+                                    onClick={canDrillCategory ? drillCategory : undefined}
+                                    className={canDrillCategory ? 'hover:bg-[var(--glass-hover)] cursor-pointer' : undefined}
+                                  >
+                                    <td className="px-4 py-2 font-medium text-slate-900 dark:text-slate-100">
+                                      <span className="inline-flex items-center gap-1.5">
+                                        <span>{CALL_TYPE_LABELS[cat.callType] || cat.callType}</span>
+                                        {canDrillCategory && (
+                                          <ExternalLink className="w-3 h-3 text-teal-700 dark:text-teal-300 opacity-75" />
+                                        )}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                      {canDrillCategory ? (
+                                        <span className="text-teal-700 dark:text-teal-300 underline-offset-2 hover:underline">
+                                          {cat.calls.toLocaleString()}
+                                        </span>
+                                      ) : (
+                                        cat.calls.toLocaleString()
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                      {formatDurationCompact(cat.durationSec)}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                      {formatPhp(cat.baseCostCentavos)}
+                                    </td>
+                                    <td className="px-4 py-2 text-right font-mono tabular-nums">
+                                      {formatPhp(cat.subscriberChargeCentavos)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                               {statementRow.taxCentavos > 0 && (
                                 <tr>
                                   <td className="px-4 py-2 text-slate-700 dark:text-slate-300">VAT</td>

@@ -314,16 +314,17 @@ export function processAndCorrelateParsedLeg(params: {
     const maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
     const newTotalDuration = logicalCall.total_duration_sec + durationSec;
 
-    // Avoid double-charging internal transfer segments: prefer external trunk leg cost, or keep higher rated external charge
-    const shouldReplaceCharge =
-      logicalCall.base_cost_centavos === 0 && rateResult.baseSubtotalCentavos > 0;
+    // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE (e.g. local/toll-free/inbound)
+    const shouldUpgradeFromTransferLeg =
+      (logicalCall.base_cost_centavos === 0 && rateResult.baseSubtotalCentavos > 0) ||
+      (logicalCall.direction === 'INTERNAL' && classification.direction !== 'INTERNAL');
 
-    if (shouldReplaceCharge) {
+    if (shouldUpgradeFromTransferLeg) {
       db.prepare(
         `UPDATE logical_calls
          SET started_at = ?, ended_at = ?, total_duration_sec = ?, billable_duration_sec = ?,
              leg_count = ?, has_transfer = ?, has_conference = ?,
-             direction = ?, destination_type = ?, billing_status = ?,
+             direction = ?, destination_type = ?, outcome = ?, billing_status = ?,
              base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
              dialed_digits = COALESCE(dialed_digits, ?),
              normalized_number = ?, classification_reason = ?, trunk_identifier = COALESCE(trunk_identifier, ?),
@@ -344,6 +345,7 @@ export function processAndCorrelateParsedLeg(params: {
         logicalCall.has_conference || (isConference ? 1 : 0),
         classification.direction,
         classification.destinationType,
+        classification.outcome,
         rateResult.status,
         rateResult.baseSubtotalCentavos,
         rateResult.subscriberChargeCentavos,
@@ -395,9 +397,13 @@ export function processAndCorrelateParsedLeg(params: {
         `UPDATE logical_calls
          SET started_at = ?, ended_at = ?, total_duration_sec = ?,
              leg_count = ?, has_transfer = ?, has_conference = ?,
+             dialed_digits = COALESCE(dialed_digits, ?),
              trunk_identifier = COALESCE(trunk_identifier, ?),
              trunk_group_id = COALESCE(trunk_group_id, ?),
              account_code = COALESCE(account_code, ?),
+             extension_number = COALESCE(extension_number, ?),
+             employee_id = COALESCE(employee_id, ?),
+             department_id = COALESCE(department_id, ?),
              cost_center_id = COALESCE(?, cost_center_id, ?)
          WHERE id = ?`
       ).run(
@@ -407,9 +413,13 @@ export function processAndCorrelateParsedLeg(params: {
         newLegCount,
         logicalCall.has_transfer || (isTransfer ? 1 : 0),
         logicalCall.has_conference || (isConference ? 1 : 0),
+        parsed.dialedDigits ?? null,
         parsed.trunkNumber ?? null,
         ratingCtx.trunkGroupId,
         parsed.accountCode ?? null,
+        primaryExt || null,
+        owner.employeeId,
+        owner.departmentId,
         accountCodeCostCenterId,
         resolvedCostCenterId,
         logicalCallId

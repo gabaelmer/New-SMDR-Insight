@@ -25,11 +25,14 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'SMDR-Insight');
+  }
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
   if (!res.ok) {
     handleUnauthorizedIfNeeded(res.status, url);
     const errBody = await res.json().catch(() => ({}));
@@ -43,7 +46,8 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
-  const res = await fetch(url, { headers });
+  headers.set('X-Requested-With', 'SMDR-Insight');
+  const res = await fetch(url, { credentials: 'same-origin', headers });
   if (!res.ok) {
     handleUnauthorizedIfNeeded(res.status, url);
     const errBody = await res.json().catch(() => ({}));

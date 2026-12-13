@@ -220,7 +220,7 @@ if systemctl is-active --quiet smdr-insight.service 2>/dev/null; then
   systemctl stop smdr-insight.service
 fi
 
-mkdir -p "${APP_BASE}" "${ETC_DIR}" "${DATA_DIR}"/{spool,imports,reports,backups} "${LOG_DIR}"
+mkdir -p "${APP_BASE}" "${ETC_DIR}" "${DATA_DIR}"/{spool,imports,reports,backups,archives} "${LOG_DIR}"
 
 if [[ "$(realpath "${SRC_DIR}")" != "$(realpath "${APP_DIR}" 2>/dev/null || echo "${APP_DIR}")" ]]; then
   rm -rf "${APP_DIR}"
@@ -259,6 +259,8 @@ if [[ ! -f "${ETC_DIR}/secrets.env" ]]; then
 NODE_ENV=production
 SMDR_SESSION_SECRET=${SESSION_KEY}
 SMDR_DATA_DIR=${DATA_DIR}
+SMDR_CLEAN_INSTALL=true
+SMDR_ENABLE_SIMULATOR=false
 PORT=${APP_PORT}
 EOF
   chmod 600 "${ETC_DIR}/secrets.env"

@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import zlib from 'zlib';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const testDataDir = vi.hoisted(() => {
@@ -18,7 +19,7 @@ import {
   signToken,
   verifyPassword,
 } from '../src/server/auth.ts';
-import { db, initSchema, openVerifiedDatabase, REPORTS_DIR } from '../src/server/db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR } from '../src/server/db.ts';
 import { buildReportDataset, escapeCsvCell, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
@@ -2182,6 +2183,1663 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
     }
   });
 });
+
+describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, Free Transfer Correlation)', () => {
+  it('scopes dashboard summary controllers, quarantine, and alerts by siteId and department RBAC', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const primarySite = db.prepare('SELECT id, enterprise_id FROM sites ORDER BY id ASC LIMIT 1').get() as {
+      id: number;
+      enterprise_id: number;
+    };
+    const primaryPbx = db.prepare('SELECT id FROM pbx_systems WHERE site_id = ? ORDER BY id ASC LIMIT 1').get(primarySite.id) as {
+      id: number;
+    };
+
+    const site2Id = Number(
+      db
+        .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code) VALUES (?, ?, ?, '032')")
+        .run(primarySite.enterprise_id, `Branch ${suffix}`, `BR-${suffix}`).lastInsertRowid
+    );
+    const pbx2Id = Number(
+      db
+        .prepare("INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, parser_profile, status) VALUES (?, ?, '10.99.0.10', 1752, '099', 'auto', 'idle')")
+        .run(site2Id, `MiVB-Branch-${suffix}`).lastInsertRowid
+    );
+    const deptAId = Number(
+      db
+        .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Operations')")
+        .run(primarySite.id, `Sales-${suffix}`).lastInsertRowid
+    );
+    const deptBId = Number(
+      db
+        .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Finance')")
+        .run(primarySite.id, `Finance-${suffix}`).lastInsertRowid
+    );
+
+    const adminId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Dash Admin', ?, 'Super Administrator', NULL, ?, 1)")
+        .run(`dash_admin_${suffix}`, `dash_admin_${suffix}@example.com`, hashPassword('DashPass123!')).lastInsertRowid
+    );
+    const mgrId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Sales Manager', ?, 'Department Manager', ?, ?, 1)")
+        .run(`dash_mgr_${suffix}`, `dash_mgr_${suffix}@example.com`, deptAId, hashPassword('DashPass123!')).lastInsertRowid
+    );
+    const orphanEmpId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Unlinked Employee', ?, 'Employee', NULL, ?, 1)")
+        .run(`dash_emp_${suffix}`, `dash_emp_${suffix}@example.com`, hashPassword('DashPass123!')).lastInsertRowid
+    );
+
+    const adminToken = signToken({
+      id: adminId,
+      username: `dash_admin_${suffix}`,
+      fullName: 'Dash Admin',
+      email: `dash_admin_${suffix}@example.com`,
+      role: 'Super Administrator',
+      departmentId: null,
+    });
+    const mgrToken = signToken({
+      id: mgrId,
+      username: `dash_mgr_${suffix}`,
+      fullName: 'Sales Manager',
+      email: `dash_mgr_${suffix}@example.com`,
+      role: 'Department Manager',
+      departmentId: deptAId,
+    });
+    const orphanEmpToken = signToken({
+      id: orphanEmpId,
+      username: `dash_emp_${suffix}`,
+      fullName: 'Unlinked Employee',
+      email: `dash_emp_${suffix}@example.com`,
+      role: 'Employee',
+      departmentId: null,
+    });
+
+    const createdRawIds: number[] = [];
+    const createdErrIds: number[] = [];
+    const createdCallIds: number[] = [];
+    const createdAlertIds: number[] = [];
+
+    try {
+      const rawSite2Id = Number(
+        db
+          .prepare("INSERT INTO raw_smdr_records (pbx_id, raw_text, record_length, parse_status) VALUES (?, 'BAD_LINE', 8, 'error')")
+          .run(pbx2Id).lastInsertRowid
+      );
+      createdRawIds.push(rawSite2Id);
+      createdErrIds.push(
+        Number(
+          db
+            .prepare("INSERT INTO smdr_parse_errors (raw_record_id, pbx_id, error_code, error_message, raw_text, record_length, resolved) VALUES (?, ?, 'UNKNOWN_FORMAT_LENGTH', 'bad', 'BAD_LINE', 8, 0)")
+            .run(rawSite2Id, pbx2Id).lastInsertRowid
+        )
+      );
+
+      const callAId = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, department_id, started_at, ended_at,
+              total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+              billing_status, calling_party, called_party, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+            ) VALUES (?, ?, ?, ?, '2026-12-10T11:00:00Z', '2026-12-10T11:01:00Z', 60, 60, 'OUTBOUND', 'IDD', 'ANSWERED', 'RATED', '2101', '0012125550100', 2000, 2300, 276)`
+          )
+          .run(`dash-call-a-${suffix}`, primaryPbx.id, primarySite.id, deptAId).lastInsertRowid
+      );
+      const callBId = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, department_id, started_at, ended_at,
+              total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+              billing_status, calling_party, called_party, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+            ) VALUES (?, ?, ?, ?, '2026-12-10T11:05:00Z', '2026-12-10T11:06:00Z', 60, 60, 'OUTBOUND', 'IDD', 'ANSWERED', 'RATED', '2102', '0012125550101', 2000, 2300, 276)`
+          )
+          .run(`dash-call-b-${suffix}`, primaryPbx.id, primarySite.id, deptBId).lastInsertRowid
+      );
+      const callSite2Id = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, started_at, ended_at,
+              total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+              billing_status, calling_party, called_party, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+            ) VALUES (?, ?, ?, '2026-12-10T11:10:00Z', '2026-12-10T11:11:00Z', 60, 60, 'OUTBOUND', 'IDD', 'ANSWERED', 'RATED', '3101', '0012125550102', 2000, 2300, 276)`
+          )
+          .run(`dash-call-s2-${suffix}`, pbx2Id, site2Id).lastInsertRowid
+      );
+      createdCallIds.push(callAId, callBId, callSite2Id);
+
+      createdAlertIds.push(
+        Number(
+          db
+            .prepare("INSERT INTO alert_events (pbx_id, logical_call_id, severity, title, details, acknowledged) VALUES (?, ?, 'warning', 'Alert A', 'Dept A alert', 0)")
+            .run(primaryPbx.id, callAId).lastInsertRowid
+        ),
+        Number(
+          db
+            .prepare("INSERT INTO alert_events (pbx_id, logical_call_id, severity, title, details, acknowledged) VALUES (?, ?, 'warning', 'Alert B', 'Dept B alert', 0)")
+            .run(primaryPbx.id, callBId).lastInsertRowid
+        ),
+        Number(
+          db
+            .prepare("INSERT INTO alert_events (pbx_id, logical_call_id, severity, title, details, acknowledged) VALUES (?, ?, 'critical', 'Alert S2', 'Site 2 alert', 0)")
+            .run(pbx2Id, callSite2Id).lastInsertRowid
+        )
+      );
+
+      // Admin filtering to site2 sees only site2 controller, 1 site2 quarantine item, 1 site2 alert
+      const s2Res = await fetch(`${baseUrl}/dashboard/summary?siteId=${site2Id}&startDate=2026-12-10&endDate=2026-12-10`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(s2Res.status).toBe(200);
+      const s2Json = (await s2Res.json()) as {
+        controllers: Array<{ id: number }>;
+        openQuarantine: number;
+        openAlerts: number;
+      };
+      expect(s2Json.controllers.map((c) => c.id)).toEqual([pbx2Id]);
+      expect(s2Json.openQuarantine).toBe(1);
+      expect(s2Json.openAlerts).toBe(1);
+
+      // Department Manager (Dept A) only sees alerts matching Dept A calls (neither Dept B nor Site 2)
+      const mgrDashRes = await fetch(`${baseUrl}/dashboard/summary?startDate=2026-12-10&endDate=2026-12-10`, {
+        headers: { Authorization: `Bearer ${mgrToken}` },
+      });
+      expect(mgrDashRes.status).toBe(200);
+      const mgrDashJson = (await mgrDashRes.json()) as { openAlerts: number };
+      expect(mgrDashJson.openAlerts).toBe(1);
+
+      // Unlinked Employee fails closed to 0 alerts
+      const empDashRes = await fetch(`${baseUrl}/dashboard/summary?startDate=2026-12-10&endDate=2026-12-10`, {
+        headers: { Authorization: `Bearer ${orphanEmpToken}` },
+      });
+      expect(empDashRes.status).toBe(200);
+      const empDashJson = (await empDashRes.json()) as { openAlerts: number };
+      expect(empDashJson.openAlerts).toBe(0);
+    } finally {
+      for (const id of createdAlertIds) db.prepare('DELETE FROM alert_events WHERE id = ?').run(id);
+      for (const id of createdCallIds) db.prepare('DELETE FROM logical_calls WHERE id = ?').run(id);
+      for (const id of createdErrIds) db.prepare('DELETE FROM smdr_parse_errors WHERE id = ?').run(id);
+      for (const id of createdRawIds) db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(id);
+      for (const id of [adminId, mgrId, orphanEmpId]) db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      for (const id of [deptAId, deptBId]) db.prepare('DELETE FROM departments WHERE id = ?').run(id);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbx2Id);
+      db.prepare('DELETE FROM sites WHERE id = ?').run(site2Id);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('links historical calls when creating/locking a billing period and blocks re-rating inside locked dates', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbxRow = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+
+    const billingAdminId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Lock Billing Admin', ?, 'Billing Administrator', NULL, ?, 1)")
+        .run(`lock_bill_${suffix}`, `lock_bill_${suffix}@example.com`, hashPassword('LockPass123!')).lastInsertRowid
+    );
+    const token = signToken({
+      id: billingAdminId,
+      username: `lock_bill_${suffix}`,
+      fullName: 'Lock Billing Admin',
+      email: `lock_bill_${suffix}@example.com`,
+      role: 'Billing Administrator',
+      departmentId: null,
+    });
+
+    // Use a distant future month unlikely to collide with existing periods
+    const periodCode = '2098-07';
+    let periodId: number | null = null;
+    let callId: number | null = null;
+
+    try {
+      db.prepare('DELETE FROM billing_periods WHERE period_code = ?').run(periodCode);
+
+      // Historical/backfilled unlinked call in July 2098 (billing_period_id IS NULL)
+      callId = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, billing_period_id, started_at, ended_at,
+              total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+              billing_status, calling_party, called_party, dialed_digits, normalized_number,
+              base_cost_centavos, subscriber_charge_centavos, tax_centavos
+            ) VALUES (?, ?, ?, NULL, '2098-07-15T10:00:00Z', '2098-07-15T10:02:00Z', 120, 120, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2001', '09175550199', '09175550199', '09175550199', 1300, 1495, 179)`
+          )
+          .run(`lock-call-${suffix}`, pbxRow.id, siteRow.id).lastInsertRowid
+      );
+
+      const createPeriodRes = await fetch(`${baseUrl}/accounting/periods`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ periodCode }),
+      });
+      expect(createPeriodRes.status).toBe(201);
+      const createPeriodJson = (await createPeriodRes.json()) as { id: number };
+      periodId = createPeriodJson.id;
+
+      const linkedAfterCreate = db.prepare('SELECT billing_period_id FROM logical_calls WHERE id = ?').get(callId) as {
+        billing_period_id: number | null;
+      };
+      expect(linkedAfterCreate.billing_period_id).toBe(periodId);
+
+      // Even if a second call was inserted with billing_period_id = NULL before lock, lock links it too
+      db.prepare('UPDATE logical_calls SET billing_period_id = NULL WHERE id = ?').run(callId);
+
+      const lockRes = await fetch(`${baseUrl}/accounting/periods/${periodId}/lock`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(lockRes.status).toBe(200);
+
+      const linkedAfterLock = db.prepare('SELECT billing_period_id FROM logical_calls WHERE id = ?').get(callId) as {
+        billing_period_id: number | null;
+      };
+      expect(linkedAfterLock.billing_period_id).toBe(periodId);
+
+      // Force billing_period_id back to NULL to verify date-range locked guard inside /rating/rerate
+      db.prepare('UPDATE logical_calls SET billing_period_id = NULL WHERE id = ?').run(callId);
+
+      const rerateRes = await fetch(`${baseUrl}/rating/rerate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ callIds: [callId] }),
+      });
+      expect(rerateRes.status).toBe(200);
+      const rerateJson = (await rerateRes.json()) as { rerated: number };
+      expect(rerateJson.rerated).toBe(0);
+
+      const untouched = db
+        .prepare('SELECT base_cost_centavos, subscriber_charge_centavos FROM logical_calls WHERE id = ?')
+        .get(callId) as { base_cost_centavos: number; subscriber_charge_centavos: number };
+      expect(untouched.base_cost_centavos).toBe(1300);
+      expect(untouched.subscriber_charge_centavos).toBe(1495);
+    } finally {
+      if (callId) {
+        db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(callId);
+        db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      }
+      if (periodId) db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(billingAdminId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('upgrades INTERNAL setup legs to OUTBOUND FREE/LOCAL metadata when bridged onto a free external leg', () => {
+    initSchema();
+    seedInitialData();
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbxRow = db.prepare('SELECT id FROM pbx_systems WHERE site_id = ? ORDER BY id ASC LIMIT 1').get(siteRow.id) as { id: number };
+    const callIdTag1 = `F${String(suffix).slice(-7)}`;
+    const callIdTag2 = `G${String(suffix).slice(-7)}`;
+
+    const rawLeg1 = encodeFixedWidthRecord('level2_207', {
+      long_call_flag: ' ',
+      date: '12/10',
+      start_time: '09:10:00',
+      duration: '00:00:12',
+      calling_party: '2001',
+      time_to_answer: '002',
+      called_party: '2002',
+      completion_status: 'A',
+      dialed_digits: '2002',
+      call_identifier: callIdTag1,
+      associated_call_id: '',
+    });
+    const rawLeg2 = encodeFixedWidthRecord('level2_207', {
+      long_call_flag: ' ',
+      date: '12/10',
+      start_time: '09:10:12',
+      duration: '00:03:00',
+      calling_party: '2002',
+      time_to_answer: '004',
+      called_party: 'T001',
+      completion_status: 'A',
+      transfer_flag: 'T',
+      dialed_digits: '0282446888',
+      call_identifier: callIdTag2,
+      associated_call_id: callIdTag1,
+    });
+
+    const parsed1 = parseSmdrRecord(rawLeg1, 'level2_207', new Date('2026-12-10T12:00:00Z'));
+    const parsed2 = parseSmdrRecord(rawLeg2, 'level2_207', new Date('2026-12-10T12:00:00Z'));
+    expect(parsed1.ok).toBe(true);
+    expect(parsed2.ok).toBe(true);
+
+    const rawId1 = Number(
+      db
+        .prepare("INSERT INTO raw_smdr_records (pbx_id, raw_text, record_length, detected_profile, parse_status) VALUES (?, ?, ?, 'level2_207', 'parsed')")
+        .run(pbxRow.id, rawLeg1, rawLeg1.length).lastInsertRowid
+    );
+    const rawId2 = Number(
+      db
+        .prepare("INSERT INTO raw_smdr_records (pbx_id, raw_text, record_length, detected_profile, parse_status) VALUES (?, ?, ?, 'level2_207', 'parsed')")
+        .run(pbxRow.id, rawLeg2, rawLeg2.length).lastInsertRowid
+    );
+
+    let logicalCallId = 0;
+    try {
+      const res1 = processAndCorrelateParsedLeg({
+        pbxId: pbxRow.id,
+        siteId: siteRow.id,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        rawRecordId: rawId1,
+        parsed: parsed1,
+      });
+      expect(res1.logicalCallId).not.toBeNull();
+      logicalCallId = res1.logicalCallId!;
+
+      const res2 = processAndCorrelateParsedLeg({
+        pbxId: pbxRow.id,
+        siteId: siteRow.id,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        rawRecordId: rawId2,
+        parsed: parsed2,
+      });
+      expect(res2.logicalCallId).toBe(logicalCallId);
+
+      const merged = db
+        .prepare(
+          'SELECT direction, destination_type, outcome, billing_status, leg_count, total_duration_sec, normalized_number FROM logical_calls WHERE id = ?'
+        )
+        .get(logicalCallId) as {
+        direction: string;
+        destination_type: string;
+        outcome: string;
+        billing_status: string;
+        leg_count: number;
+        total_duration_sec: number;
+        normalized_number: string | null;
+      };
+
+      expect(merged.leg_count).toBe(2);
+      expect(merged.total_duration_sec).toBe(192);
+      expect(merged.direction).toBe('OUTBOUND');
+      expect(merged.destination_type).toBe('LOCAL');
+      expect(merged.outcome).toBe('ANSWERED');
+      expect(merged.billing_status).toBe('FREE');
+      expect(merged.normalized_number).toBe('0282446888');
+    } finally {
+      if (logicalCallId) {
+        db.prepare('DELETE FROM alert_events WHERE logical_call_id = ?').run(logicalCallId);
+        db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(logicalCallId);
+        db.prepare('DELETE FROM call_legs WHERE logical_call_id = ?').run(logicalCallId);
+        db.prepare('DELETE FROM logical_calls WHERE id = ?').run(logicalCallId);
+      }
+      db.prepare('DELETE FROM raw_smdr_records WHERE id IN (?, ?)').run(rawId1, rawId2);
+    }
+  });
+
+  it('persists authenticated sessions across reloads via HttpOnly cookies with iframe/CSRF safeguards and clears them on logout', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.set('trust proxy', 1);
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+    const localOrigin = `http://127.0.0.1:${address.port}`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const username = `cookie_admin_${suffix}`;
+    const userId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Cookie Admin', ?, 'Super Administrator', NULL, ?, 1)")
+        .run(username, `${username}@example.com`, hashPassword('CookiePass123!')).lastInsertRowid
+    );
+
+    try {
+      // 1. Standard HTTP LAN login issues HttpOnly; SameSite=Lax cookie
+      const loginRes = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: 'CookiePass123!' }),
+      });
+      expect(loginRes.status).toBe(200);
+      const httpSetCookie = loginRes.headers.get('set-cookie') || '';
+      expect(httpSetCookie).toContain('smdr_session=');
+      expect(httpSetCookie).toContain('HttpOnly');
+      expect(httpSetCookie).toContain('SameSite=Lax');
+
+      const cookiePair = httpSetCookie.split(';')[0];
+      expect(cookiePair.startsWith('smdr_session=')).toBe(true);
+
+      // 2. HTTPS / proxied iframe login issues HttpOnly; Secure; SameSite=None; Partitioned
+      const httpsLoginRes = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-Proto': 'https',
+          'X-Forwarded-Host': 'ais-preview.example.test',
+        },
+        body: JSON.stringify({ username, password: 'CookiePass123!' }),
+      });
+      expect(httpsLoginRes.status).toBe(200);
+      const httpsSetCookie = httpsLoginRes.headers.get('set-cookie') || '';
+      expect(httpsSetCookie).toContain('HttpOnly');
+      expect(httpsSetCookie).toContain('Secure');
+      expect(httpsSetCookie).toContain('SameSite=None');
+      expect(httpsSetCookie).toContain('Partitioned');
+
+      // 3. Reload restore: GET /auth/me succeeds with ONLY the cookie (no Bearer header)
+      const meRes = await fetch(`${baseUrl}/auth/me`, {
+        headers: { Cookie: cookiePair },
+      });
+      expect(meRes.status).toBe(200);
+      const meJson = (await meRes.json()) as { user: { id: number; username: string } };
+      expect(meJson.user.id).toBe(userId);
+      expect(meJson.user.username).toBe(username);
+
+      // 4. Cookie-authenticated mutation blocks mismatched cross-site Origin (403) and requires X-Requested-With if Origin absent
+      const evilOriginRes = await fetch(`${baseUrl}/system/theme`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+          Origin: 'https://evil-attacker.example.com',
+          'X-Requested-With': 'SMDR-Insight',
+        },
+        body: JSON.stringify({ designStyle: 'glass' }),
+      });
+      expect(evilOriginRes.status).toBe(403);
+
+      const missingHeaderRes = await fetch(`${baseUrl}/system/theme`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+        },
+        body: JSON.stringify({ designStyle: 'glass' }),
+      });
+      expect(missingHeaderRes.status).toBe(403);
+
+      const sameOriginRes = await fetch(`${baseUrl}/system/theme`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+          Origin: localOrigin,
+          'X-Requested-With': 'SMDR-Insight',
+        },
+        body: JSON.stringify({ designStyle: 'glass' }),
+      });
+      expect(sameOriginRes.status).toBe(200);
+
+      // 5. Logout rejects cross-origin CSRF, and on valid same-origin clears cookie + logs LOGOUT
+      const evilLogoutRes = await fetch(`${baseUrl}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          Cookie: cookiePair,
+          Origin: 'https://evil-attacker.example.com',
+        },
+      });
+      expect(evilLogoutRes.status).toBe(403);
+
+      const logoutRes = await fetch(`${baseUrl}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          Cookie: cookiePair,
+          Origin: localOrigin,
+          'X-Requested-With': 'SMDR-Insight',
+        },
+      });
+      expect(logoutRes.status).toBe(200);
+      const clearedCookie = logoutRes.headers.get('set-cookie') || '';
+      expect(clearedCookie).toContain('smdr_session=;');
+      expect(clearedCookie).toContain('Max-Age=0');
+
+      const logoutAudit = db
+        .prepare("SELECT id FROM audit_logs WHERE username = ? AND action = 'LOGOUT' ORDER BY id DESC LIMIT 1")
+        .get(username) as { id: number } | undefined;
+      expect(logoutAudit?.id).toBeGreaterThan(0);
+    } finally {
+      db.prepare('DELETE FROM audit_logs WHERE username = ?').run(username);
+      db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('supports self-service password change and Super Admin password reset with immediate token_version revocation', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const superUsername = `pw_super_${suffix}`;
+    const sysUsername = `pw_sys_${suffix}`;
+    const viewerUsername = `pw_viewer_${suffix}`;
+
+    const superId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'PW Super', ?, 'Super Administrator', NULL, ?, 1)")
+        .run(superUsername, `${superUsername}@example.com`, hashPassword('SuperPass123!')).lastInsertRowid
+    );
+    const sysId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'PW Sys', ?, 'System Administrator', NULL, ?, 1)")
+        .run(sysUsername, `${sysUsername}@example.com`, hashPassword('SysPass123!')).lastInsertRowid
+    );
+    const viewerId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'PW Viewer', ?, 'Report Viewer', NULL, ?, 1)")
+        .run(viewerUsername, `${viewerUsername}@example.com`, hashPassword('ViewerOld123!')).lastInsertRowid
+    );
+
+    try {
+      // 1. Viewer logs in on two sessions (token A and token B)
+      const loginA = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: viewerUsername, password: 'ViewerOld123!' }),
+      });
+      expect(loginA.status).toBe(200);
+      const tokenA = ((await loginA.json()) as { token: string }).token;
+
+      const loginB = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: viewerUsername, password: 'ViewerOld123!' }),
+      });
+      expect(loginB.status).toBe(200);
+      const tokenB = ((await loginB.json()) as { token: string }).token;
+
+      // Reject wrong current password & identical password & short password
+      const badCurrentRes = await fetch(`${baseUrl}/auth/password`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: 'WrongPassword!', newPassword: 'ViewerNew123!' }),
+      });
+      expect(badCurrentRes.status).toBe(400);
+
+      const samePwRes = await fetch(`${baseUrl}/auth/password`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: 'ViewerOld123!', newPassword: 'ViewerOld123!' }),
+      });
+      expect(samePwRes.status).toBe(400);
+
+      const shortPwRes = await fetch(`${baseUrl}/auth/password`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: 'ViewerOld123!', newPassword: 'short' }),
+      });
+      expect(shortPwRes.status).toBe(400);
+
+      // Self-service password change succeeds, issues refreshed token + cookie, revokes older token B
+      const changeRes = await fetch(`${baseUrl}/auth/password`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${tokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: 'ViewerOld123!', newPassword: 'ViewerNew123!' }),
+      });
+      expect(changeRes.status).toBe(200);
+      const changeJson = (await changeRes.json()) as { ok: boolean; token: string };
+      expect(changeJson.ok).toBe(true);
+      expect(changeJson.token).toBeTruthy();
+      expect(changeRes.headers.get('set-cookie') || '').toContain('smdr_session=');
+
+      const oldTokenMeRes = await fetch(`${baseUrl}/auth/me`, {
+        headers: { Authorization: `Bearer ${tokenB}` },
+      });
+      expect(oldTokenMeRes.status).toBe(401);
+
+      const newTokenMeRes = await fetch(`${baseUrl}/auth/me`, {
+        headers: { Authorization: `Bearer ${changeJson.token}` },
+      });
+      expect(newTokenMeRes.status).toBe(200);
+
+      // Old password rejected, new password accepted
+      const oldPwLogin = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: viewerUsername, password: 'ViewerOld123!' }),
+      });
+      expect(oldPwLogin.status).toBe(401);
+
+      const newPwLogin = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: viewerUsername, password: 'ViewerNew123!' }),
+      });
+      expect(newPwLogin.status).toBe(200);
+
+      // 2. Admin reset password: non-Super Admin rejected (403); Super Admin succeeds and revokes prior tokens
+      const sysToken = signToken({
+        id: sysId,
+        username: sysUsername,
+        fullName: 'PW Sys',
+        email: `${sysUsername}@example.com`,
+        role: 'System Administrator',
+        departmentId: null,
+      });
+      const forbiddenResetRes = await fetch(`${baseUrl}/admin/users/${viewerId}/reset-password`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword: 'AdminReset999!' }),
+      });
+      expect(forbiddenResetRes.status).toBe(403);
+
+      const superToken = signToken({
+        id: superId,
+        username: superUsername,
+        fullName: 'PW Super',
+        email: `${superUsername}@example.com`,
+        role: 'Super Administrator',
+        departmentId: null,
+      });
+      const adminResetRes = await fetch(`${baseUrl}/admin/users/${viewerId}/reset-password`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword: 'AdminReset999!' }),
+      });
+      expect(adminResetRes.status).toBe(200);
+
+      // Viewer's previous token from self-service change is now revoked
+      const revokedAfterReset = await fetch(`${baseUrl}/auth/me`, {
+        headers: { Authorization: `Bearer ${changeJson.token}` },
+      });
+      expect(revokedAfterReset.status).toBe(401);
+
+      // Viewer can sign in with admin-reset password
+      const resetLoginRes = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: viewerUsername, password: 'AdminReset999!' }),
+      });
+      expect(resetLoginRes.status).toBe(200);
+
+      // Audit logs captured both events
+      const ownAudit = db
+        .prepare("SELECT id FROM audit_logs WHERE username = ? AND action = 'CHANGE_OWN_PASSWORD' LIMIT 1")
+        .get(viewerUsername) as { id: number } | undefined;
+      expect(ownAudit?.id).toBeGreaterThan(0);
+
+      const resetAudit = db
+        .prepare("SELECT id FROM audit_logs WHERE username = ? AND action = 'RESET_USER_PASSWORD' LIMIT 1")
+        .get(superUsername) as { id: number } | undefined;
+      expect(resetAudit?.id).toBeGreaterThan(0);
+    } finally {
+      db.prepare('DELETE FROM audit_logs WHERE username IN (?, ?, ?)').run(superUsername, sysUsername, viewerUsername);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?, ?)').run(superId, sysId, viewerId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('previews, executes, and archives automated data retention safely while protecting open billing periods', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const sysUser = `ret_sys_${suffix}`;
+    const auditorUser = `ret_aud_${suffix}`;
+    const viewerUser = `ret_view_${suffix}`;
+
+    const sysId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Ret Sys', ?, 'System Administrator', NULL, ?, 1)")
+        .run(sysUser, `${sysUser}@example.com`, hashPassword('RetPass123!')).lastInsertRowid
+    );
+    const auditorId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Ret Aud', ?, 'Auditor', NULL, ?, 1)")
+        .run(auditorUser, `${auditorUser}@example.com`, hashPassword('RetPass123!')).lastInsertRowid
+    );
+    const viewerId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Ret View', ?, 'Report Viewer', NULL, ?, 1)")
+        .run(viewerUser, `${viewerUser}@example.com`, hashPassword('RetPass123!')).lastInsertRowid
+    );
+
+    const sysToken = signToken({
+      id: sysId,
+      username: sysUser,
+      fullName: 'Ret Sys',
+      email: `${sysUser}@example.com`,
+      role: 'System Administrator',
+      departmentId: null,
+    });
+    const auditorToken = signToken({
+      id: auditorId,
+      username: auditorUser,
+      fullName: 'Ret Aud',
+      email: `${auditorUser}@example.com`,
+      role: 'Auditor',
+      departmentId: null,
+    });
+    const viewerToken = signToken({
+      id: viewerId,
+      username: viewerUser,
+      fullName: 'Ret View',
+      email: `${viewerUser}@example.com`,
+      role: 'Report Viewer',
+      departmentId: null,
+    });
+
+    const pbxRow = db.prepare('SELECT id, site_id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as {
+      id: number;
+      site_id: number;
+    };
+
+    const lockedPeriodCode = `2019-01-${suffix.slice(-4)}`;
+    const openPeriodCode = `2019-02-${suffix.slice(-4)}`;
+    const lockedPeriodId = Number(
+      db
+        .prepare(
+          "INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by) VALUES (?, '2019-01-01', '2019-01-31', 'locked', '2019-02-01 00:00:00', 'test')"
+        )
+        .run(lockedPeriodCode).lastInsertRowid
+    );
+    const openPeriodId = Number(
+      db
+        .prepare(
+          "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, '2019-02-01', '2019-02-28', 'open')"
+        )
+        .run(openPeriodCode).lastInsertRowid
+    );
+
+    const oldRawId = Number(
+      db
+        .prepare(
+          "INSERT INTO raw_smdr_records (pbx_id, source_type, source_checksum, raw_text, record_length, detected_profile, received_at, parse_status) VALUES (?, 'import', ?, 'OLD-SMDR-RETENTION-LINE', 23, 'standard_90', '2019-01-10 08:00:00', 'parsed')"
+        )
+        .run(pbxRow.id, `ret-raw-${suffix}`).lastInsertRowid
+    );
+    const closedCallId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+            direction, destination_type, outcome, billing_status, billing_period_id, calling_party, called_party
+          ) VALUES (?, ?, ?, '2019-01-15T10:00:00Z', '2019-01-15T10:02:00Z', 120, 120, 'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', ?, '2001', '982441111')`
+        )
+        .run(`ret-closed-${suffix}`, pbxRow.id, pbxRow.site_id, lockedPeriodId).lastInsertRowid
+    );
+    const openCallId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+            direction, destination_type, outcome, billing_status, billing_period_id, calling_party, called_party
+          ) VALUES (?, ?, ?, '2019-02-15T10:00:00Z', '2019-02-15T10:02:00Z', 120, 120, 'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', ?, '2002', '982442222')`
+        )
+        .run(`ret-open-${suffix}`, pbxRow.id, pbxRow.site_id, openPeriodId).lastInsertRowid
+    );
+
+    const oldPbxEventId = Number(
+      db
+        .prepare(
+          "INSERT INTO pbx_connection_events (pbx_id, event_type, message, occurred_at) VALUES (?, 'info', 'Old retention event', '2019-01-12 09:00:00')"
+        )
+        .run(pbxRow.id).lastInsertRowid
+    );
+    const ackAlertId = Number(
+      db
+        .prepare(
+          "INSERT INTO alert_events (alert_rule_id, pbx_id, severity, title, details, acknowledged, acknowledged_by, acknowledged_at, created_at) VALUES (NULL, ?, 'warning', 'Old acked alert', 'Acked', 1, 'test', '2019-01-13 09:00:00', '2019-01-12 09:00:00')"
+        )
+        .run(pbxRow.id).lastInsertRowid
+    );
+    const unackAlertId = Number(
+      db
+        .prepare(
+          "INSERT INTO alert_events (alert_rule_id, pbx_id, severity, title, details, acknowledged, created_at) VALUES (NULL, ?, 'warning', 'Old unacked alert', 'Open', 0, '2019-01-12 09:00:00')"
+        )
+        .run(pbxRow.id).lastInsertRowid
+    );
+
+    const createdBackups: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const f = path.join(BACKUPS_DIR, `test-prune-${suffix}-${i}.db`);
+      fs.writeFileSync(f, `SQLite test placeholder ${i}`);
+      const t = new Date(Date.now() - (i + 1) * 60_000);
+      fs.utimesSync(f, t, t);
+      createdBackups.push(f);
+    }
+
+    let createdArchiveFileName: string | null = null;
+
+    try {
+      // 1. RBAC enforcement
+      const viewerGet = await fetch(`${baseUrl}/admin/retention`, {
+        headers: { Authorization: `Bearer ${viewerToken}` },
+      });
+      expect(viewerGet.status).toBe(403);
+
+      const audGet = await fetch(`${baseUrl}/admin/retention`, {
+        headers: { Authorization: `Bearer ${auditorToken}` },
+      });
+      expect(audGet.status).toBe(200);
+
+      const audPut = await fetch(`${baseUrl}/admin/retention`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${auditorToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, rawRecordsDays: 30 }),
+      });
+      expect(audPut.status).toBe(403);
+
+      const audRun = await fetch(`${baseUrl}/admin/retention/run`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auditorToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(audRun.status).toBe(403);
+
+      // 2. Save policy & dry-run preview
+      const saveRes = await fetch(`${baseUrl}/admin/retention`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: true,
+          rawRecordsDays: 30,
+          callRecordsDays: 365,
+          eventsAndAlertsDays: 30,
+          auditLogsDays: 0,
+          backupRetentionCount: 3,
+          archiveBeforePurge: true,
+        }),
+      });
+      expect(saveRes.status).toBe(200);
+      const saveJson = (await saveRes.json()) as {
+        policy: { enabled: boolean; backupRetentionCount: number };
+        preview: {
+          counts: {
+            rawRecords: number;
+            callRecords: number;
+            skippedOpenPeriodCalls: number;
+            pbxEvents: number;
+            acknowledgedAlerts: number;
+            backupsToPrune: number;
+          };
+        };
+      };
+      expect(saveJson.policy.enabled).toBe(true);
+      expect(saveJson.preview.counts.rawRecords).toBeGreaterThanOrEqual(1);
+      expect(saveJson.preview.counts.callRecords).toBeGreaterThanOrEqual(1);
+      expect(saveJson.preview.counts.skippedOpenPeriodCalls).toBeGreaterThanOrEqual(1);
+      expect(saveJson.preview.counts.pbxEvents).toBeGreaterThanOrEqual(1);
+      expect(saveJson.preview.counts.acknowledgedAlerts).toBeGreaterThanOrEqual(1);
+      expect(saveJson.preview.counts.backupsToPrune).toBeGreaterThanOrEqual(2);
+
+      // 3. Execute retention & archival job
+      const runRes = await fetch(`${baseUrl}/admin/retention/run`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(runRes.status).toBe(200);
+      const runJson = (await runRes.json()) as {
+        result: {
+          archiveFileName: string | null;
+          archiveSizeBytes: number;
+          purged: { rawRecords: number; callRecords: number; backupsPruned: number };
+          skippedOpenPeriodCalls: number;
+        };
+        archives: Array<{ fileName: string }>;
+      };
+      expect(runJson.result.archiveFileName).toBeTruthy();
+      createdArchiveFileName = runJson.result.archiveFileName;
+      expect(runJson.result.archiveSizeBytes).toBeGreaterThan(0);
+      expect(runJson.result.purged.rawRecords).toBeGreaterThanOrEqual(1);
+      expect(runJson.result.purged.callRecords).toBeGreaterThanOrEqual(1);
+      expect(runJson.result.purged.backupsPruned).toBeGreaterThanOrEqual(2);
+      expect(runJson.result.skippedOpenPeriodCalls).toBeGreaterThanOrEqual(1);
+
+      // Closed-period call & old raw/event/acked alert were purged; open-period call & unacked alert remain!
+      expect(db.prepare('SELECT id FROM raw_smdr_records WHERE id = ?').get(oldRawId)).toBeUndefined();
+      expect(db.prepare('SELECT id FROM logical_calls WHERE id = ?').get(closedCallId)).toBeUndefined();
+      expect(db.prepare('SELECT id FROM logical_calls WHERE id = ?').get(openCallId)).toBeDefined();
+      expect(db.prepare('SELECT id FROM pbx_connection_events WHERE id = ?').get(oldPbxEventId)).toBeUndefined();
+      expect(db.prepare('SELECT id FROM alert_events WHERE id = ?').get(ackAlertId)).toBeUndefined();
+      expect(db.prepare('SELECT id FROM alert_events WHERE id = ?').get(unackAlertId)).toBeDefined();
+
+      // 4. Download archive .json.gz & verify gzip payload + path traversal rejection
+      const dlRes = await fetch(`${baseUrl}/admin/archives/${encodeURIComponent(createdArchiveFileName!)}`, {
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      expect(dlRes.status).toBe(200);
+      const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+      const unpacked = JSON.parse(zlib.gunzipSync(dlBuf).toString('utf8')) as {
+        format: string;
+        tables: {
+          raw_smdr_records: Array<{ id: number }>;
+          logical_calls: Array<{ id: number }>;
+        };
+      };
+      expect(unpacked.format).toBe('smdr-insight-archive-v1');
+      expect(unpacked.tables.raw_smdr_records.some((r) => r.id === oldRawId)).toBe(true);
+      expect(unpacked.tables.logical_calls.some((c) => c.id === closedCallId)).toBe(true);
+      expect(unpacked.tables.logical_calls.some((c) => c.id === openCallId)).toBe(false);
+
+      const badArchiveRes = await fetch(`${baseUrl}/admin/archives/..%2Fdb.sqlite`, {
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      expect(badArchiveRes.status).toBe(400);
+    } finally {
+      if (createdArchiveFileName) {
+        fs.rmSync(path.join(ARCHIVES_DIR, createdArchiveFileName), { force: true });
+      }
+      for (const f of createdBackups) {
+        fs.rmSync(f, { force: true });
+      }
+      db.prepare('DELETE FROM alert_events WHERE id IN (?, ?)').run(ackAlertId, unackAlertId);
+      db.prepare('DELETE FROM pbx_connection_events WHERE id = ?').run(oldPbxEventId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?)').run(closedCallId, openCallId);
+      db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(oldRawId);
+      db.prepare('DELETE FROM billing_periods WHERE id IN (?, ?)').run(lockedPeriodId, openPeriodId);
+      db.prepare("DELETE FROM system_settings WHERE key = 'data_retention_policy'").run();
+      db.prepare('DELETE FROM audit_logs WHERE username IN (?, ?, ?)').run(sysUser, auditorUser, viewerUser);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?, ?)').run(sysId, auditorId, viewerId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('supports Unknown Extensions, Zero Usage with collection gaps, independent finance filters, department drill-through, and Usage vs Cost report reconciliation', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const entRow = db.prepare('SELECT id FROM enterprises ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const planRow = db.prepare('SELECT id FROM tariff_plans ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const rvRow = db
+      .prepare('SELECT id, version_name, effective_from FROM rate_versions WHERE tariff_plan_id = ? ORDER BY id DESC LIMIT 1')
+      .get(planRow.id) as { id: number; version_name: string; effective_from: string };
+    const dpRow = db
+      .prepare('SELECT id, rate_name, pattern FROM digit_patterns WHERE rate_version_id = ? ORDER BY id ASC LIMIT 1')
+      .get(rvRow.id) as { id: number; rate_name: string; pattern: string };
+
+    // Isolated sites, PBXs, departments, employees, extensions, trunk groups, billing period
+    const healthySiteId = Number(
+      db
+        .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code) VALUES (?, ?, ?, '02')")
+        .run(entRow.id, `Healthy Site ${suffix}`, `HLTH_${suffix}`).lastInsertRowid
+    );
+    const gapSiteId = Number(
+      db
+        .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code) VALUES (?, ?, ?, '032')")
+        .run(entRow.id, `Gap Site ${suffix}`, `GAP_${suffix}`).lastInsertRowid
+    );
+
+    const healthyPbxId = Number(
+      db
+        .prepare(
+          "INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, status, last_record_at, records_received, error_count) VALUES (?, ?, '10.99.1.10', 1752, ?, 1, 'connected', '2026-04-15T12:00:00Z', 10, 0)"
+        )
+        .run(healthySiteId, `PBX Healthy ${suffix}`, `SYS_H_${suffix}`).lastInsertRowid
+    );
+    const gapPbxId = Number(
+      db
+        .prepare(
+          "INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, status, last_record_at, records_received, error_count) VALUES (?, ?, '10.99.2.10', 1752, ?, 1, 'disconnected', '2026-04-01T00:00:00Z', 0, 2)"
+        )
+        .run(gapSiteId, `PBX Gap ${suffix}`, `SYS_G_${suffix}`).lastInsertRowid
+    );
+
+    const deptAId = Number(
+      db
+        .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Finance Test')")
+        .run(healthySiteId, `Dept Alpha ${suffix}`).lastInsertRowid
+    );
+    const deptBId = Number(
+      db
+        .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Ops Test')")
+        .run(gapSiteId, `Dept Beta ${suffix}`).lastInsertRowid
+    );
+
+    const empActiveId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`EMP_A_${suffix}`, 'Alice Active', deptAId, healthySiteId).lastInsertRowid
+    );
+    const empZeroId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`EMP_Z_${suffix}`, 'Zack Zero', deptAId, healthySiteId).lastInsertRowid
+    );
+    const empGapId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`EMP_G_${suffix}`, 'Gina Gap', deptBId, gapSiteId).lastInsertRowid
+    );
+    const empUnassignedDateId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`EMP_U_${suffix}`, 'Uma UnassignedOnDate', deptAId, healthySiteId).lastInsertRowid
+    );
+
+    const extActiveNum = '7101';
+    const extZeroNum = '7102';
+    const extUnassignedDateNum = '7103';
+    const extGapNum = '7201';
+    const extMissingNum = '7999';
+
+    const extActiveId = Number(
+      db
+        .prepare("INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, 'Active Desk')")
+        .run(healthyPbxId, extActiveNum).lastInsertRowid
+    );
+    const extZeroId = Number(
+      db
+        .prepare("INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, 'Quiet Healthy Desk')")
+        .run(healthyPbxId, extZeroNum).lastInsertRowid
+    );
+    const extUnassignedDateId = Number(
+      db
+        .prepare("INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, 'Future Assigned Desk')")
+        .run(healthyPbxId, extUnassignedDateNum).lastInsertRowid
+    );
+    const extGapId = Number(
+      db
+        .prepare("INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, 'Quiet Gap Site Desk')")
+        .run(gapPbxId, extGapNum).lastInsertRowid
+    );
+
+    // Assignments:
+    // extActiveNum & extZeroNum & extGapNum active throughout 2026-04-01..2026-04-30
+    // extUnassignedDateNum only effective starting 2026-04-20 (so a call on 2026-04-10 is unassigned_on_date)
+    const assignIds: number[] = [];
+    assignIds.push(
+      Number(
+        db
+          .prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, ?, NULL)')
+          .run(extActiveId, empActiveId, '2026-01-01').lastInsertRowid
+      ),
+      Number(
+        db
+          .prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, ?, NULL)')
+          .run(extZeroId, empZeroId, '2026-01-01').lastInsertRowid
+      ),
+      Number(
+        db
+          .prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, ?, NULL)')
+          .run(extGapId, empGapId, '2026-01-01').lastInsertRowid
+      ),
+      Number(
+        db
+          .prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, ?, NULL)')
+          .run(extUnassignedDateId, empUnassignedDateId, '2026-04-20').lastInsertRowid
+      )
+    );
+
+    const trunkGroupId = Number(
+      db
+        .prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type) VALUES (?, ?, ?, 'public')")
+        .run(healthyPbxId, `TG_T_${suffix.slice(-4)}`, `SIP Main ${suffix}`).lastInsertRowid
+    );
+
+    const periodId = Number(
+      db
+        .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, '2026-04-01', '2026-04-30', 'open')")
+        .run(`2026-04-${suffix.slice(-4)}`).lastInsertRowid
+    );
+
+    // Calls:
+    // 1. Assigned extension 7101 (Alice, Dept Alpha): base=1000, sub=1200, tax=144, total=1344, OUTBOUND MOBILE on Trunk T001
+    // 2. Missing directory extension 7999: base=500, sub=600, tax=72, total=672, OUTBOUND NDD on Trunk T001
+    // 3. Unassigned on date extension 7103 on 2026-04-10 (assigned starting 2026-04-20): base=300, sub=350, tax=42, total=392, OUTBOUND LOCAL
+    const callActiveId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+            direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits,
+            normalized_number, extension_number, employee_id, department_id, trunk_identifier, trunk_group_id,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
+          ) VALUES (?, ?, ?, '2026-04-10T09:00:00Z', '2026-04-10T09:03:00Z', 180, 180, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', ?, '09171234567', '09171234567', '09171234567', ?, ?, ?, 'T001', ?, 1000, 1200, 144, ?)`
+        )
+        .run(`test-act-${suffix}`, healthyPbxId, healthySiteId, extActiveNum, extActiveNum, empActiveId, deptAId, trunkGroupId, periodId).lastInsertRowid
+    );
+
+    const chargeId = Number(
+      db
+        .prepare(
+          `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+           VALUES (?, ?, ?, ?, 1000, 1200, 144, ?)`
+        )
+        .run(
+          callActiveId,
+          planRow.id,
+          rvRow.id,
+          dpRow.id,
+          JSON.stringify({ status: 'RATED', matchedRateName: dpRow.rate_name, matchedPattern: dpRow.pattern })
+        ).lastInsertRowid
+    );
+
+    const callMissingId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+            direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits,
+            normalized_number, extension_number, employee_id, department_id, trunk_identifier, trunk_group_id,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
+          ) VALUES (?, ?, ?, '2026-04-11T10:00:00Z', '2026-04-11T10:02:00Z', 120, 120, 'OUTBOUND', 'NDD', 'ANSWERED', 'RATED', ?, '0322311111', '0322311111', '0322311111', ?, NULL, ?, 'T001', ?, 500, 600, 72, ?)`
+        )
+        .run(`test-miss-${suffix}`, healthyPbxId, healthySiteId, extMissingNum, extMissingNum, deptAId, trunkGroupId, periodId).lastInsertRowid
+    );
+
+    const callUnassignedOnDateId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+            direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits,
+            normalized_number, extension_number, employee_id, department_id, trunk_identifier, trunk_group_id,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
+          ) VALUES (?, ?, ?, '2026-04-10T11:00:00Z', '2026-04-10T11:01:00Z', 60, 60, 'OUTBOUND', 'LOCAL', 'ANSWERED', 'RATED', ?, '8881234', '8881234', '8881234', ?, NULL, NULL, 'T002', NULL, 300, 350, 42, ?)`
+        )
+        .run(`test-unassign-${suffix}`, healthyPbxId, healthySiteId, extUnassignedDateNum, extUnassignedDateNum, periodId).lastInsertRowid
+    );
+
+    // Users: finance/admin + Dept A Manager for RBAC isolation tests
+    const finUser = `fin_rec_${suffix}`;
+    const mgrUser = `mgr_rec_${suffix}`;
+    const finId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Finance Tester', ?, 'Billing Administrator', NULL, ?, 1)")
+        .run(finUser, `${finUser}@example.com`, hashPassword('FinPass123!')).lastInsertRowid
+    );
+    const mgrId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Dept A Manager', ?, 'Department Manager', ?, ?, 1)")
+        .run(mgrUser, `${mgrUser}@example.com`, deptAId, hashPassword('MgrPass123!')).lastInsertRowid
+    );
+
+    const finToken = signToken({
+      id: finId,
+      username: finUser,
+      fullName: 'Finance Tester',
+      email: `${finUser}@example.com`,
+      role: 'Billing Administrator',
+      departmentId: null,
+    });
+    const mgrToken = signToken({
+      id: mgrId,
+      username: mgrUser,
+      fullName: 'Dept A Manager',
+      email: `${mgrUser}@example.com`,
+      role: 'Department Manager',
+      departmentId: deptAId,
+    });
+
+    try {
+      // 1. Unknown Extensions view
+      const unkRes = await fetch(
+        `${baseUrl}/calls/exceptions?view=unknown_extensions&siteId=${healthySiteId}&startDate=2026-04-01&endDate=2026-04-30`,
+        { headers: { Authorization: `Bearer ${finToken}` } }
+      );
+      expect(unkRes.status).toBe(200);
+      const unkJson = (await unkRes.json()) as {
+        summary: { totalCalls: number; distinctExtensions: number; missingDirectoryCalls: number; unassignedOnDateCalls: number };
+        items: Array<{ id: number; extension_number: string; exception_code: string }>;
+      };
+      expect(unkJson.summary.totalCalls).toBe(2);
+      expect(unkJson.summary.distinctExtensions).toBe(2);
+      expect(unkJson.summary.missingDirectoryCalls).toBe(1);
+      expect(unkJson.summary.unassignedOnDateCalls).toBe(1);
+      expect(unkJson.items.find((i) => i.id === callMissingId)?.exception_code).toBe('missing_directory');
+      expect(unkJson.items.find((i) => i.id === callUnassignedOnDateId)?.exception_code).toBe('unassigned_on_date');
+      expect(unkJson.items.some((i) => i.id === callActiveId)).toBe(false);
+
+      // 2. Zero Usage view with collection gap flagging vs genuine zero usage
+      const zuHealthyRes = await fetch(
+        `${baseUrl}/calls/exceptions?view=zero_usage&siteId=${healthySiteId}&startDate=2026-04-01&endDate=2026-04-30`,
+        { headers: { Authorization: `Bearer ${finToken}` } }
+      );
+      expect(zuHealthyRes.status).toBe(200);
+      const zuHealthyJson = (await zuHealthyRes.json()) as {
+        summary: { totalAssignedInventory: number; zeroUsageCount: number; collectionGapCount: number; genuineZeroUsageCount: number };
+        items: Array<{ extensionNumber: string; silenceClassification: string; hasCollectionGap: boolean }>;
+      };
+      // Active on 2026-04-01..30: 7101 (made a call), 7102 (0 calls, healthy), 7103 (effective 2026-04-20, 1 call on 04-10!)
+      expect(zuHealthyJson.summary.totalAssignedInventory).toBe(3);
+      expect(zuHealthyJson.summary.zeroUsageCount).toBe(1);
+      expect(zuHealthyJson.summary.genuineZeroUsageCount).toBe(1);
+      expect(zuHealthyJson.summary.collectionGapCount).toBe(0);
+      expect(zuHealthyJson.items[0]?.extensionNumber).toBe(extZeroNum);
+      expect(zuHealthyJson.items[0]?.silenceClassification).toBe('genuine_zero_usage');
+      expect(zuHealthyJson.items[0]?.hasCollectionGap).toBe(false);
+
+      const zuGapRes = await fetch(
+        `${baseUrl}/calls/exceptions?view=zero_usage&siteId=${gapSiteId}&startDate=2026-04-01&endDate=2026-04-30`,
+        { headers: { Authorization: `Bearer ${finToken}` } }
+      );
+      expect(zuGapRes.status).toBe(200);
+      const zuGapJson = (await zuGapRes.json()) as {
+        summary: { zeroUsageCount: number; collectionGapCount: number; genuineZeroUsageCount: number; sitesWithGapsCount: number };
+        siteGaps: Array<{ siteId: number; hasCollectionGap: boolean; gapReasons: string[] }>;
+        items: Array<{ extensionNumber: string; silenceClassification: string; hasCollectionGap: boolean }>;
+      };
+      expect(zuGapJson.summary.zeroUsageCount).toBe(1);
+      expect(zuGapJson.summary.collectionGapCount).toBe(1);
+      expect(zuGapJson.summary.genuineZeroUsageCount).toBe(0);
+      expect(zuGapJson.summary.sitesWithGapsCount).toBe(1);
+      expect(zuGapJson.siteGaps[0]?.hasCollectionGap).toBe(true);
+      expect(zuGapJson.siteGaps[0]?.gapReasons.length).toBeGreaterThan(0);
+      expect(zuGapJson.items[0]?.extensionNumber).toBe(extGapNum);
+      expect(zuGapJson.items[0]?.silenceClassification).toBe('collection_gap');
+      expect(zuGapJson.items[0]?.hasCollectionGap).toBe(true);
+
+      // Department Manager RBAC scoping on Zero Usage hides gapSiteId (Dept Beta)
+      const mgrZuRes = await fetch(
+        `${baseUrl}/calls/exceptions?view=zero_usage&startDate=2026-04-01&endDate=2026-04-30`,
+        { headers: { Authorization: `Bearer ${mgrToken}` } }
+      );
+      expect(mgrZuRes.status).toBe(200);
+      const mgrZuJson = (await mgrZuRes.json()) as { items: Array<{ extensionNumber: string }> };
+      expect(mgrZuJson.items.some((i) => i.extensionNumber === extGapNum)).toBe(false);
+      expect(mgrZuJson.items.some((i) => i.extensionNumber === extZeroNum)).toBe(true);
+
+      // 3. Independent finance filters (carrier cost, subscriber subtotal, total with tax)
+      const baseFiltered = await fetch(
+        `${baseUrl}/calls?siteId=${healthySiteId}&minBaseCost=900&maxBaseCost=1100`,
+        { headers: { Authorization: `Bearer ${finToken}` } }
+      ).then((r) => r.json() as Promise<{ items: Array<{ id: number }>; total: number }>);
+      expect(baseFiltered.total).toBe(1);
+      expect(baseFiltered.items[0]?.id).toBe(callActiveId);
+
+      const subFiltered = await fetch(
+        `${baseUrl}/calls?siteId=${healthySiteId}&minSubtotal=550&maxSubtotal=650`,
+        { headers: { Authorization: `Bearer ${finToken}` } }
+      ).then((r) => r.json() as Promise<{ items: Array<{ id: number }>; total: number }>);
+      expect(subFiltered.total).toBe(1);
+      expect(subFiltered.items[0]?.id).toBe(callMissingId);
+
+      const totalFiltered = await fetch(
+        `${baseUrl}/calls?siteId=${healthySiteId}&minTotalWithTax=380&maxTotalWithTax=400`,
+        { headers: { Authorization: `Bearer ${finToken}` } }
+      ).then((r) => r.json() as Promise<{ items: Array<{ id: number }>; total: number }>);
+      expect(totalFiltered.total).toBe(1);
+      expect(totalFiltered.items[0]?.id).toBe(callUnassignedOnDateId);
+
+      // 4. Department chargeback <-> Call Records drill-through 1-to-1 + /calls/:id trace
+      const cbRes = await fetch(`${baseUrl}/accounting/chargeback?periodId=${periodId}`, {
+        headers: { Authorization: `Bearer ${finToken}` },
+      }).then(
+        (r) =>
+          r.json() as Promise<{
+            rows: Array<{ departmentId: number; billableCalls: number; baseCostCentavos: number; subscriberChargeCentavos: number; taxCentavos: number }>;
+          }>
+      );
+      const deptARow = cbRes.rows.find((r) => r.departmentId === deptAId);
+      expect(deptARow).toBeDefined();
+      expect(deptARow!.billableCalls).toBe(2);
+      expect(deptARow!.baseCostCentavos).toBe(1500);
+      expect(deptARow!.subscriberChargeCentavos).toBe(1800);
+
+      const drillCallsRes = await fetch(
+        `${baseUrl}/calls?departmentId=${deptAId}&billingPeriodId=${periodId}&billingStatus=RATED`,
+        { headers: { Authorization: `Bearer ${finToken}` } }
+      ).then(
+        (r) =>
+          r.json() as Promise<{
+            total: number;
+            items: Array<{ id: number; rate_version_name: string | null; matched_rule_name: string | null; matched_pattern: string | null }>;
+          }>
+      );
+      expect(drillCallsRes.total).toBe(deptARow!.billableCalls);
+      const activeDrillItem = drillCallsRes.items.find((i) => i.id === callActiveId);
+      expect(activeDrillItem?.rate_version_name).toBe(rvRow.version_name);
+      expect(activeDrillItem?.matched_rule_name).toBe(dpRow.rate_name);
+
+      const callDetailRes = await fetch(`${baseUrl}/calls/${callActiveId}`, {
+        headers: { Authorization: `Bearer ${finToken}` },
+      }).then(
+        (r) =>
+          r.json() as Promise<{
+            charges: Array<{ rate_version_name: string; rate_version_effective_from: string; rule_pattern: string; computed_trace?: { traceSteps?: Array<[string, string]> } }>;
+          }>
+      );
+      expect(callDetailRes.charges[0]?.rate_version_name).toBe(rvRow.version_name);
+      expect(callDetailRes.charges[0]?.rate_version_effective_from).toBe(rvRow.effective_from);
+      expect(callDetailRes.charges[0]?.rule_pattern).toBe(dpRow.pattern);
+      expect((callDetailRes.charges[0]?.computed_trace?.traceSteps?.length ?? 0)).toBeGreaterThan(0);
+
+      // 5. Usage View vs Cost View reconciliation & shared drilldown
+      const usagePreview = await fetch(`${baseUrl}/reports/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${finToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportType: 'outbound_detail',
+          viewMode: 'usage',
+          siteId: healthySiteId,
+          startDate: '2026-04-01',
+          endDate: '2026-04-30',
+        }),
+      }).then(
+        (r) =>
+          r.json() as Promise<{
+            viewMode: string;
+            columns: string[];
+            reconciliation: {
+              totals: { calls: number; durationSec: number; baseCostCentavos: number; subscriberChargeCentavos: number; taxCentavos: number; totalWithTaxCentavos: number };
+              bySite: Array<{ calls: number; drillFilter: Record<string, unknown> }>;
+              byTrunk: Array<{ calls: number; trunkKey: string; drillFilter: Record<string, unknown> }>;
+              byDestination: Array<{ calls: number; destinationType: string; drillFilter: Record<string, unknown> }>;
+            };
+          }>
+      );
+      const costPreview = await fetch(`${baseUrl}/reports/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${finToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportType: 'outbound_detail',
+          viewMode: 'cost',
+          siteId: healthySiteId,
+          startDate: '2026-04-01',
+          endDate: '2026-04-30',
+        }),
+      }).then((r) => r.json() as Promise<typeof usagePreview>);
+
+      expect(usagePreview.viewMode).toBe('usage');
+      expect(costPreview.viewMode).toBe('cost');
+      expect(usagePreview.columns).toContain('Talk time');
+      expect(costPreview.columns).toContain('Total incl. VAT');
+      expect(usagePreview.reconciliation.totals).toEqual(costPreview.reconciliation.totals);
+      expect(usagePreview.reconciliation.totals.calls).toBe(3);
+      expect(usagePreview.reconciliation.totals.durationSec).toBe(360);
+      expect(costPreview.reconciliation.totals.baseCostCentavos).toBe(1800);
+      expect(costPreview.reconciliation.totals.subscriberChargeCentavos).toBe(2150);
+      expect(costPreview.reconciliation.totals.taxCentavos).toBe(258);
+      expect(costPreview.reconciliation.totals.totalWithTaxCentavos).toBe(2408);
+
+      const usageTrunkSlice = usagePreview.reconciliation.byTrunk.find((t) => t.trunkKey === `TG:${trunkGroupId}`);
+      const costTrunkSlice = costPreview.reconciliation.byTrunk.find((t) => t.trunkKey === `TG:${trunkGroupId}`);
+      expect(usageTrunkSlice?.calls).toBe(2);
+      expect(costTrunkSlice?.calls).toBe(2);
+
+      const drillFromUsage = await fetch(`${baseUrl}/reports/drilldown`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${finToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(usageTrunkSlice!.drillFilter),
+      }).then((r) => r.json() as Promise<{ total: number; items: Array<{ id: number }>; totals: { totalWithTaxCentavos: number } }>);
+      const drillFromCost = await fetch(`${baseUrl}/reports/drilldown`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${finToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(costTrunkSlice!.drillFilter),
+      }).then((r) => r.json() as Promise<typeof drillFromUsage>);
+
+      expect(drillFromUsage.items.map((i) => i.id)).toEqual(drillFromCost.items.map((i) => i.id));
+      expect(drillFromUsage.items.map((i) => i.id).sort((a, b) => a - b)).toEqual([callActiveId, callMissingId].sort((a, b) => a - b));
+      expect(drillFromUsage.totals.totalWithTaxCentavos).toBe(1344 + 672);
+
+      // Department Manager RBAC scoping on drilldown excludes callUnassignedOnDateId (NULL department_id)
+      const mgrDrill = await fetch(`${baseUrl}/reports/drilldown`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${mgrToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reportType: 'outbound_detail', siteId: healthySiteId, startDate: '2026-04-01', endDate: '2026-04-30' }),
+      }).then((r) => r.json() as Promise<{ items: Array<{ id: number }> }>);
+      expect(mgrDrill.items.some((i) => i.id === callUnassignedOnDateId)).toBe(false);
+    } finally {
+      db.prepare('DELETE FROM call_charges WHERE id = ?').run(chargeId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?, ?)').run(callActiveId, callMissingId, callUnassignedOnDateId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      db.prepare('DELETE FROM trunk_groups WHERE id = ?').run(trunkGroupId);
+      for (const aid of assignIds) {
+        db.prepare('DELETE FROM extension_assignments WHERE id = ?').run(aid);
+      }
+      db.prepare('DELETE FROM extensions WHERE id IN (?, ?, ?, ?)').run(extActiveId, extZeroId, extUnassignedDateId, extGapId);
+      db.prepare('DELETE FROM employees WHERE id IN (?, ?, ?, ?)').run(empActiveId, empZeroId, empGapId, empUnassignedDateId);
+      db.prepare('DELETE FROM audit_logs WHERE username IN (?, ?)').run(finUser, mgrUser);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(finId, mgrId);
+      db.prepare('DELETE FROM departments WHERE id IN (?, ?)').run(deptAId, deptBId);
+      db.prepare('DELETE FROM pbx_systems WHERE id IN (?, ?)').run(healthyPbxId, gapPbxId);
+      db.prepare('DELETE FROM sites WHERE id IN (?, ?)').run(healthySiteId, gapSiteId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('supports unassigned department export/zero-usage filtering and NOT_ANSWERED call outcome drill-through', async () => {
+    initSchema();
+    seedInitialData();
+
+    const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    const siteId = Number(
+      db
+        .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (1, ?, ?, '02', 'Asia/Manila')")
+        .run(`Reg Site ${suffix}`, `RGS${suffix.slice(-5)}`).lastInsertRowid
+    );
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile, home_area_code, collection_enabled, status, last_record_at)
+           VALUES (?, ?, '127.0.0.1', 1752, ?, '10.6', 'level2_207', '02', 1, 'connected', datetime('now'))`
+        )
+        .run(siteId, `Reg PBX ${suffix}`, `R${suffix.slice(-5)}`).lastInsertRowid
+    );
+    const deptId = Number(
+      db.prepare('INSERT INTO departments (name, code, division, cost_center) VALUES (?, ?, ?, ?)').run(
+        `Reg Dept ${suffix}`,
+        `RD${suffix.slice(-4)}`,
+        'Ops',
+        `CC-${suffix.slice(-4)}`
+      ).lastInsertRowid
+    );
+
+    const billingUser = `reg_bill_${suffix}`;
+    const mgrUser = `reg_mgr_${suffix}`;
+    const billId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Reg Billing', 'rb@example.com', 'Billing Administrator', ?, 1)")
+        .run(billingUser, hashPassword('RegBilling!2026')).lastInsertRowid
+    );
+    const mgrId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Reg Mgr', 'rm@example.com', 'Department Manager', ?, ?, 1)")
+        .run(mgrUser, deptId, hashPassword('RegManager!2026')).lastInsertRowid
+    );
+
+    const billToken = signToken({ id: billId, username: billingUser, fullName: 'Reg Billing', email: 'rb@example.com', role: 'Billing Administrator', departmentId: null });
+    const mgrToken = signToken({ id: mgrId, username: mgrUser, fullName: 'Reg Mgr', email: 'rm@example.com', role: 'Department Manager', departmentId: deptId });
+
+    // One assigned employee WITH department, one assigned employee WITHOUT department
+    const empWithDeptId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id) VALUES (?, ?, ?, ?)')
+        .run(`RWD${suffix.slice(-4)}`, 'Dept Employee', 'wd@example.com', deptId).lastInsertRowid
+    );
+    const empNoDeptId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id) VALUES (?, ?, ?, NULL)')
+        .run(`RND${suffix.slice(-4)}`, 'Float Employee', 'nd@example.com').lastInsertRowid
+    );
+    const extWithDeptId = Number(
+      db.prepare("INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, 'Dept Ext')").run(pbxId, `81${suffix.slice(-2)}`).lastInsertRowid
+    );
+    const extNoDeptId = Number(
+      db.prepare("INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, 'Float Ext')").run(pbxId, `82${suffix.slice(-2)}`).lastInsertRowid
+    );
+    const assign1Id = Number(
+      db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, '2026-01-01', NULL)").run(extWithDeptId, empWithDeptId).lastInsertRowid
+    );
+    const assign2Id = Number(
+      db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, '2026-01-01', NULL)").run(extNoDeptId, empNoDeptId).lastInsertRowid
+    );
+
+    // Calls: 1 ANSWERED in dept, 1 UNANSWERED unassigned, 1 BUSY in dept
+    const callIds: number[] = [];
+    for (const spec of [
+      { key: `rg-ans-${suffix}`, ext: `81${suffix.slice(-2)}`, emp: empWithDeptId, dept: deptId, outcome: 'ANSWERED', dur: 60 },
+      { key: `rg-una-${suffix}`, ext: `89${suffix.slice(-2)}`, emp: null, dept: null, outcome: 'UNANSWERED', dur: 0 },
+      { key: `rg-bsy-${suffix}`, ext: `81${suffix.slice(-2)}`, emp: empWithDeptId, dept: deptId, outcome: 'BUSY', dur: 0 },
+    ]) {
+      callIds.push(
+        Number(
+          db
+            .prepare(
+              `INSERT INTO logical_calls (
+                correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+                direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits,
+                normalized_number, extension_number, employee_id, department_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+              ) VALUES (?, ?, ?, '2026-05-10T09:00:00Z', '2026-05-10T09:01:00Z', ?, ?, 'OUTBOUND', 'LOCAL', ?, 'FREE', ?, '81234567', '981234567', '0281234567', ?, ?, ?, 0, 0, 0)`
+            )
+            .run(spec.key, pbxId, siteId, spec.dur, spec.dur, spec.outcome, spec.ext, spec.ext, spec.emp, spec.dept).lastInsertRowid
+        )
+      );
+    }
+
+    let generatedJobId = 0;
+    let generatedFileName = '';
+    try {
+      // 1. POST /reports/generate accepts departmentId: 'unassigned' and generates a CSV scoped to unassigned calls
+      const genRes = await fetch(`${baseUrl}/reports/generate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportType: 'department_summary',
+          format: 'csv',
+          siteId,
+          departmentId: 'unassigned',
+          startDate: '2026-05-01',
+          endDate: '2026-05-31',
+        }),
+      });
+      expect(genRes.status).toBe(200);
+      const genJson = (await genRes.json()) as { jobId: number; fileName: string; rowCount: number };
+      generatedJobId = genJson.jobId;
+      generatedFileName = genJson.fileName;
+      expect(genJson.rowCount).toBeGreaterThanOrEqual(1);
+      const csvBody = fs.readFileSync(path.join(REPORTS_DIR, generatedFileName), 'utf8');
+      expect(csvBody).toContain('Unassigned');
+      expect(csvBody).not.toContain(`Reg Dept ${suffix}`);
+
+      // Scoped manager requesting departmentUnassigned: true cannot bypass department scope
+      const mgrGenRes = await fetch(`${baseUrl}/reports/generate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${mgrToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportType: 'department_summary',
+          format: 'csv',
+          siteId,
+          departmentId: 'unassigned',
+          departmentUnassigned: true,
+          startDate: '2026-05-01',
+          endDate: '2026-05-31',
+        }),
+      });
+      expect(mgrGenRes.status).toBe(200);
+      const mgrGenJson = (await mgrGenRes.json()) as { jobId: number; fileName: string };
+      const mgrCsv = fs.readFileSync(path.join(REPORTS_DIR, mgrGenJson.fileName), 'utf8');
+      expect(mgrCsv).toContain(`Reg Dept ${suffix}`);
+      db.prepare('DELETE FROM report_jobs WHERE id = ?').run(mgrGenJson.jobId);
+      fs.rmSync(path.join(REPORTS_DIR, mgrGenJson.fileName), { force: true });
+
+      // 2. GET /calls?outcome=NOT_ANSWERED returns both UNANSWERED and BUSY and excludes ANSWERED, matching unanswered_failed report
+      const reportUnans = await fetch(`${baseUrl}/reports/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reportType: 'unanswered_failed', siteId, startDate: '2026-05-01', endDate: '2026-05-31' }),
+      }).then((r) => r.json() as Promise<{ totalCalls: number }>);
+      const callsNotAns = await fetch(`${baseUrl}/calls?siteId=${siteId}&outcome=NOT_ANSWERED&startDate=2026-05-01&endDate=2026-05-31`, {
+        headers: { Authorization: `Bearer ${billToken}` },
+      }).then((r) => r.json() as Promise<{ total: number; items: Array<{ outcome: string }> }>);
+      expect(callsNotAns.total).toBe(2);
+      expect(callsNotAns.total).toBe(reportUnans.totalCalls);
+      expect(callsNotAns.items.map((c) => c.outcome).sort()).toEqual(['BUSY', 'UNANSWERED']);
+
+      // 3. GET /calls/exceptions?view=zero_usage&departmentId=unassigned returns unassigned zero-usage extensions (not HTTP 400)
+      const zeroUnassignedRes = await fetch(
+        `${baseUrl}/calls/exceptions?view=zero_usage&siteId=${siteId}&departmentId=unassigned&startDate=2026-05-01&endDate=2026-05-31`,
+        { headers: { Authorization: `Bearer ${billToken}` } }
+      );
+      expect(zeroUnassignedRes.status).toBe(200);
+      const zeroUnassignedJson = (await zeroUnassignedRes.json()) as {
+        total: number;
+        items: Array<{ extensionId: number; departmentName: string }>;
+      };
+      expect(zeroUnassignedJson.total).toBe(1);
+      expect(zeroUnassignedJson.items[0]?.extensionId).toBe(extNoDeptId);
+      expect(zeroUnassignedJson.items[0]?.departmentName).toBe('Unassigned');
+    } finally {
+      if (generatedJobId) db.prepare('DELETE FROM report_jobs WHERE id = ?').run(generatedJobId);
+      if (generatedFileName) fs.rmSync(path.join(REPORTS_DIR, generatedFileName), { force: true });
+      db.prepare(`DELETE FROM logical_calls WHERE id IN (${callIds.map(() => '?').join(',')})`).run(...callIds);
+      db.prepare('DELETE FROM extension_assignments WHERE id IN (?, ?)').run(assign1Id, assign2Id);
+      db.prepare('DELETE FROM extensions WHERE id IN (?, ?)').run(extWithDeptId, extNoDeptId);
+      db.prepare('DELETE FROM employees WHERE id IN (?, ?)').run(empWithDeptId, empNoDeptId);
+      db.prepare('DELETE FROM audit_logs WHERE username IN (?, ?)').run(billingUser, mgrUser);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(billId, mgrId);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+      db.prepare('DELETE FROM sites WHERE id = ?').run(siteId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+
 
 
 

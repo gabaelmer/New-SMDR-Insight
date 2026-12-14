@@ -301,6 +301,24 @@ export function SmdrInspectorView({
     }
   }
 
+  async function handleReprocessAll() {
+    const openIds = errors.filter((e) => !e.resolved).map((e) => e.id);
+    if (openIds.length === 0) return;
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
+        method: 'POST',
+        body: JSON.stringify({ errorIds: openIds, overrideProfileCode: reprocessProfile }),
+      });
+      setNotice(`Batch reprocessed ${openIds.length} quarantined records: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      loadData();
+      onAlertsChanged?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Batch reprocessing failed');
+    }
+  }
+
   async function handleCopyRaw(text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -586,6 +604,16 @@ export function SmdrInspectorView({
                   </option>
                 ))}
               </select>
+              {canManageSmdr && unresolvedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleReprocessAll}
+                  className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-[11px] font-medium whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Reprocess All ({unresolvedCount})</span>
+                </button>
+              )}
             </div>
           </div>
           <div className="divide-y divide-[var(--glass-line)] text-xs">

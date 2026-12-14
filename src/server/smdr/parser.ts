@@ -60,16 +60,14 @@ export function cleanTelnetAndLineEndings(rawChunk: string): string {
 function parseDurationToSeconds(rawDuration: string): number | null {
   const trimmed = rawDuration.trim();
   if (!trimmed) return 0;
-  // Format HHHH:MM:SS or HH:MM:SS or MM:SS
-  const parts = trimmed.split(':').map((p) => Number(p));
-  if (parts.some((n) => Number.isNaN(n) || n < 0)) return null;
-  if (parts.length === 3) {
-    return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  }
-  if (parts.length === 2) {
-    return parts[0] * 60 + parts[1];
-  }
-  return null;
+  // Mitel SMDR duration is HH:MM:SS or HHHH:MM:SS (3 colon-separated numeric parts)
+  const m = /^(\d{2,4}):(\d{2}):(\d{2})$/.exec(trimmed);
+  if (!m) return null;
+  const hours = Number(m[1]);
+  const minutes = Number(m[2]);
+  const seconds = Number(m[3]);
+  if (minutes > 59 || seconds > 59) return null;
+  return hours * 3600 + minutes * 60 + seconds;
 }
 
 function parseDateAndTime(
@@ -89,7 +87,7 @@ function parseDateAndTime(
   let minute = 0;
   let second = 0;
   const tMatch24 = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(tTrim);
-  const tMatch12 = /^(\d{2}):(\d{2})([APap])$/.exec(tTrim);
+  const tMatch12 = /^(\d{2}):(\d{2})(?::(\d{2}))?([APap])$/.exec(tTrim);
   if (tMatch24) {
     hour = Number(tMatch24[1]);
     minute = Number(tMatch24[2]);
@@ -97,7 +95,9 @@ function parseDateAndTime(
   } else if (tMatch12) {
     hour = Number(tMatch12[1]);
     minute = Number(tMatch12[2]);
-    const meridiem = tMatch12[3].toUpperCase();
+    second = tMatch12[3] ? Number(tMatch12[3]) : 0;
+    const meridiem = tMatch12[4].toUpperCase();
+    if (hour < 1 || hour > 12) return null;
     if (meridiem === 'P' && hour < 12) hour += 12;
     if (meridiem === 'A' && hour === 12) hour = 0;
   } else {
@@ -131,22 +131,27 @@ function parseDateAndTime(
 }
 
 const MIN_TRIMMED_LENGTH: Record<string, number> = {
-  standard_90: 65,
-  extended_101: 74,
-  standard_112: 91,
-  extended_120: 102,
-  standard_131: 113,
-  extended_139: 121,
-  level1_169: 102,
-  level2_207: 170,
+  standard_90: 61,
+  extended_101: 67,
+  standard_112: 61,
+  extended_120: 67,
+  standard_131: 61,
+  extended_139: 67,
+  level1_169: 67,
+  level2_207: 70,
 };
 
 function isValidTimeSlice(timeStr: string, requireSeconds: boolean): boolean {
   const tTrim = timeStr.trim();
   if (requireSeconds) {
-    const m = /^(\d{2}):(\d{2}):(\d{2})$/.exec(tTrim);
-    if (!m) return false;
-    return Number(m[1]) <= 23 && Number(m[2]) <= 59 && Number(m[3]) <= 59;
+    const m24 = /^(\d{2}):(\d{2}):(\d{2})$/.exec(tTrim);
+    if (m24) return Number(m24[1]) <= 23 && Number(m24[2]) <= 59 && Number(m24[3]) <= 59;
+    const m12 = /^(\d{2}):(\d{2}):(\d{2})([APap])$/.exec(tTrim);
+    if (m12) {
+      const h = Number(m12[1]);
+      return h >= 1 && h <= 12 && Number(m12[2]) <= 59 && Number(m12[3]) <= 59;
+    }
+    return false;
   }
   const m24 = /^(\d{2}):(\d{2})$/.exec(tTrim);
   if (m24) return Number(m24[1]) <= 23 && Number(m24[2]) <= 59;
@@ -181,11 +186,17 @@ function evaluateProfileFitness(
     return { valid: false, exactLength, trimmedMatch, score: -1 };
   }
 
-  // Verify single-space fixed-width separators between adjacent core fields
+  // Verify single-space fixed-width separators between adjacent core fields (excluding optional flag slots)
   for (let i = 0; i < profile.fields.length - 1; i++) {
     const curr = profile.fields[i];
     const next = profile.fields[i + 1];
-    if (next.start === curr.end + 1 && curr.end < rawLen && curr.end < 75) {
+    if (
+      next.start === curr.end + 1 &&
+      curr.end < rawLen &&
+      curr.end < 75 &&
+      curr.name !== 'completion_status' &&
+      curr.name !== 'attendant_flag'
+    ) {
       if (rawLine[curr.end] !== ' ') {
         return { valid: false, exactLength, trimmedMatch, score: -1 };
       }
@@ -441,7 +452,7 @@ export function parseSmdrRecord(
     yearInferred: dtParsed.yearInferred,
     durationSec,
     timeToAnswerSec,
-    longCallFlag: fieldMap.long_call_flag === '%' || fieldMap.long_call_flag === '+',
+    longCallFlag: ['%', '+', '-'].includes(fieldMap.long_call_flag ?? ''),
     callingParty: fieldMap.calling_party || 'UNKNOWN',
     calledParty: fieldMap.called_party || 'UNKNOWN',
     dialedDigits: fieldMap.dialed_digits || null,

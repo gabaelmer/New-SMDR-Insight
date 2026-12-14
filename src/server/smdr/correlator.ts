@@ -1,5 +1,5 @@
 import { db } from '../db.ts';
-import { classifyCallLeg, type AreaCodeRule } from './classifier.ts';
+import { classifyCallLeg, extractInboundDnisFromDialedDigits, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
 import { rateClassifiedCall, type RatingPatternRule } from './rating.ts';
 
@@ -233,11 +233,15 @@ export function processAndCorrelateParsedLeg(params: {
   const areaCodes = getActiveAreaCodes();
   const ratingCtx = getRatingPatternsForController(params.pbxId, parsed.trunkNumber ?? null, startedAtIso);
 
+  const effectiveDnis =
+    parsed.dnis || extractInboundDnisFromDialedDigits(parsed.dialedDigits ?? null, parsed.ani ?? null);
+
   const classification = classifyCallLeg({
     callingParty: parsed.callingParty ?? 'UNKNOWN',
     calledParty: parsed.calledParty ?? 'UNKNOWN',
     dialedDigits: parsed.dialedDigits ?? null,
     ani: parsed.ani ?? null,
+    dnis: effectiveDnis,
     completionStatus: parsed.completionStatus ?? 'A',
     durationSec,
     homeAreaCode: params.homeAreaCode,
@@ -282,7 +286,7 @@ export function processAndCorrelateParsedLeg(params: {
 
   const primaryExt =
     classification.direction === 'INBOUND'
-      ? parsed.calledParty ?? ''
+      ? (!/^[TXC]/i.test(parsed.calledParty ?? '') ? parsed.calledParty : effectiveDnis) ?? ''
       : /^[TXC]/i.test(parsed.callingParty ?? '')
       ? parsed.thirdParty || parsed.calledParty || ''
       : parsed.callingParty ?? '';
@@ -468,7 +472,7 @@ export function processAndCorrelateParsedLeg(params: {
         ratingCtx.trunkGroupId,
         parsed.accountCode ?? null,
         parsed.ani ?? null,
-        parsed.dnis ?? null,
+        effectiveDnis ?? null,
         parsed.callIdentifier ?? null,
         parsed.associatedCallId ?? null,
         isTransfer ? 1 : 0,

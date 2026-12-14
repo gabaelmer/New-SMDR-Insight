@@ -360,7 +360,7 @@ class SmdrCollectorManager {
         const lines = state.buffer.split(/\r?\n/);
         state.buffer = lines.pop() ?? '';
         for (const line of lines) {
-          if (line.length === 0) continue;
+          if (line.length === 0 || cleanTelnetAndLineEndings(line).length === 0) continue;
           try {
             ingestRawSmdrLine(pbxId, line, 'tcp');
           } catch (err) {

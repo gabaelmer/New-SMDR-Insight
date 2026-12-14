@@ -280,11 +280,36 @@ export function classifyPhilippineNumber(input: DialingClassificationInput): Num
   };
 }
 
+function extractOutboundDialedDigits(dialedDigits: string, callingParty: string): string {
+  const trimmed = dialedDigits.trim();
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const caller = callingParty.trim();
+  if (tokens.length >= 2 && caller && tokens[0] === caller && !/^[TXC]/i.test(tokens[0])) {
+    return tokens.slice(1).join('');
+  }
+  return trimmed;
+}
+
+export function extractInboundDnisFromDialedDigits(
+  dialedDigits: string | null | undefined,
+  ani: string | null | undefined
+): string | null {
+  const trimmed = (dialedDigits ?? '').trim();
+  if (!trimmed) return null;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const aniDigits = (ani ?? '').trim().replace(/[^0-9]/g, '');
+  if (tokens.length >= 2 && aniDigits && tokens[0].replace(/[^0-9]/g, '') === aniDigits) {
+    return tokens[1];
+  }
+  return null;
+}
+
 export function classifyCallLeg(params: {
   callingParty: string;
   calledParty: string;
   dialedDigits: string | null;
   ani: string | null;
+  dnis?: string | null;
   completionStatus: string;
   durationSec: number;
   homeAreaCode: string;
@@ -307,10 +332,19 @@ export function classifyCallLeg(params: {
   else if (comp === 'U' || (params.durationSec === 0 && comp !== 'A')) outcome = 'UNANSWERED';
   else if (params.durationSec === 0) outcome = 'UNANSWERED';
 
+  const aniDigits = (params.ani ?? '').trim().replace(/[^0-9]/g, '');
+  const fallbackDnis = params.dnis?.trim() || extractInboundDnisFromDialedDigits(params.dialedDigits, params.ani);
+  const hasInboundAniDnisOnTrunk =
+    callingIsTrunk &&
+    calledIsTrunk &&
+    !params.isPrivateTieTrunk &&
+    aniDigits.length >= 7 &&
+    Boolean(fallbackDnis && /^\d{3,7}$/.test(fallbackDnis));
+
   // Step 1: Classify direction from SMDR call fields & trunk mappings BEFORE numbering classification
   let direction: CallDirection = 'UNKNOWN';
   if (callingIsTrunk && calledIsTrunk) {
-    direction = 'TRANSIT';
+    direction = hasInboundAniDnisOnTrunk ? 'INBOUND' : 'TRANSIT';
   } else if (!callingIsTrunk && calledIsTrunk) {
     direction = params.isPrivateTieTrunk ? 'INTERNAL' : 'OUTBOUND';
   } else if (callingIsTrunk && !calledIsTrunk) {
@@ -368,12 +402,15 @@ export function classifyCallLeg(params: {
       outcome,
       normalizedDigits: originCheck.normalizedDigits,
       matchedAreaCode: originCheck.matchedAreaCode,
-      reason: `Inbound call; origin classified as ${originCheck.destinationType} (${originCheck.reason})`,
+      reason: hasInboundAniDnisOnTrunk
+        ? `Inbound trunk call delivered to DNIS ${fallbackDnis}; origin classified as ${originCheck.destinationType} (${originCheck.reason})`
+        : `Inbound call; origin classified as ${originCheck.destinationType} (${originCheck.reason})`,
     };
   }
 
   if (direction === 'OUTBOUND') {
-    const numberToClassify = params.dialedDigits || '';
+    const rawDialed = params.dialedDigits || '';
+    const numberToClassify = extractOutboundDialedDigits(rawDialed, params.callingParty);
     if (!numberToClassify) {
       return {
         direction: 'OUTBOUND',

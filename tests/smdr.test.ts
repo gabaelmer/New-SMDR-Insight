@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MIVB_SMDR_GOLDEN_RULES } from '../src/lib/mivbGuidelines.ts';
-import { classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from '../src/server/smdr/classifier.ts';
+import { classifyCallLeg, classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from '../src/server/smdr/classifier.ts';
 import { cleanTelnetAndLineEndings, parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord, SMDR_PROFILES } from '../src/server/smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall } from '../src/server/smdr/rating.ts';
@@ -12,11 +12,11 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
 
     for (const code of profileCodes) {
       const profile = SMDR_PROFILES[code];
-      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207';
+      const hasSecondsInStart = code === 'level2_207';
       const raw = encodeFixedWidthRecord(code, {
         long_call_flag: ' ',
         date: '12/05',
-        start_time: isLevel1Or2 ? '14:22:05' : '14:22',
+        start_time: hasSecondsInStart ? '14:22:05' : '14:22',
         duration: '00:04:12',
         calling_party: '2001',
         time_to_answer: '003',
@@ -124,11 +124,11 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
   it('automatically detects every MiVB SMDR format from standard_90 (90 chars) to level2_207 (207 chars) in auto mode', () => {
     const profileCodes = Object.keys(SMDR_PROFILES);
     for (const code of profileCodes) {
-      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207';
+      const hasSecondsInStart = code === 'level2_207';
       const raw = encodeFixedWidthRecord(code, {
         long_call_flag: ' ',
         date: '12/05',
-        start_time: isLevel1Or2 ? '14:22:05' : '14:22',
+        start_time: hasSecondsInStart ? '14:22:05' : '14:22',
         duration: '00:04:12',
         calling_party: '2001',
         time_to_answer: '003',
@@ -170,6 +170,173 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
         expect(trimmedParsed.dialedDigits).toBe('09175550199');
       }
     }
+  });
+
+  it('parses and classifies live MiVoice Business SMDR captures across padded 207-char internal and trimmed external calls', () => {
+    const refDate = new Date('2026-12-14T17:00:00Z');
+
+    // 1. Live 207-char internal call capture (padded with trailing spaces)
+    const liveInternal207 =
+      ' 12/14 16:53:02  0000:02:47 1001    0004 3400                      I 3400                                  001'.padEnd(
+        207,
+        ' '
+      );
+    for (const mode of ['level2_207', 'auto'] as const) {
+      const parsed = parseSmdrRecord(liveInternal207, mode, refDate);
+      expect(parsed.ok).toBe(true);
+      expect(parsed.profileCode).toBe('level2_207');
+      expect(parsed.startedAtIso).toBe('2026-12-14T16:53:02.000Z');
+      expect(parsed.durationSec).toBe(167);
+      expect(parsed.callingParty).toBe('1001');
+      expect(parsed.timeToAnswerSec).toBe(4);
+      expect(parsed.dialedDigits).toBe('3400');
+      expect(parsed.completionStatus).toBe('I');
+      expect(parsed.calledParty).toBe('3400');
+      expect(parsed.systemId).toBe('001');
+      const cls = classifyCallLeg({
+        callingParty: parsed.callingParty!,
+        calledParty: parsed.calledParty!,
+        dialedDigits: parsed.dialedDigits ?? null,
+        ani: parsed.ani ?? null,
+        dnis: parsed.dnis ?? null,
+        completionStatus: parsed.completionStatus!,
+        durationSec: parsed.durationSec!,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        areaCodes: DEFAULT_PH_AREA_CODES,
+      });
+      expect(cls.direction).toBe('INTERNAL');
+      expect(cls.destinationType).toBe('PRIVATE_NETWORK');
+      expect(cls.outcome).toBe('ANSWERED');
+    }
+
+    // 2. Live trimmed internal call (110 chars with '%' long-call flag)
+    const sampleInternal110 =
+      '%02/04 13:13:16  0000:16:38 7411    0003 7406                      I 7406                                  010';
+    for (const mode of ['level2_207', 'auto'] as const) {
+      const p = parseSmdrRecord(sampleInternal110, mode, new Date('2026-02-04T14:00:00Z'));
+      expect(p.ok).toBe(true);
+      expect(p.profileCode).toBe('level2_207');
+      expect(p.longCallFlag).toBe(true);
+      expect(p.durationSec).toBe(16 * 60 + 38);
+      expect(p.callingParty).toBe('7411');
+      expect(p.timeToAnswerSec).toBe(3);
+      expect(p.calledParty).toBe('7406');
+      expect(p.completionStatus).toBe('I');
+      expect(p.systemId).toBe('010');
+    }
+
+    // 3. Live inbound call from mobile (163 chars, ANI + DNIS + Call ID + Sequence ID)
+    const sampleInboundMobile =
+      ' 02/04 13:26:52  0000:04:12 T1      0001 09151058860 4216            T3                                    010   09151058860          4216               K0100293 A';
+    const pInMob = parseSmdrRecord(sampleInboundMobile, 'level2_207', new Date('2026-02-04T14:00:00Z'));
+    expect(pInMob.ok).toBe(true);
+    expect(pInMob.durationSec).toBe(252);
+    expect(pInMob.callingParty).toBe('T1');
+    expect(pInMob.calledParty).toBe('T3');
+    expect(pInMob.ani).toBe('09151058860');
+    expect(pInMob.dnis).toBe('4216');
+    expect(pInMob.callIdentifier).toBe('K0100293');
+    expect(pInMob.callSequenceId).toBe('A');
+    const cInMob = classifyCallLeg({
+      callingParty: pInMob.callingParty!,
+      calledParty: pInMob.calledParty!,
+      dialedDigits: pInMob.dialedDigits ?? null,
+      ani: pInMob.ani ?? null,
+      dnis: pInMob.dnis ?? null,
+      completionStatus: pInMob.completionStatus!,
+      durationSec: pInMob.durationSec!,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: DEFAULT_PH_AREA_CODES,
+    });
+    expect(cInMob.direction).toBe('INBOUND');
+    expect(cInMob.destinationType).toBe('MOBILE');
+    expect(cInMob.normalizedDigits).toBe('09151058860');
+
+    // 4. Live inbound call from Metro Manila landline (163 chars)
+    const sampleInboundLocal =
+      ' 02/04 13:19:58  0000:03:33 T1           0287141420 4216           A T3                                    010   0287141420                              G0104351 B';
+    const pInLoc = parseSmdrRecord(sampleInboundLocal, 'auto', new Date('2026-02-04T14:00:00Z'));
+    expect(pInLoc.ok).toBe(true);
+    expect(pInLoc.profileCode).toBe('level2_207');
+    expect(pInLoc.ani).toBe('0287141420');
+    expect(pInLoc.callIdentifier).toBe('G0104351');
+    expect(pInLoc.callSequenceId).toBe('B');
+    const cInLoc = classifyCallLeg({
+      callingParty: pInLoc.callingParty!,
+      calledParty: pInLoc.calledParty!,
+      dialedDigits: pInLoc.dialedDigits ?? null,
+      ani: pInLoc.ani ?? null,
+      dnis: pInLoc.dnis ?? null,
+      completionStatus: pInLoc.completionStatus!,
+      durationSec: pInLoc.durationSec!,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: DEFAULT_PH_AREA_CODES,
+    });
+    expect(cInLoc.direction).toBe('INBOUND');
+    expect(cInLoc.destinationType).toBe('LOCAL');
+    expect(cInLoc.normalizedDigits).toBe('0287141420');
+
+    // 5. Live outbound local calls (164 & 163 chars, Digits Dialed includes caller prefix '8602 89817000')
+    const sampleOutboundLocal1 =
+      ' 02/04 13:26:19  0000:03:12 8602         8602 89817000             A T1                                    010   108602                                  I0104333 A ';
+    const sampleOutboundLocal2 =
+      ' 02/04 13:23:55  0000:00:09 5520         5520 88027001             A T1                                    010   105520                                  I0104123 A';
+    for (const [raw, ext, expectedDigits, callId] of [
+      [sampleOutboundLocal1, '8602', '89817000', 'I0104333'],
+      [sampleOutboundLocal2, '5520', '88027001', 'I0104123'],
+    ] as const) {
+      const p = parseSmdrRecord(raw, 'auto', new Date('2026-02-04T14:00:00Z'));
+      expect(p.ok).toBe(true);
+      expect(p.callingParty).toBe(ext);
+      expect(p.calledParty).toBe('T1');
+      expect(p.callIdentifier).toBe(callId);
+      const c = classifyCallLeg({
+        callingParty: p.callingParty!,
+        calledParty: p.calledParty!,
+        dialedDigits: p.dialedDigits ?? null,
+        ani: p.ani ?? null,
+        completionStatus: p.completionStatus!,
+        durationSec: p.durationSec!,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        areaCodes: DEFAULT_PH_AREA_CODES,
+      });
+      expect(c.direction).toBe('OUTBOUND');
+      expect(c.destinationType).toBe('LOCAL');
+      expect(c.normalizedDigits).toBe(expectedDigits);
+    }
+
+    // 6. Live outbound mobile call (163 chars)
+    const sampleOutboundMobile =
+      ' 02/04 13:26:26  0000:00:02 8012         8012 09551932863          A T3                                    010   108012                                  M0100278 A';
+    const pOutMob = parseSmdrRecord(sampleOutboundMobile, 'level2_207', new Date('2026-02-04T14:00:00Z'));
+    expect(pOutMob.ok).toBe(true);
+    expect(pOutMob.durationSec).toBe(2);
+    expect(pOutMob.callingParty).toBe('8012');
+    expect(pOutMob.calledParty).toBe('T3');
+    expect(pOutMob.callIdentifier).toBe('M0100278');
+    const cOutMob = classifyCallLeg({
+      callingParty: pOutMob.callingParty!,
+      calledParty: pOutMob.calledParty!,
+      dialedDigits: pOutMob.dialedDigits ?? null,
+      ani: pOutMob.ani ?? null,
+      completionStatus: pOutMob.completionStatus!,
+      durationSec: pOutMob.durationSec!,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: DEFAULT_PH_AREA_CODES,
+    });
+    expect(cOutMob.direction).toBe('OUTBOUND');
+    expect(cOutMob.destinationType).toBe('MOBILE');
+    expect(cOutMob.normalizedDigits).toBe('09551932863');
   });
 });
 

@@ -610,7 +610,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
           system_id: '003',
         }),
         encodeFixedWidthRecord('level1_169', {
-          date: '12/06', start_time: '08:15:10', duration: '00:01:45', calling_party: '3003',
+          date: '12/06', start_time: '08:15', duration: '00:01:45', calling_party: '3003',
           time_to_answer: '0004', called_party: 'T001', completion_status: 'A', dialed_digits: '09175551003',
           system_id: '003', call_identifier: 'CEB10001',
         }),
@@ -3680,11 +3680,10 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
         .run(siteId, `Reg PBX ${suffix}`, `R${suffix.slice(-5)}`).lastInsertRowid
     );
     const deptId = Number(
-      db.prepare('INSERT INTO departments (name, code, division, cost_center) VALUES (?, ?, ?, ?)').run(
+      db.prepare('INSERT INTO departments (site_id, name, division) VALUES (?, ?, ?)').run(
+        siteId,
         `Reg Dept ${suffix}`,
-        `RD${suffix.slice(-4)}`,
-        'Ops',
-        `CC-${suffix.slice(-4)}`
+        'Ops'
       ).lastInsertRowid
     );
 
@@ -3707,13 +3706,13 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
     // One assigned employee WITH department, one assigned employee WITHOUT department
     const empWithDeptId = Number(
       db
-        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id) VALUES (?, ?, ?, ?)')
-        .run(`RWD${suffix.slice(-4)}`, 'Dept Employee', 'wd@example.com', deptId).lastInsertRowid
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`RWD${suffix.slice(-4)}`, 'Dept Employee', deptId, siteId).lastInsertRowid
     );
     const empNoDeptId = Number(
       db
-        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id) VALUES (?, ?, ?, NULL)')
-        .run(`RND${suffix.slice(-4)}`, 'Float Employee', 'nd@example.com').lastInsertRowid
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, NULL, ?)')
+        .run(`RND${suffix.slice(-4)}`, 'Float Employee', siteId).lastInsertRowid
     );
     const extWithDeptId = Number(
       db.prepare("INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, 'Dept Ext')").run(pbxId, `81${suffix.slice(-2)}`).lastInsertRowid

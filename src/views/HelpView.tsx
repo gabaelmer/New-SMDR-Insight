@@ -186,11 +186,11 @@ const SMDR_PROFILE_ROWS = [
     code: 'level1_169',
     name: 'Extended Reporting Level 1',
     length: '169 chars',
-    timeRes: 'HH:MM:SS',
+    timeRes: 'HH:MM',
     extensions: '7 chars',
     aniDnis: '20 chars',
     callIds: 'Yes + Network OLI',
-    bestFor: 'Second-resolution timestamps, 20-char ANI/DNIS, and clustered Network OLI.',
+    bestFor: '20-char ANI/DNIS, Standardized Call IDs, and clustered Network OLI.',
   },
   {
     code: 'level2_207',
@@ -200,7 +200,7 @@ const SMDR_PROFILE_ROWS = [
     extensions: '7 chars',
     aniDnis: '20 chars',
     callIds: 'Yes + OLI + Hot-Desk',
-    bestFor: 'Preferred production MiVB profile with Location IDs & External Hot-Desk data.',
+    bestFor: 'Preferred production MiVB profile with second-resolution timestamps, Location IDs & External Hot-Desk data.',
   },
 ];
 

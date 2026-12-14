@@ -19,12 +19,12 @@ import {
   signToken,
   verifyPassword,
 } from '../src/server/auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR } from '../src/server/db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR } from '../src/server/db.ts';
 import { buildReportDataset, escapeCsvCell, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
-import { smdrCollector } from '../src/server/smdr/collector.ts';
+import { appendToDiskSpool, smdrCollector } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
@@ -3836,7 +3836,205 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('supports FK-safe tariff/pattern deletion, site-scoped dashboard trunkGroups, effective-dated rerating, spool rotation, and allUnresolved SMDR reprocess', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    const suffix = `${Date.now()}`;
+    const sysUser = `aud_sys_${suffix}`;
+    const billUser = `aud_bill_${suffix}`;
+    const sysId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Audit Sys', 'as@example.com', 'System Administrator', ?, 1)")
+        .run(sysUser, hashPassword('AuditSys!2026')).lastInsertRowid
+    );
+    const billId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Audit Bill', 'ab@example.com', 'Billing Administrator', ?, 1)")
+        .run(billUser, hashPassword('AuditBill!2026')).lastInsertRowid
+    );
+    const sysToken = signToken({ id: sysId, username: sysUser, fullName: 'Audit Sys', email: 'as@example.com', role: 'System Administrator', departmentId: null });
+    const billToken = signToken({ id: billId, username: billUser, fullName: 'Audit Bill', email: 'ab@example.com', role: 'Billing Administrator', departmentId: null });
+
+    const siteAId = Number(
+      db.prepare("INSERT INTO sites (enterprise_id, site_code, name, home_area_code, timezone) VALUES (1, ?, ?, '02', 'Asia/Manila')").run(`SA-${suffix.slice(-5)}`, `Site A ${suffix}`).lastInsertRowid
+    );
+    const siteBId = Number(
+      db.prepare("INSERT INTO sites (enterprise_id, site_code, name, home_area_code, timezone) VALUES (1, ?, ?, '032', 'Asia/Manila')").run(`SB-${suffix.slice(-5)}`, `Site B ${suffix}`).lastInsertRowid
+    );
+    const pbxAId = Number(
+      db.prepare("INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, parser_profile, collection_enabled) VALUES (?, ?, '10.1.1.10', 1752, ?, 'level2_207', 0)").run(siteAId, `PBX A ${suffix}`, `A${suffix.slice(-4)}`).lastInsertRowid
+    );
+    const pbxBId = Number(
+      db.prepare("INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, parser_profile, collection_enabled) VALUES (?, ?, '10.2.2.20', 1752, ?, 'level2_207', 0)").run(siteBId, `PBX B ${suffix}`, `B${suffix.slice(-4)}`).lastInsertRowid
+    );
+    const tgAId = Number(
+      db.prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type) VALUES (?, 'TGA', 'Site A SIP', 'public')").run(pbxAId).lastInsertRowid
+    );
+    const tgBId = Number(
+      db.prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type) VALUES (?, 'TGB', 'Site B SIP', 'public')").run(pbxBId).lastInsertRowid
+    );
+
+    const planId = Number(
+      db.prepare("INSERT INTO tariff_plans (name, description, currency, is_default, local_calls_free, tax_percent) VALUES (?, 'Temp plan', 'PHP', 0, 1, 12)").run(`Audit Plan ${suffix}`).lastInsertRowid
+    );
+    db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = ? WHERE id = ?').run(planId, pbxAId);
+
+    const rvOldId = Number(
+      db.prepare("INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, effective_to, is_active) VALUES (?, 'Jan Rate', '2026-01-01', '2026-05-31', 1)").run(planId).lastInsertRowid
+    );
+    const rvNewId = Number(
+      db.prepare("INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, effective_to, is_active) VALUES (?, 'Jun Rate', '2026-06-01', NULL, 1)").run(planId).lastInsertRowid
+    );
+    const patOldId = Number(
+      db.prepare(
+        `INSERT INTO digit_patterns (
+          rate_version_id, rate_name, call_type, pattern, priority,
+          initial_charge_centavos, initial_interval_sec, subsequent_charge_centavos, subsequent_interval_sec,
+          subscriber_markup_pct, min_duration_sec, connection_fee_centavos, rounding_mode, time_band, tax_percent, enabled
+        ) VALUES (?, 'Old NDD', 'NDD', '^0[2-8]', 20, 300, 60, 300, 60, 0, 0, 0, 'ceil', 'all', 12, 1)`
+      ).run(rvOldId).lastInsertRowid
+    );
+    const patNewId = Number(
+      db.prepare(
+        `INSERT INTO digit_patterns (
+          rate_version_id, rate_name, call_type, pattern, priority,
+          initial_charge_centavos, initial_interval_sec, subsequent_charge_centavos, subsequent_interval_sec,
+          subscriber_markup_pct, min_duration_sec, connection_fee_centavos, rounding_mode, time_band, tax_percent, enabled
+        ) VALUES (?, 'New NDD', 'NDD', '^0[2-8]', 20, 800, 60, 800, 60, 0, 0, 0, 'ceil', 'all', 12, 1)`
+      ).run(rvNewId).lastInsertRowid
+    );
+
+    const callUnratedJanId = Number(
+      db.prepare(
+        `INSERT INTO logical_calls (
+          correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+          direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits, normalized_number
+        ) VALUES (?, ?, ?, '2026-03-15T10:00:00Z', '2026-03-15T10:01:00Z', 60, 60, 'OUTBOUND', 'NDD', 'ANSWERED', 'UNRATED', '1001', 'T1', '0325551234', '0325551234')`
+      ).run(`aud-jan-${suffix}`, pbxAId, siteAId).lastInsertRowid
+    );
+    const callRatedOtherId = Number(
+      db.prepare(
+        `INSERT INTO logical_calls (
+          correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+          direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits, normalized_number,
+          base_cost_centavos, subscriber_charge_centavos, tax_centavos
+        ) VALUES (?, ?, ?, '2026-07-15T10:00:00Z', '2026-07-15T10:01:00Z', 60, 60, 'OUTBOUND', 'NDD', 'ANSWERED', 'RATED', '1002', 'T1', '0325559999', '0325559999', 999, 999, 120)`
+      ).run(`aud-jul-${suffix}`, pbxAId, siteAId).lastInsertRowid
+    );
+
+    const rawErrRes = db
+      .prepare("INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, parse_status) VALUES (?, 'tcp', ?, ?, 'quarantined')")
+      .run(pbxAId, encodeFixedWidthRecord('level2_207', {
+        date: '03/15', start_time: '11:00:00', duration: '00:00:45', calling_party: '1001',
+        time_to_answer: '0002', called_party: '1002', dialed_digits: '1002', completion_status: 'I',
+      }), 207);
+    const rawErrId = Number(rawErrRes.lastInsertRowid);
+    const rawErrText = (db.prepare('SELECT raw_text FROM raw_smdr_records WHERE id = ?').get(rawErrId) as { raw_text: string }).raw_text;
+    const parseErrId = Number(
+      db.prepare("INSERT INTO smdr_parse_errors (raw_record_id, pbx_id, error_code, error_message, raw_text, record_length, resolved) VALUES (?, ?, 'TEST_ERR', 'Synthetic error', ?, ?, 0)")
+        .run(rawErrId, pbxAId, rawErrText, rawErrText.length).lastInsertRowid
+    );
+
+    const spoolBase = path.join(SPOOL_DIR, `pbx_${pbxAId}.spool`);
+    const spoolRot = `${spoolBase}.1`;
+
+    try {
+      // 1. Dashboard trunkGroups is scoped by siteId
+      const dashA = await fetch(`${baseUrl}/dashboard/summary?siteId=${siteAId}`, {
+        headers: { Authorization: `Bearer ${sysToken}` },
+      }).then((r) => r.json() as Promise<{ trunkGroups: Array<{ id: number }> }>);
+      expect(dashA.trunkGroups.some((g) => g.id === tgAId)).toBe(true);
+      expect(dashA.trunkGroups.some((g) => g.id === tgBId)).toBe(false);
+
+      // 2. /rating/rerate respects BOTH onlyUnrated AND callIds and picks Jan rate version (300 centavos) for March call
+      const rerateRes = await fetch(`${baseUrl}/rating/rerate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callIds: [callUnratedJanId, callRatedOtherId], onlyUnrated: true }),
+      });
+      expect(rerateRes.status).toBe(200);
+      const rerateJson = (await rerateRes.json()) as { rerated: number };
+      expect(rerateJson.rerated).toBe(1);
+      const janAfter = db.prepare('SELECT billing_status, base_cost_centavos FROM logical_calls WHERE id = ?').get(callUnratedJanId) as {
+        billing_status: string;
+        base_cost_centavos: number;
+      };
+      expect(janAfter.billing_status).toBe('RATED');
+      expect(janAfter.base_cost_centavos).toBe(300);
+      const julUnchanged = db.prepare('SELECT base_cost_centavos FROM logical_calls WHERE id = ?').get(callRatedOtherId) as {
+        base_cost_centavos: number;
+      };
+      expect(julUnchanged.base_cost_centavos).toBe(999);
+
+      // 3. Delete pattern referenced by call_charges and then delete tariff plan referenced by rate_version/digit_pattern -> succeeds (200)
+      const delPatRes = await fetch(`${baseUrl}/tariffs/patterns/${patOldId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${billToken}` },
+      });
+      expect(delPatRes.status).toBe(200);
+      // Create another charge pointing to patNewId and verify deleting the whole tariff plan does not hit FK constraint
+      db.prepare("INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json) VALUES (?, ?, ?, ?, 800, 800, 96, '{}')")
+        .run(callRatedOtherId, planId, rvNewId, patNewId);
+      const delPlanRes = await fetch(`${baseUrl}/tariffs/plans/${planId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${billToken}` },
+      });
+      expect(delPlanRes.status).toBe(200);
+
+      // 4. GET /smdr/errors includes totalUnresolved and POST /smdr/reprocess supports { allUnresolved: true }
+      const errList = await fetch(`${baseUrl}/smdr/errors`, {
+        headers: { Authorization: `Bearer ${sysToken}` },
+      }).then((r) => r.json() as Promise<{ totalUnresolved: number }>);
+      expect(errList.totalUnresolved).toBeGreaterThanOrEqual(1);
+
+      const reprocessAllRes = await fetch(`${baseUrl}/smdr/reprocess`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allUnresolved: true, overrideProfileCode: 'auto' }),
+      });
+      expect(reprocessAllRes.status).toBe(200);
+      const reprocessJson = (await reprocessAllRes.json()) as { resolved: number };
+      expect(reprocessJson.resolved).toBeGreaterThanOrEqual(1);
+      const errRowAfter = db.prepare('SELECT resolved FROM smdr_parse_errors WHERE id = ?').get(parseErrId) as { resolved: number };
+      expect(errRowAfter.resolved).toBe(1);
+
+      // 5. appendToDiskSpool rotates spool file cleanly when threshold is exceeded
+      fs.rmSync(spoolBase, { force: true });
+      fs.rmSync(spoolRot, { force: true });
+      appendToDiskSpool(pbxAId, 'FIRST_LINE_1234567890', 120);
+      appendToDiskSpool(pbxAId, 'SECOND_LINE_1234567890', 120);
+      appendToDiskSpool(pbxAId, 'THIRD_LINE_1234567890', 120);
+      expect(fs.existsSync(spoolRot)).toBe(true);
+      expect(fs.existsSync(spoolBase)).toBe(true);
+    } finally {
+      fs.rmSync(spoolBase, { force: true });
+      fs.rmSync(spoolRot, { force: true });
+      db.prepare('DELETE FROM call_charges WHERE logical_call_id IN (?, ?)').run(callUnratedJanId, callRatedOtherId);
+      db.prepare('DELETE FROM call_legs WHERE pbx_id IN (?, ?)').run(pbxAId, pbxBId);
+      db.prepare('DELETE FROM logical_calls WHERE pbx_id IN (?, ?)').run(pbxAId, pbxBId);
+      db.prepare('DELETE FROM smdr_parse_errors WHERE id = ?').run(parseErrId);
+      db.prepare('DELETE FROM raw_smdr_records WHERE pbx_id IN (?, ?)').run(pbxAId, pbxBId);
+      db.prepare('DELETE FROM trunk_groups WHERE id IN (?, ?)').run(tgAId, tgBId);
+      db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(planId);
+      db.prepare('DELETE FROM audit_logs WHERE username IN (?, ?)').run(sysUser, billUser);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(sysId, billId);
+      db.prepare('DELETE FROM pbx_systems WHERE id IN (?, ?)').run(pbxAId, pbxBId);
+      db.prepare('DELETE FROM sites WHERE id IN (?, ?)').run(siteAId, siteBId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
+
 
 
 

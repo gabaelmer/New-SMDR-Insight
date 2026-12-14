@@ -133,6 +133,28 @@ describe('Brand-New Production Install Clean Seeding', () => {
         'Content-Type': 'application/json',
       };
 
+      const emptyDash = (await (await fetch(`${baseUrl}/dashboard/summary`, { headers })).json()) as {
+        kpis: {
+          totalCalls: number;
+          outboundCalls: number;
+          inboundCalls: number;
+          internalCalls: number;
+          unansweredCalls: number;
+          unratedCalls: number;
+          totalDurationSec: number;
+        };
+      };
+      expect(emptyDash.kpis.totalCalls).toBe(0);
+      expect(emptyDash.kpis.outboundCalls).toBe(0);
+      expect(emptyDash.kpis.inboundCalls).toBe(0);
+      expect(emptyDash.kpis.internalCalls).toBe(0);
+      expect(emptyDash.kpis.unansweredCalls).toBe(0);
+      expect(emptyDash.kpis.unratedCalls).toBe(0);
+      expect(emptyDash.kpis.totalDurationSec).toBe(0);
+
+      const emptyOverviewRes = await fetch(`${baseUrl}/admin/overview`, { headers });
+      expect(emptyOverviewRes.status).toBe(200);
+
       const orgEmpty = (await (await fetch(`${baseUrl}/organization`, { headers })).json()) as {
         sites: Array<{ id: number }>;
         departments: unknown[];

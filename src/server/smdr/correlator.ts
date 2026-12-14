@@ -547,7 +547,7 @@ export function processAndCorrelateParsedLeg(params: {
       parsed.accountCode ?? null,
       parsed.systemId ?? null,
       parsed.ani ?? null,
-      parsed.dnis ?? null,
+      effectiveDnis ?? null,
       parsed.callIdentifier ?? null,
       parsed.callSequenceId ?? null,
       parsed.associatedCallId ?? null,

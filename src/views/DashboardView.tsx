@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Play, RefreshCw, Server, XCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { EChartPanel } from '../components/EChartPanel.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { getAccentHex } from '../lib/theme.ts';
@@ -95,8 +95,10 @@ export function DashboardView({
   const [simRunning, setSimRunning] = useState(false);
   const [simNotice, setSimNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const loadSeqRef = useRef(0);
 
   async function loadDashboard() {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -107,11 +109,15 @@ export function DashboardView({
       if (endDate) qs.set('endDate', endDate);
       const query = qs.toString() ? `?${qs.toString()}` : '';
       const res = await apiFetch<DashboardData>(`/api/v1/dashboard/summary${query}`);
+      if (seq !== loadSeqRef.current) return;
       setData(res);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load dashboard summary');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 

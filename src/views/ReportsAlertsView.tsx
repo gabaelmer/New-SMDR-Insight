@@ -1985,7 +1985,7 @@ export function ReportsAlertsView({
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Scheduled reports</h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Delivered by email through your SMTP server
+                  Automated report schedule definitions &amp; recipient distribution lists
                 </p>
               </div>
               {canManageSchedules && (

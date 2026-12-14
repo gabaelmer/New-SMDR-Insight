@@ -894,11 +894,11 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     .prepare(
       `SELECT ${groupMeta.sqlExpr} as group_key,
               COUNT(*) as total_calls,
-              SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END) as answered_calls,
-              SUM(lc.total_duration_sec) as total_sec,
-              SUM(lc.base_cost_centavos) as base_c,
-              SUM(lc.subscriber_charge_centavos) as sub_c,
-              SUM(lc.tax_centavos) as tax_c
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
+              COALESCE(SUM(lc.total_duration_sec), 0) as total_sec,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as base_c,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as sub_c,
+              COALESCE(SUM(lc.tax_centavos), 0) as tax_c
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        LEFT JOIN sites s ON s.id = lc.site_id

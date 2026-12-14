@@ -21,9 +21,28 @@ interface PbxRow {
   max_reconnect_sec: number;
 }
 
-export function appendToDiskSpool(pbxId: number, rawLine: string): void {
-  const safeFile = path.join(SPOOL_DIR, `pbx_${pbxId}.spool`);
+export const MAX_SPOOL_BYTES = 25 * 1024 * 1024;
+
+export function appendToDiskSpool(
+  pbxId: number,
+  rawLine: string,
+  maxBytes: number = MAX_SPOOL_BYTES
+): void {
+  const safeId = Math.trunc(Number(pbxId));
+  if (!Number.isFinite(safeId) || safeId <= 0) return;
+  const safeFile = path.join(SPOOL_DIR, `pbx_${safeId}.spool`);
   const entry = JSON.stringify({ ts: new Date().toISOString(), raw: rawLine }) + '\n';
+  const entryBytes = Buffer.byteLength(entry, 'utf8');
+  const st = fs.statSync(safeFile, { throwIfNoEntry: false });
+  if (st && st.isFile() && st.size > 0 && st.size + entryBytes > maxBytes) {
+    const rotated = `${safeFile}.1`;
+    try {
+      if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
+      fs.renameSync(safeFile, rotated);
+    } catch {
+      // Fallback: continue appending if rotation fails under contention
+    }
+  }
   fs.appendFileSync(safeFile, entry, 'utf8');
 }
 
@@ -295,8 +314,15 @@ class SmdrCollectorManager {
     const conn = this.connections.get(pbxId);
     if (!conn) return;
     conn.stopped = true;
-    if (conn.timer) clearTimeout(conn.timer);
-    if (conn.socket) conn.socket.destroy();
+    if (conn.timer) {
+      clearTimeout(conn.timer);
+      conn.timer = null;
+    }
+    if (conn.socket) {
+      conn.socket.removeAllListeners();
+      conn.socket.destroy();
+      conn.socket = null;
+    }
     this.connections.delete(pbxId);
     if (db.open) {
       db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
@@ -323,6 +349,10 @@ class SmdrCollectorManager {
     this.connections.set(pbxId, state);
 
     const openSocket = () => {
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
       if (state.stopped || !db.open) return;
       const latest = db
         .prepare('SELECT ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec FROM pbx_systems WHERE id = ?')
@@ -332,10 +362,17 @@ class SmdrCollectorManager {
         return;
       }
 
+      if (state.socket) {
+        state.socket.removeAllListeners();
+        state.socket.destroy();
+        state.socket = null;
+      }
+
       const socket = new net.Socket();
       socket.setKeepAlive(true, 30000);
       state.socket = socket;
       state.buffer = '';
+      let reconnectScheduled = false;
 
       socket.on('connect', () => {
         if (state.stopped || !db.open) {
@@ -370,7 +407,12 @@ class SmdrCollectorManager {
       });
 
       const scheduleReconnect = (reason: string) => {
-        if (state.stopped || !db.open) return;
+        if (reconnectScheduled || state.stopped || !db.open) return;
+        reconnectScheduled = true;
+        if (state.timer) {
+          clearTimeout(state.timer);
+          state.timer = null;
+        }
         db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
         db.prepare(
           'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
@@ -390,10 +432,8 @@ class SmdrCollectorManager {
         scheduleReconnect(`Socket error: ${err.message}`);
       });
 
-      socket.on('close', (hadError) => {
-        if (!hadError && !state.stopped) {
-          scheduleReconnect('Remote MiVB SMDR TCP socket closed.');
-        }
+      socket.on('close', () => {
+        scheduleReconnect('Remote MiVB SMDR TCP socket closed.');
       });
 
       socket.connect(latest.smdr_port, latest.ip_address);

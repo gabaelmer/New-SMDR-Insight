@@ -93,6 +93,7 @@ export function SmdrInspectorView({
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>('raw');
   const [errors, setErrors] = useState<QuarantineError[]>([]);
+  const [totalUnresolved, setTotalUnresolved] = useState(0);
   const [rawRecords, setRawRecords] = useState<RawRecord[]>([]);
   const [profiles, setProfiles] = useState<ProfileSpec[]>([]);
   const [controllers, setControllers] = useState<ControllerOption[]>([]);
@@ -121,11 +122,16 @@ export function SmdrInspectorView({
     setErrorMsg('');
     try {
       const [errRes, profRes, pbxRes] = await Promise.all([
-        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[] }>('/api/v1/smdr/errors'),
+        apiFetch<{ errors: QuarantineError[]; totalUnresolved?: number; rawRecords: RawRecord[] }>('/api/v1/smdr/errors'),
         apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
         apiFetch<{ controllers: ControllerOption[] }>('/api/v1/pbx'),
       ]);
       setErrors(errRes.errors);
+      setTotalUnresolved(
+        typeof errRes.totalUnresolved === 'number'
+          ? errRes.totalUnresolved
+          : errRes.errors.filter((e) => !e.resolved).length
+      );
       setRawRecords(errRes.rawRecords);
       setProfiles(profRes.profiles);
       setControllers(pbxRes.controllers);
@@ -302,16 +308,15 @@ export function SmdrInspectorView({
   }
 
   async function handleReprocessAll() {
-    const openIds = errors.filter((e) => !e.resolved).map((e) => e.id);
-    if (openIds.length === 0) return;
+    if (unresolvedCount === 0) return;
     setNotice('');
     setErrorMsg('');
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
-        body: JSON.stringify({ errorIds: openIds, overrideProfileCode: reprocessProfile }),
+        body: JSON.stringify({ allUnresolved: true, overrideProfileCode: reprocessProfile }),
       });
-      setNotice(`Batch reprocessed ${openIds.length} quarantined records: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      setNotice(`Batch reprocessed ${unresolvedCount} quarantined records: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       loadData();
       onAlertsChanged?.();
     } catch (err) {
@@ -354,7 +359,7 @@ export function SmdrInspectorView({
     );
   }
 
-  const unresolvedCount = errors.filter((e) => !e.resolved).length;
+  const unresolvedCount = Math.max(totalUnresolved, errors.filter((e) => !e.resolved).length);
 
   return (
     <div className="space-y-5">

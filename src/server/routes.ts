@@ -651,11 +651,11 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   const kpis = db
     .prepare(
       `SELECT COUNT(*) as totalCalls,
-              SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END) as outboundCalls,
-              SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END) as inboundCalls,
-              SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END) as internalCalls,
-              SUM(CASE WHEN outcome != 'ANSWERED' THEN 1 ELSE 0 END) as unansweredCalls,
-              SUM(CASE WHEN billing_status = 'UNRATED' THEN 1 ELSE 0 END) as unratedCalls,
+              COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outboundCalls,
+              COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inboundCalls,
+              COALESCE(SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internalCalls,
+              COALESCE(SUM(CASE WHEN outcome != 'ANSWERED' THEN 1 ELSE 0 END), 0) as unansweredCalls,
+              COALESCE(SUM(CASE WHEN billing_status = 'UNRATED' THEN 1 ELSE 0 END), 0) as unratedCalls,
               COALESCE(SUM(total_duration_sec), 0) as totalDurationSec,
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(subscriber_charge_centavos), 0) as subscriberChargeCentavos,
@@ -677,9 +677,9 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   const byHour = db
     .prepare(
       `SELECT substr(started_at, 12, 2) as hour,
-              SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END) as outbound,
-              SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END) as inbound,
-              SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END) as internal,
+              COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outbound,
+              COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inbound,
+              COALESCE(SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internal,
               COALESCE(SUM(subscriber_charge_centavos), 0) as costCentavos
        FROM logical_calls WHERE ${whereSql}
        GROUP BY substr(started_at, 12, 2)
@@ -690,9 +690,9 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   const byDay = db
     .prepare(
       `SELECT substr(started_at, 1, 10) as date,
-              SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END) as outbound,
-              SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END) as inbound,
-              SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END) as internal,
+              COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outbound,
+              COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inbound,
+              COALESCE(SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internal,
               COALESCE(SUM(subscriber_charge_centavos), 0) as chargeCentavos
        FROM logical_calls WHERE ${whereSql}
        GROUP BY substr(started_at, 1, 10)
@@ -711,6 +711,8 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     )
     .all(...params);
 
+  const trunkGroupWhere = siteId ? 'WHERE tg.pbx_id IN (SELECT id FROM pbx_systems WHERE site_id = ?)' : '';
+  const trunkGroupParams = siteId ? [...params, siteId] : params;
   const trunkGroups = db
     .prepare(
       `SELECT tg.id, tg.group_code as groupCode, tg.name, tg.trunk_type as trunkType,
@@ -721,10 +723,11 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
        FROM trunk_groups tg
        LEFT JOIN logical_calls lc ON lc.trunk_group_id = tg.id
          AND ${whereSql.replace(/\b(site_id|started_at|department_id)\b/g, 'lc.$1')}
+       ${trunkGroupWhere}
        GROUP BY tg.id
        ORDER BY calls DESC, tg.id ASC`
     )
-    .all(...params);
+    .all(...trunkGroupParams);
 
   const topExtensions = db
     .prepare(
@@ -1989,7 +1992,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
   }
 
   let callsSql =
-    `SELECT lc.id, lc.pbx_id, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
+    `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
             lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id, bp.status as period_status
      FROM logical_calls lc
      LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -2000,19 +2003,19 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
            AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
            AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
        )`;
+  const queryParams: unknown[] = [];
   if (parsed.data.onlyUnrated) {
     callsSql += " AND lc.billing_status = 'UNRATED'";
-  } else if (parsed.data.callIds && parsed.data.callIds.length > 0) {
+  }
+  if (parsed.data.callIds && parsed.data.callIds.length > 0) {
     callsSql += ` AND lc.id IN (${parsed.data.callIds.map(() => '?').join(',')})`;
+    queryParams.push(...parsed.data.callIds);
   }
 
-  const calls = (
-    parsed.data.callIds && !parsed.data.onlyUnrated && parsed.data.callIds.length > 0
-      ? db.prepare(callsSql).all(...parsed.data.callIds)
-      : db.prepare(callsSql).all()
-  ) as Array<{
+  const calls = db.prepare(callsSql).all(...queryParams) as Array<{
     id: number;
     pbx_id: number;
+    started_at: string;
     direction: string;
     destination_type: string;
     outcome: string;
@@ -2042,9 +2045,20 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
         .get(planId) as { local_calls_free: number } | undefined;
       const localCallsFree = planRow ? Boolean(planRow.local_calls_free) : true;
 
-      const rv = db
-        .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
-        .get(planId) as { id: number } | undefined;
+      const callDate = c.started_at.slice(0, 10);
+      const rv =
+        (db
+          .prepare(
+            `SELECT id FROM rate_versions
+             WHERE tariff_plan_id = ? AND is_active = 1
+               AND effective_from <= ?
+               AND (effective_to IS NULL OR effective_to >= ?)
+             ORDER BY effective_from DESC LIMIT 1`
+          )
+          .get(planId, callDate, callDate) as { id: number } | undefined) ??
+        (db
+          .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
+          .get(planId) as { id: number } | undefined);
       if (!rv) continue;
 
       const rawPatterns = db
@@ -2624,6 +2638,9 @@ apiRouter.get('/smdr/errors', requireAuth, (_req, res) => {
        ORDER BY e.resolved ASC, e.id DESC LIMIT 100`
     )
     .all();
+  const totalUnresolved = (
+    db.prepare('SELECT COUNT(*) as c FROM smdr_parse_errors WHERE resolved = 0').get() as { c: number }
+  ).c;
   const rawRecords = db
     .prepare(
       `SELECT r.*, p.name as pbx_name
@@ -2631,7 +2648,7 @@ apiRouter.get('/smdr/errors', requireAuth, (_req, res) => {
        ORDER BY r.id DESC LIMIT 60`
     )
     .all();
-  res.json({ errors, rawRecords });
+  res.json({ errors, totalUnresolved, rawRecords });
 });
 
 apiRouter.get('/smdr/stream', requireAuth, (req, res) => {
@@ -2706,8 +2723,8 @@ apiRouter.get('/smdr/stream', requireAuth, (req, res) => {
   const collectorSummary = db
     .prepare(
       `SELECT COUNT(*) as total,
-              SUM(CASE WHEN collection_enabled = 1 THEN 1 ELSE 0 END) as enabled,
-              SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END) as connected
+              COALESCE(SUM(CASE WHEN collection_enabled = 1 THEN 1 ELSE 0 END), 0) as enabled,
+              COALESCE(SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END), 0) as connected
        FROM pbx_systems`
     )
     .get() as { total: number; enabled: number; connected: number };
@@ -2770,11 +2787,12 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
 
 apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    errorIds: z.array(z.number().int().positive()).min(1),
+    errorIds: z.array(z.number().int().positive()).min(1).optional(),
+    allUnresolved: z.boolean().optional(),
     overrideProfileCode: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
+  if (!parsed.success || (!parsed.data.allUnresolved && (!parsed.data.errorIds || parsed.data.errorIds.length === 0))) {
     res.status(400).json({ error: 'Invalid reprocess payload' });
     return;
   }
@@ -2782,8 +2800,16 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
     res.status(400).json({ error: `Unsupported override profile "${parsed.data.overrideProfileCode}".` });
     return;
   }
-  const result = reprocessQuarantinedRecords(parsed.data.errorIds, parsed.data.overrideProfileCode);
-  logAudit(req.user!.username, 'REPROCESS_SMDR', 'smdr_parse_errors', null, `Reprocessed ${parsed.data.errorIds.length} records: ${result.resolved} resolved`);
+  const targetIds =
+    parsed.data.errorIds && parsed.data.errorIds.length > 0
+      ? parsed.data.errorIds
+      : (
+          db.prepare('SELECT id FROM smdr_parse_errors WHERE resolved = 0 ORDER BY id ASC').all() as Array<{
+            id: number;
+          }>
+        ).map((row) => row.id);
+  const result = reprocessQuarantinedRecords(targetIds, parsed.data.overrideProfileCode);
+  logAudit(req.user!.username, 'REPROCESS_SMDR', 'smdr_parse_errors', null, `Reprocessed ${targetIds.length} records: ${result.resolved} resolved`);
   res.json(result);
 });
 
@@ -2959,7 +2985,19 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
   db.transaction(() => {
     db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = NULL WHERE default_tariff_plan_id = ?').run(id);
     db.prepare('UPDATE trunk_groups SET tariff_plan_id = NULL WHERE tariff_plan_id = ?').run(id);
-    db.prepare('UPDATE call_charges SET tariff_plan_id = NULL WHERE tariff_plan_id = ?').run(id);
+    db.prepare(
+      `UPDATE call_charges
+       SET tariff_plan_id = CASE WHEN tariff_plan_id = ? THEN NULL ELSE tariff_plan_id END,
+           rate_version_id = CASE WHEN rate_version_id IN (SELECT id FROM rate_versions WHERE tariff_plan_id = ?) THEN NULL ELSE rate_version_id END,
+           digit_pattern_id = CASE WHEN digit_pattern_id IN (
+             SELECT dp.id FROM digit_patterns dp JOIN rate_versions rv ON rv.id = dp.rate_version_id WHERE rv.tariff_plan_id = ?
+           ) THEN NULL ELSE digit_pattern_id END
+       WHERE tariff_plan_id = ?
+          OR rate_version_id IN (SELECT id FROM rate_versions WHERE tariff_plan_id = ?)
+          OR digit_pattern_id IN (
+            SELECT dp.id FROM digit_patterns dp JOIN rate_versions rv ON rv.id = dp.rate_version_id WHERE rv.tariff_plan_id = ?
+          )`
+    ).run(id, id, id, id, id, id);
     db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(id);
   })();
   logAudit(req.user!.username, 'DELETE_TARIFF_PLAN', 'tariff_plans', id, `Deleted tariff plan ${plan.name}`);
@@ -3710,7 +3748,7 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
               d.division as division,
               MAX(cc.code) as costCenterCode,
               COUNT(lc.id) as totalCalls,
-              SUM(CASE WHEN lc.billing_status = 'RATED' THEN 1 ELSE 0 END) as billableCalls,
+              COALESCE(SUM(CASE WHEN lc.billing_status = 'RATED' THEN 1 ELSE 0 END), 0) as billableCalls,
               COALESCE(SUM(CASE WHEN lc.billing_status = 'RATED' THEN lc.billable_duration_sec ELSE 0 END), 0) as durationSec,
               COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
               COALESCE(SUM(lc.base_cost_centavos), 0) as baseCostCentavos,
@@ -3999,7 +4037,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
   }
 
   const callsSql = periodRow
-    ? `SELECT lc.id, lc.pbx_id, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
+    ? `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
               lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -4013,7 +4051,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
          AND lc.billing_status = 'RATED'
          AND lc.destination_type = ?
          AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))`
-    : `SELECT lc.id, lc.pbx_id, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
+    : `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
               lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -4034,6 +4072,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
   ) as Array<{
     id: number;
     pbx_id: number;
+    started_at: string;
     direction: string;
     destination_type: string;
     outcome: string;
@@ -4072,9 +4111,20 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
         .get(planId) as { local_calls_free: number } | undefined;
       const localCallsFree = planRow ? Boolean(planRow.local_calls_free) : true;
 
-      const rv = db
-        .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
-        .get(planId) as { id: number } | undefined;
+      const callDate = c.started_at.slice(0, 10);
+      const rv =
+        (db
+          .prepare(
+            `SELECT id FROM rate_versions
+             WHERE tariff_plan_id = ? AND is_active = 1
+               AND effective_from <= ?
+               AND (effective_to IS NULL OR effective_to >= ?)
+             ORDER BY effective_from DESC LIMIT 1`
+          )
+          .get(planId, callDate, callDate) as { id: number } | undefined) ??
+        (db
+          .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
+          .get(planId) as { id: number } | undefined);
       if (!rv) continue;
 
       const rawPatterns = db
@@ -4836,6 +4886,12 @@ apiRouter.delete('/organization/trunks/:id', requireAuth, requireRole('System Ad
            SELECT lc.id FROM logical_calls lc
            LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
            WHERE COALESCE(bp.status, 'open') = 'open'
+             AND NOT EXISTS (
+               SELECT 1 FROM billing_periods bp_lock
+               WHERE bp_lock.status = 'locked'
+                 AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                 AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+             )
          )`
     ).run(existing.pbx_id, existing.trunk_identifier.trim().toUpperCase());
     db.prepare('DELETE FROM trunks WHERE id = ?').run(id);
@@ -6190,8 +6246,8 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
   const pbxStats = db
     .prepare(
       `SELECT COUNT(*) as total,
-              SUM(CASE WHEN collection_enabled = 1 THEN 1 ELSE 0 END) as enabled,
-              SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END) as connected
+              COALESCE(SUM(CASE WHEN collection_enabled = 1 THEN 1 ELSE 0 END), 0) as enabled,
+              COALESCE(SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END), 0) as connected
        FROM pbx_systems`
     )
     .get() as { total: number; enabled: number; connected: number };
@@ -6203,7 +6259,7 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
     )
     .get() as { rawCount: number; unresolvedErrors: number };
   const schedStats = db
-    .prepare('SELECT COUNT(*) as total, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) as active FROM report_schedules')
+    .prepare('SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0) as active FROM report_schedules')
     .get() as { total: number; active: number };
   const simStatus = getSimulatorStatus();
   const dbSizeBytes = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).size : 0;
@@ -6560,8 +6616,8 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
   const pbxStats = db
     .prepare(
       `SELECT COUNT(*) as total,
-              SUM(CASE WHEN collection_enabled = 1 THEN 1 ELSE 0 END) as enabled,
-              SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END) as connected
+              COALESCE(SUM(CASE WHEN collection_enabled = 1 THEN 1 ELSE 0 END), 0) as enabled,
+              COALESCE(SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END), 0) as connected
        FROM pbx_systems`
     )
     .get() as { total: number; enabled: number; connected: number };

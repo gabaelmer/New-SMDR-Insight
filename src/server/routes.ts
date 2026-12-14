@@ -654,6 +654,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outboundCalls,
               COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inboundCalls,
               COALESCE(SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internalCalls,
+              COALESCE(SUM(CASE WHEN outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answeredCalls,
               COALESCE(SUM(CASE WHEN outcome != 'ANSWERED' THEN 1 ELSE 0 END), 0) as unansweredCalls,
               COALESCE(SUM(CASE WHEN billing_status = 'UNRATED' THEN 1 ELSE 0 END), 0) as unratedCalls,
               COALESCE(SUM(total_duration_sec), 0) as totalDurationSec,
@@ -664,52 +665,128 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     )
     .get(...params) as Record<string, number>;
 
+  const totalCallsNum = Number(kpis.totalCalls ?? 0);
+  const answeredCallsNum = Number(kpis.answeredCalls ?? 0);
+  const asrPct = totalCallsNum > 0 ? Math.round((answeredCallsNum / totalCallsNum) * 1000) / 10 : 0;
+  const avgCallCostCentavos = totalCallsNum > 0 ? Math.round(Number(kpis.subscriberChargeCentavos ?? 0) / totalCallsNum) : 0;
+  const avgDurationSec = totalCallsNum > 0 ? Math.round(Number(kpis.totalDurationSec ?? 0) / totalCallsNum) : 0;
+  kpis.asrPct = asrPct;
+  kpis.avgCallCostCentavos = avgCallCostCentavos;
+  kpis.avgDurationSec = avgDurationSec;
+
   const byDestination = db
     .prepare(
       `SELECT destination_type as name, COUNT(*) as count,
+              COALESCE(SUM(total_duration_sec), 0) as durationSec,
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
-              COALESCE(SUM(subscriber_charge_centavos), 0) as subscriberChargeCentavos
+              COALESCE(SUM(subscriber_charge_centavos), 0) as subscriberChargeCentavos,
+              COALESCE(SUM(tax_centavos), 0) as taxCentavos
        FROM logical_calls WHERE ${whereSql}
-       GROUP BY destination_type ORDER BY subscriberChargeCentavos DESC`
+       GROUP BY destination_type ORDER BY subscriberChargeCentavos DESC, count DESC`
     )
     .all(...params);
 
-  const byHour = db
+  const rawByHour = db
     .prepare(
       `SELECT substr(started_at, 12, 2) as hour,
+              COUNT(*) as totalCalls,
               COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outbound,
               COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inbound,
               COALESCE(SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internal,
+              COALESCE(SUM(CASE WHEN outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered,
+              COUNT(DISTINCT NULLIF(TRIM(extension_number), '')) as activeExtensions,
+              COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(subscriber_charge_centavos), 0) as costCentavos
        FROM logical_calls WHERE ${whereSql}
        GROUP BY substr(started_at, 12, 2)
        ORDER BY hour ASC`
     )
-    .all(...params);
+    .all(...params) as Array<{
+    hour: string;
+    totalCalls: number;
+    outbound: number;
+    inbound: number;
+    internal: number;
+    answered: number;
+    activeExtensions: number;
+    baseCostCentavos: number;
+    costCentavos: number;
+  }>;
 
-  const byDay = db
+  const byHour = rawByHour.map((row, idx, arr) => {
+    const start = Math.max(0, idx - 1);
+    const slice = arr.slice(start, Math.min(arr.length, idx + 2));
+    const baselineCostCentavos = Math.round(
+      slice.reduce((acc, item) => acc + item.costCentavos, 0) / Math.max(1, slice.length)
+    );
+    const baselineCalls = Math.round(
+      slice.reduce((acc, item) => acc + item.totalCalls, 0) / Math.max(1, slice.length)
+    );
+    return { ...row, baselineCostCentavos, baselineCalls };
+  });
+
+  const rawByDay = db
     .prepare(
       `SELECT substr(started_at, 1, 10) as date,
+              COUNT(*) as totalCalls,
               COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outbound,
               COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inbound,
               COALESCE(SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internal,
+              COALESCE(SUM(CASE WHEN outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered,
+              COUNT(DISTINCT NULLIF(TRIM(extension_number), '')) as activeExtensions,
+              COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(subscriber_charge_centavos), 0) as chargeCentavos
        FROM logical_calls WHERE ${whereSql}
        GROUP BY substr(started_at, 1, 10)
        ORDER BY date ASC`
     )
-    .all(...params);
+    .all(...params) as Array<{
+    date: string;
+    totalCalls: number;
+    outbound: number;
+    inbound: number;
+    internal: number;
+    answered: number;
+    activeExtensions: number;
+    baseCostCentavos: number;
+    chargeCentavos: number;
+  }>;
+
+  const byDay = rawByDay.map((row, idx, arr) => {
+    const start = Math.max(0, idx - 2);
+    const slice = arr.slice(start, idx + 1);
+    const baselineCentavos = Math.round(
+      slice.reduce((acc, item) => acc + item.chargeCentavos, 0) / Math.max(1, slice.length)
+    );
+    const baselineCalls = Math.round(
+      slice.reduce((acc, item) => acc + item.totalCalls, 0) / Math.max(1, slice.length)
+    );
+    return { ...row, baselineCentavos, baselineCalls };
+  });
 
   const byDepartment = db
     .prepare(
-      `SELECT COALESCE(d.name, 'Unassigned') as name, COUNT(*) as calls,
-              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as chargeCentavos
+      `SELECT d.id as departmentId,
+              COALESCE(d.name, 'Unassigned') as name,
+              COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answeredCalls,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as baseCostCentavos,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as chargeCentavos,
+              COALESCE(SUM(lc.tax_centavos), 0) as taxCentavos
        FROM logical_calls lc
        LEFT JOIN departments d ON d.id = lc.department_id
        WHERE ${whereSql.replace(/\b(site_id|started_at|department_id)\b/g, 'lc.$1')}
-       GROUP BY d.id ORDER BY chargeCentavos DESC`
+       GROUP BY d.id ORDER BY chargeCentavos DESC, calls DESC`
     )
     .all(...params);
+
+  const deptRuleRow = db
+    .prepare("SELECT threshold_value, enabled FROM alert_rules WHERE rule_type = 'dept_spend_limit' LIMIT 1")
+    .get() as { threshold_value: number; enabled: number } | undefined;
+  const deptSpendLimitCentavos =
+    deptRuleRow && deptRuleRow.enabled && deptRuleRow.threshold_value > 0
+      ? Number(deptRuleRow.threshold_value)
+      : null;
 
   const trunkGroupWhere = siteId ? 'WHERE tg.pbx_id IN (SELECT id FROM pbx_systems WHERE site_id = ?)' : '';
   const trunkGroupParams = siteId ? [...params, siteId] : params;
@@ -756,7 +833,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   const controllers = db
     .prepare(
       `SELECT p.id, p.name, s.name as siteName, p.ip_address as ipAddress, p.smdr_port as smdrPort,
-              p.status, p.parser_profile as parserProfile,
+              p.status, p.collection_enabled as enabled, p.parser_profile as parserProfile,
               (SELECT r.detected_profile FROM raw_smdr_records r
                WHERE r.pbx_id = p.id AND r.parse_status = 'parsed' AND r.detected_profile IS NOT NULL
                ORDER BY r.id DESC LIMIT 1) as lastDetectedProfile,
@@ -765,7 +842,20 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
        FROM pbx_systems p JOIN sites s ON s.id = p.site_id
        WHERE ${controllersWhere.join(' AND ')}`
     )
-    .all(...controllersParams);
+    .all(...controllersParams) as Array<{
+    id: number;
+    name: string;
+    siteName: string;
+    ipAddress: string;
+    smdrPort: number;
+    status: string;
+    enabled: number;
+    parserProfile: string;
+    lastDetectedProfile?: string | null;
+    recordsReceived: number;
+    errorCount: number;
+    lastRecordAt: string | null;
+  }>;
 
   const quarantineWhere = siteId
     ? 'resolved = 0 AND pbx_id IN (SELECT id FROM pbx_systems WHERE site_id = ?)'
@@ -775,6 +865,25 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
       ? db.prepare(`SELECT COUNT(*) as cnt FROM smdr_parse_errors WHERE ${quarantineWhere}`).get(siteId)
       : db.prepare(`SELECT COUNT(*) as cnt FROM smdr_parse_errors WHERE ${quarantineWhere}`).get()) as { cnt: number }
   ).cnt;
+
+  const rawStatsWhere = siteId ? 'WHERE pbx_id IN (SELECT id FROM pbx_systems WHERE site_id = ?)' : '';
+  const rawStats = (
+    (siteId
+      ? db
+          .prepare(
+            `SELECT COUNT(*) as totalRaw,
+                    COALESCE(SUM(CASE WHEN parse_status = 'parsed' THEN 1 ELSE 0 END), 0) as parsedRaw
+             FROM raw_smdr_records ${rawStatsWhere}`
+          )
+          .get(siteId)
+      : db
+          .prepare(
+            `SELECT COUNT(*) as totalRaw,
+                    COALESCE(SUM(CASE WHEN parse_status = 'parsed' THEN 1 ELSE 0 END), 0) as parsedRaw
+             FROM raw_smdr_records`
+          )
+          .get()) as { totalRaw: number; parsedRaw: number }
+  );
 
   const alertCountWhere: string[] = ['ae.acknowledged = 0'];
   const alertCountParams: unknown[] = [];
@@ -802,17 +911,202 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
       .get(...alertCountParams) as { cnt: number }
   ).cnt;
 
+  // Sparklines and half-over-half comparison deltas from real window buckets
+  const metricSource =
+    byDay.length >= 2
+      ? byDay.slice(-12).map((d) => ({
+          label: d.date,
+          calls: d.totalCalls,
+          answered: d.answered,
+          chargeCentavos: d.chargeCentavos,
+        }))
+      : byHour.slice(-12).map((h) => ({
+          label: `${h.hour}:00`,
+          calls: h.totalCalls,
+          answered: h.answered,
+          chargeCentavos: h.costCentavos,
+        }));
+
+  const calcDeltaPct = (curr: number, prev: number): number | null => {
+    if (prev <= 0) return curr > 0 ? 100 : null;
+    return Math.round(((curr - prev) / prev) * 1000) / 10;
+  };
+
+  let callsDeltaPct: number | null = null;
+  let answeredDeltaPct: number | null = null;
+  let asrDeltaPct: number | null = null;
+  let avgCostDeltaPct: number | null = null;
+  let chargeDeltaPct: number | null = null;
+
+  if (metricSource.length >= 2) {
+    const mid = Math.floor(metricSource.length / 2);
+    const prevHalf = metricSource.slice(0, mid);
+    const currHalf = metricSource.slice(mid);
+    const sumSide = (rows: typeof metricSource) => {
+      const calls = rows.reduce((a, r) => a + r.calls, 0);
+      const answered = rows.reduce((a, r) => a + r.answered, 0);
+      const charge = rows.reduce((a, r) => a + r.chargeCentavos, 0);
+      const asr = calls > 0 ? (answered / calls) * 100 : 0;
+      const avgCost = calls > 0 ? charge / calls : 0;
+      return { calls, answered, charge, asr, avgCost };
+    };
+    const pStats = sumSide(prevHalf);
+    const cStats = sumSide(currHalf);
+    callsDeltaPct = calcDeltaPct(cStats.calls, pStats.calls);
+    answeredDeltaPct = calcDeltaPct(cStats.answered, pStats.answered);
+    asrDeltaPct = Math.round((cStats.asr - pStats.asr) * 10) / 10;
+    avgCostDeltaPct = calcDeltaPct(cStats.avgCost, pStats.avgCost);
+    chargeDeltaPct = calcDeltaPct(cStats.charge, pStats.charge);
+  }
+
+  const keyMetrics = {
+    answeredCalls: answeredCallsNum,
+    asrPct,
+    avgCallCostCentavos,
+    callsDeltaPct,
+    answeredDeltaPct,
+    asrDeltaPct,
+    avgCostDeltaPct,
+    chargeDeltaPct,
+    sparklines: {
+      labels: metricSource.map((m) => m.label),
+      calls: metricSource.map((m) => m.calls),
+      answered: metricSource.map((m) => m.answered),
+      asr: metricSource.map((m) => (m.calls > 0 ? Math.round((m.answered / m.calls) * 1000) / 10 : 0)),
+      avgCostCentavos: metricSource.map((m) => (m.calls > 0 ? Math.round(m.chargeCentavos / m.calls) : 0)),
+      chargeCentavos: metricSource.map((m) => m.chargeCentavos),
+    },
+  };
+
+  // Weighted pipeline & collector health score
+  const enabledControllers = controllers.filter((c) => Number(c.enabled) === 1);
+  const connectedCount = enabledControllers.filter((c) => c.status === 'connected').length;
+  const totalRaw = Number(rawStats?.totalRaw ?? 0);
+  const parsedRaw = Number(rawStats?.parsedRaw ?? 0);
+  const parsedPct = totalRaw > 0 ? Math.round((parsedRaw / totalRaw) * 1000) / 10 : 100;
+  const ratedPct =
+    totalCallsNum > 0 ? Math.round(((totalCallsNum - Number(kpis.unratedCalls ?? 0)) / totalCallsNum) * 1000) / 10 : 100;
+  const connectivityPct =
+    enabledControllers.length > 0 ? (connectedCount / enabledControllers.length) * 100 : 100;
+  const scorePct =
+    enabledControllers.length > 0
+      ? Math.round(connectivityPct * 0.4 + parsedPct * 0.3 + ratedPct * 0.3)
+      : Math.round(parsedPct * 0.5 + ratedPct * 0.5);
+  const lastRecordAt = controllers.reduce<string | null>((latest, c) => {
+    if (!c.lastRecordAt) return latest;
+    if (!latest) return c.lastRecordAt;
+    return c.lastRecordAt > latest ? c.lastRecordAt : latest;
+  }, null);
+
+  const health = {
+    scorePct,
+    statusLabel: scorePct >= 85 ? 'Normal' : scorePct >= 60 ? 'Attention' : 'Degraded',
+    enabledCount: enabledControllers.length,
+    connectedCount,
+    totalControllers: controllers.length,
+    totalRaw,
+    parsedRaw,
+    parsedPct,
+    ratedPct,
+    unresolvedQuarantine: openQuarantine,
+    unratedCalls: Number(kpis.unratedCalls ?? 0),
+    unansweredCalls: Number(kpis.unansweredCalls ?? 0),
+    lastRecordAt,
+  };
+
+  // 6-month trend (scoped by siteId & department, independent of short dateWindow)
+  const monthWhere: string[] = ['1=1'];
+  const monthParams: unknown[] = [];
+  if (siteId) {
+    monthWhere.push('site_id = ?');
+    monthParams.push(siteId);
+  }
+  if (deptScope.scoped) {
+    if (deptScope.departmentId) {
+      monthWhere.push('department_id = ?');
+      monthParams.push(deptScope.departmentId);
+    } else {
+      monthWhere.push('1 = 0');
+    }
+  }
+  const rawMonths = db
+    .prepare(
+      `SELECT substr(started_at, 1, 7) as month,
+              COUNT(DISTINCT NULLIF(TRIM(extension_number), '')) as activeExtensions,
+              COUNT(*) as calls,
+              COALESCE(SUM(CASE WHEN outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answeredCalls,
+              COALESCE(SUM(subscriber_charge_centavos), 0) as chargeCentavos
+       FROM logical_calls
+       WHERE ${monthWhere.join(' AND ')}
+       GROUP BY substr(started_at, 1, 7)
+       ORDER BY month DESC
+       LIMIT 6`
+    )
+    .all(...monthParams) as Array<{
+    month: string;
+    activeExtensions: number;
+    calls: number;
+    answeredCalls: number;
+    chargeCentavos: number;
+  }>;
+
+  const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const orderedMonths = [...rawMonths].reverse();
+  const monthlyTrend = orderedMonths.map((m, idx) => {
+    const [, mm] = m.month.split('-');
+    const mIdx = Number(mm) - 1;
+    const label = Number.isFinite(mIdx) && mIdx >= 0 && mIdx < 12 ? SHORT_MONTHS[mIdx] : m.month;
+    const prev = idx > 0 ? orderedMonths[idx - 1] : null;
+    const momPct = prev ? calcDeltaPct(m.activeExtensions, prev.activeExtensions) : null;
+    return { ...m, label, momPct };
+  });
+
+  // Recent correlated call feed (for live bottom activity strip)
+  const recentFeed = db
+    .prepare(
+      `SELECT lc.id,
+              lc.started_at as startedAt,
+              lc.direction,
+              lc.destination_type as destinationType,
+              lc.calling_party as callingParty,
+              lc.called_party as calledParty,
+              lc.normalized_number as normalizedNumber,
+              lc.extension_number as extensionNumber,
+              COALESCE(emp.full_name, 'Unassigned') as employeeName,
+              COALESCE(d.name, 'Unassigned') as departmentName,
+              COALESCE(tg.name, NULLIF(TRIM(lc.trunk_identifier), ''), 'Internal') as trunkLabel,
+              lc.total_duration_sec as durationSec,
+              lc.base_cost_centavos as baseCostCentavos,
+              lc.subscriber_charge_centavos as subscriberChargeCentavos,
+              lc.tax_centavos as taxCentavos,
+              lc.outcome,
+              lc.billing_status as billingStatus
+       FROM logical_calls lc
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       LEFT JOIN departments d ON d.id = lc.department_id
+       LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+       WHERE ${whereSql.replace(/\b(site_id|started_at|department_id)\b/g, 'lc.$1')}
+       ORDER BY lc.started_at DESC, lc.id DESC
+       LIMIT 12`
+    )
+    .all(...params);
+
   res.json({
     kpis,
     byDestination,
     byHour,
     byDay,
     byDepartment,
+    deptSpendLimitCentavos,
     trunkGroups,
     topExtensions,
     controllers,
     openQuarantine,
     openAlerts,
+    keyMetrics,
+    health,
+    monthlyTrend,
+    recentFeed,
     simulator: getSimulatorStatus(),
   });
 });

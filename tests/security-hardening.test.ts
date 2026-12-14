@@ -2351,10 +2351,33 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
         controllers: Array<{ id: number }>;
         openQuarantine: number;
         openAlerts: number;
+        kpis: { totalCalls: number; answeredCalls: number; asrPct: number; avgCallCostCentavos: number };
+        byDay: Array<{ date: string; baselineCentavos?: number }>;
+        keyMetrics: {
+          answeredCalls: number;
+          asrPct: number;
+          avgCallCostCentavos: number;
+          sparklines: { labels: string[]; calls: number[]; answered: number[]; asr: number[]; avgCostCentavos: number[]; chargeCentavos: number[] };
+        };
+        health: { scorePct: number; statusLabel: string; connectedCount: number; enabledCount: number };
+        monthlyTrend: Array<{ month: string; label: string; activeExtensions: number; calls: number }>;
+        recentFeed: Array<{ id: number; direction: string }>;
       };
       expect(s2Json.controllers.map((c) => c.id)).toEqual([pbx2Id]);
       expect(s2Json.openQuarantine).toBe(1);
       expect(s2Json.openAlerts).toBe(1);
+      expect(s2Json.kpis.totalCalls).toBe(1);
+      expect(typeof s2Json.kpis.answeredCalls).toBe('number');
+      expect(typeof s2Json.kpis.asrPct).toBe('number');
+      expect(Array.isArray(s2Json.byDay)).toBe(true);
+      expect(s2Json.byDay.length).toBeGreaterThanOrEqual(1);
+      expect(typeof s2Json.byDay[0].baselineCentavos).toBe('number');
+      expect(Array.isArray(s2Json.keyMetrics.sparklines.calls)).toBe(true);
+      expect(typeof s2Json.health.scorePct).toBe('number');
+      expect(['Normal', 'Attention', 'Degraded']).toContain(s2Json.health.statusLabel);
+      expect(Array.isArray(s2Json.monthlyTrend)).toBe(true);
+      expect(Array.isArray(s2Json.recentFeed)).toBe(true);
+      expect(s2Json.recentFeed.length).toBe(1);
 
       // Department Manager (Dept A) only sees alerts matching Dept A calls (neither Dept B nor Site 2)
       const mgrDashRes = await fetch(`${baseUrl}/dashboard/summary?startDate=2026-12-10&endDate=2026-12-10`, {

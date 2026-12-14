@@ -1,8 +1,18 @@
-import { AlertTriangle, CheckCircle2, Play, RefreshCw, Server, XCircle } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { EChartPanel } from '../components/EChartPanel.tsx';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  Pause,
+  Play,
+  RefreshCw,
+  Server,
+  XCircle,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { InteractiveRingDonut, SparklineMetricTile, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
+import { EChartPanel, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
-import { getAccentHex } from '../lib/theme.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface DashboardData {
@@ -11,17 +21,61 @@ interface DashboardData {
     outboundCalls: number;
     inboundCalls: number;
     internalCalls: number;
+    answeredCalls?: number;
     unansweredCalls: number;
     unratedCalls: number;
     totalDurationSec: number;
     baseCostCentavos: number;
     subscriberChargeCentavos: number;
     taxCentavos: number;
+    asrPct?: number;
+    avgCallCostCentavos?: number;
+    avgDurationSec?: number;
   };
-  byDestination: Array<{ name: string; count: number; baseCostCentavos: number; subscriberChargeCentavos: number }>;
-  byHour: Array<{ hour: string; outbound: number; inbound: number; internal: number; costCentavos: number }>;
-  byDay?: Array<{ date: string; outbound: number; inbound: number; internal: number; chargeCentavos: number }>;
-  byDepartment: Array<{ name: string; calls: number; chargeCentavos: number }>;
+  byDestination: Array<{
+    name: string;
+    count: number;
+    durationSec?: number;
+    baseCostCentavos: number;
+    subscriberChargeCentavos: number;
+    taxCentavos?: number;
+  }>;
+  byHour: Array<{
+    hour: string;
+    totalCalls?: number;
+    outbound: number;
+    inbound: number;
+    internal: number;
+    answered?: number;
+    activeExtensions?: number;
+    baseCostCentavos?: number;
+    costCentavos: number;
+    baselineCostCentavos?: number;
+    baselineCalls?: number;
+  }>;
+  byDay?: Array<{
+    date: string;
+    totalCalls?: number;
+    outbound: number;
+    inbound: number;
+    internal: number;
+    answered?: number;
+    activeExtensions?: number;
+    baseCostCentavos?: number;
+    chargeCentavos: number;
+    baselineCentavos?: number;
+    baselineCalls?: number;
+  }>;
+  byDepartment: Array<{
+    departmentId?: number | null;
+    name: string;
+    calls: number;
+    answeredCalls?: number;
+    baseCostCentavos?: number;
+    chargeCentavos: number;
+    taxCentavos?: number;
+  }>;
+  deptSpendLimitCentavos?: number | null;
   trunkGroups?: Array<{
     id: number;
     groupCode: string;
@@ -48,6 +102,7 @@ interface DashboardData {
     ipAddress: string;
     smdrPort: number;
     status: string;
+    enabled?: number;
     parserProfile: string;
     lastDetectedProfile?: string | null;
     recordsReceived: number;
@@ -56,6 +111,67 @@ interface DashboardData {
   }>;
   openQuarantine: number;
   openAlerts: number;
+  keyMetrics?: {
+    answeredCalls: number;
+    asrPct: number;
+    avgCallCostCentavos: number;
+    callsDeltaPct: number | null;
+    answeredDeltaPct: number | null;
+    asrDeltaPct: number | null;
+    avgCostDeltaPct: number | null;
+    chargeDeltaPct: number | null;
+    sparklines: {
+      labels: string[];
+      calls: number[];
+      answered: number[];
+      asr: number[];
+      avgCostCentavos: number[];
+      chargeCentavos: number[];
+    };
+  };
+  health?: {
+    scorePct: number;
+    statusLabel: 'Normal' | 'Attention' | 'Degraded';
+    enabledCount: number;
+    connectedCount: number;
+    totalControllers: number;
+    totalRaw: number;
+    parsedRaw: number;
+    parsedPct: number;
+    ratedPct: number;
+    unresolvedQuarantine: number;
+    unratedCalls: number;
+    unansweredCalls: number;
+    lastRecordAt: string | null;
+  };
+  monthlyTrend?: Array<{
+    month: string;
+    label: string;
+    activeExtensions: number;
+    calls: number;
+    answeredCalls: number;
+    chargeCentavos: number;
+    momPct: number | null;
+  }>;
+  recentFeed?: Array<{
+    id: number;
+    startedAt: string;
+    direction: string;
+    destinationType: string;
+    callingParty: string;
+    calledParty: string;
+    normalizedNumber: string | null;
+    extensionNumber: string | null;
+    employeeName: string;
+    departmentName: string;
+    trunkLabel: string;
+    durationSec: number;
+    baseCostCentavos: number;
+    subscriberChargeCentavos: number;
+    taxCentavos: number;
+    outcome: string;
+    billingStatus: string;
+  }>;
   simulator: { listening: boolean; port: number; connectedClients: number };
 }
 
@@ -80,6 +196,25 @@ function getDateWindowRange(windowId: DateWindow): { startDate?: string; endDate
   return { startDate: start.toISOString().slice(0, 10), endDate };
 }
 
+function formatCompactCount(val: number): string {
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
+  if (val >= 10_000) return `${(val / 1_000).toFixed(1)}K`;
+  return val.toLocaleString();
+}
+
+function formatCompactPhp(centavos: number): string {
+  const php = centavos / 100;
+  if (php >= 1_000_000) return `₱${(php / 1_000_000).toFixed(2)}M`;
+  if (php >= 10_000) return `₱${(php / 1_000).toFixed(1)}K`;
+  return formatPhp(centavos);
+}
+
+function formatSignedDelta(delta: number | null | undefined, suffix = '%'): string | null {
+  if (delta === null || delta === undefined || Number.isNaN(delta)) return null;
+  const sign = delta > 0 ? '+' : '';
+  return `${sign}${delta.toFixed(1)}${suffix}`;
+}
+
 export function DashboardView({
   siteFilter,
   darkMode,
@@ -91,39 +226,54 @@ export function DashboardView({
   const [data, setData] = useState<DashboardData | null>(null);
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [volumeMode, setVolumeMode] = useState<'day' | 'hour'>('day');
+  const [heroMetric, setHeroMetric] = useState<'charge' | 'calls'>('charge');
+  const [monthlyMetric, setMonthlyMetric] = useState<'extensions' | 'charge'>('extensions');
+  const [livePolling, setLivePolling] = useState(false);
+  const [feedExpanded, setFeedExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [simRunning, setSimRunning] = useState(false);
   const [simNotice, setSimNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const loadSeqRef = useRef(0);
 
-  async function loadDashboard() {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const qs = new URLSearchParams();
-      if (siteFilter !== 'all') qs.set('siteId', siteFilter);
-      const { startDate, endDate } = getDateWindowRange(dateWindow);
-      if (startDate) qs.set('startDate', startDate);
-      if (endDate) qs.set('endDate', endDate);
-      const query = qs.toString() ? `?${qs.toString()}` : '';
-      const res = await apiFetch<DashboardData>(`/api/v1/dashboard/summary${query}`);
-      if (seq !== loadSeqRef.current) return;
-      setData(res);
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return;
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load dashboard summary');
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoading(false);
+  const loadDashboard = useCallback(
+    async (silent = false) => {
+      const seq = ++loadSeqRef.current;
+      if (!silent) setLoading(true);
+      setErrorMsg('');
+      try {
+        const qs = new URLSearchParams();
+        if (siteFilter !== 'all') qs.set('siteId', siteFilter);
+        const { startDate, endDate } = getDateWindowRange(dateWindow);
+        if (startDate) qs.set('startDate', startDate);
+        if (endDate) qs.set('endDate', endDate);
+        const query = qs.toString() ? `?${qs.toString()}` : '';
+        const res = await apiFetch<DashboardData>(`/api/v1/dashboard/summary${query}`);
+        if (seq !== loadSeqRef.current) return;
+        setData(res);
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load dashboard summary');
+      } finally {
+        if (seq === loadSeqRef.current && !silent) {
+          setLoading(false);
+        }
       }
-    }
-  }
+    },
+    [siteFilter, dateWindow]
+  );
 
   useEffect(() => {
-    loadDashboard();
-  }, [siteFilter, dateWindow]);
+    loadDashboard(false);
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!livePolling) return;
+    const timer = window.setInterval(() => {
+      loadDashboard(true);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [livePolling, loadDashboard]);
 
   async function handleSimulatorBurst(fragmented: boolean) {
     setSimRunning(true);
@@ -138,7 +288,7 @@ export function DashboardView({
         `Streamed ${res.sentCount} fixed-width SMDR records over TCP port ${data?.simulator.port ?? 11752} (${fragmented ? 'fragmented packet test' : 'standard framing'}).`
       );
       setTimeout(() => {
-        loadDashboard();
+        loadDashboard(false);
         onAlertsChanged?.();
       }, 280);
     } catch (err) {
@@ -151,12 +301,16 @@ export function DashboardView({
   if (loading && !data) {
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
-          {[1, 2, 3, 4, 5, 6].map((n) => (
-            <div key={n} className="h-24 rounded-[18px] glass-panel animate-pulse" />
-          ))}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <div className="xl:col-span-6 h-72 rounded-[18px] glass-panel animate-pulse" />
+          <div className="xl:col-span-3 h-72 rounded-[18px] glass-panel animate-pulse" />
+          <div className="xl:col-span-3 h-72 rounded-[18px] glass-panel animate-pulse" />
         </div>
-        <div className="h-80 rounded-[18px] glass-panel animate-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-4 h-60 rounded-[18px] glass-panel animate-pulse" />
+          <div className="lg:col-span-4 h-60 rounded-[18px] glass-panel animate-pulse" />
+          <div className="lg:col-span-4 h-60 rounded-[18px] glass-panel animate-pulse" />
+        </div>
       </div>
     );
   }
@@ -167,7 +321,7 @@ export function DashboardView({
         <span>{errorMsg || 'Dashboard metrics are unavailable.'}</span>
         <button
           type="button"
-          onClick={loadDashboard}
+          onClick={() => loadDashboard(false)}
           className="glass-btn-secondary px-3 py-1.5 font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
@@ -176,80 +330,495 @@ export function DashboardView({
     );
   }
 
-  const accentHex = getAccentHex(accentHue);
-  const avgDuration = data.kpis.totalCalls > 0 ? Math.round(data.kpis.totalDurationSec / data.kpis.totalCalls) : 0;
-  const marginCentavos = data.kpis.subscriberChargeCentavos - data.kpis.baseCostCentavos;
-  const marginPct =
-    data.kpis.baseCostCentavos > 0
-      ? Math.round((marginCentavos / data.kpis.baseCostCentavos) * 100)
-      : 0;
+  const tokens = getChartTokens(darkMode, accentHue);
   const canRunSimulator =
     data.simulator.listening &&
     (!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator');
 
   const daySeries = data.byDay ?? [];
   const activeVolumeSeries = volumeMode === 'day' && daySeries.length > 0 ? 'day' : 'hour';
+  const totalCalls = data.kpis.totalCalls;
+  const totalChargeCentavos = data.kpis.subscriberChargeCentavos;
+  const answeredCalls = data.keyMetrics?.answeredCalls ?? data.kpis.answeredCalls ?? Math.max(0, totalCalls - data.kpis.unansweredCalls);
+  const asrPct = data.keyMetrics?.asrPct ?? data.kpis.asrPct ?? (totalCalls > 0 ? Math.round((answeredCalls / totalCalls) * 1000) / 10 : 0);
+  const avgCallCostCentavos =
+    data.keyMetrics?.avgCallCostCentavos ??
+    data.kpis.avgCallCostCentavos ??
+    (totalCalls > 0 ? Math.round(totalChargeCentavos / totalCalls) : 0);
 
-  const volumeChartOption = {
-    tooltip: { trigger: 'axis' },
-    legend: {
-      bottom: 0,
-      textStyle: { color: darkMode ? '#cbd5e1' : '#475569', fontSize: 11 },
+  // 1. Hero Chart (Bars + Dashed Baseline Trend)
+  const heroLabels =
+    activeVolumeSeries === 'day'
+      ? daySeries.map((d) => d.date)
+      : data.byHour.map((h) => `${h.hour}:00`);
+  const heroActualValues =
+    heroMetric === 'charge'
+      ? activeVolumeSeries === 'day'
+        ? daySeries.map((d) => Number((d.chargeCentavos / 100).toFixed(2)))
+        : data.byHour.map((h) => Number((h.costCentavos / 100).toFixed(2)))
+      : activeVolumeSeries === 'day'
+        ? daySeries.map((d) => d.totalCalls ?? d.outbound + d.inbound + d.internal)
+        : data.byHour.map((h) => h.totalCalls ?? h.outbound + h.inbound + h.internal);
+
+  const heroBaselineValues =
+    heroMetric === 'charge'
+      ? activeVolumeSeries === 'day'
+        ? daySeries.map((d) => Number(((d.baselineCentavos ?? d.chargeCentavos) / 100).toFixed(2)))
+        : data.byHour.map((h) => Number(((h.baselineCostCentavos ?? h.costCentavos) / 100).toFixed(2)))
+      : activeVolumeSeries === 'day'
+        ? daySeries.map((d) => d.baselineCalls ?? d.totalCalls ?? d.outbound + d.inbound + d.internal)
+        : data.byHour.map((h) => h.baselineCalls ?? h.totalCalls ?? h.outbound + h.inbound + h.internal);
+
+  const heroOption = {
+    tooltip: {
+      trigger: 'axis' as const,
+      ...tokens.tooltip,
+      axisPointer: {
+        type: 'line' as const,
+        lineStyle: { color: tokens.palette[1], type: 'dashed' as const, width: 1 },
+      },
+      formatter: (params: Array<{ axisValue: string; seriesName: string; value: number; color: string }>) => {
+        if (!Array.isArray(params) || params.length === 0) return '';
+        const head = `<div style="font-weight:600;margin-bottom:4px">${params[0].axisValue}</div>`;
+        const lines = params
+          .map((p) => {
+            const formatted =
+              heroMetric === 'charge'
+                ? `₱${Number(p.value ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : `${Number(p.value ?? 0).toLocaleString()} calls`;
+            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:11px;margin-top:2px">
+              <span><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${p.color};margin-right:6px"></span>${p.seriesName}</span>
+              <strong style="font-family:'JetBrains Mono',monospace">${formatted}</strong>
+            </div>`;
+          })
+          .join('');
+        return head + lines;
+      },
     },
-    grid: { top: 18, right: 14, bottom: 36, left: 38 },
+    grid: { top: 14, right: 10, bottom: 24, left: 48 },
     xAxis: {
-      type: 'category',
-      data:
-        activeVolumeSeries === 'day'
-          ? daySeries.map((d) => d.date)
-          : data.byHour.map((h) => `${h.hour}:00`),
-      axisLabel: { color: darkMode ? '#94a3b8' : '#64748b', fontSize: 11 },
+      type: 'category' as const,
+      data: heroLabels,
+      axisLine: { lineStyle: { color: tokens.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: tokens.textSecondary, fontSize: 10, fontFamily: 'JetBrains Mono' },
     },
     yAxis: {
-      type: 'value',
-      splitLine: { lineStyle: { color: darkMode ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.09)' } },
-      axisLabel: { color: darkMode ? '#94a3b8' : '#64748b', fontSize: 11 },
+      type: 'value' as const,
+      splitNumber: 4,
+      splitLine: { lineStyle: { color: tokens.gridLine } },
+      axisLabel: {
+        color: tokens.textSecondary,
+        fontSize: 10,
+        fontFamily: 'JetBrains Mono',
+        formatter: (v: number) => (heroMetric === 'charge' ? (v >= 1000 ? `₱${(v / 1000).toFixed(1)}k` : `₱${v}`) : `${v}`),
+      },
+    },
+    series: [
+      {
+        name: heroMetric === 'charge' ? 'Billed Charge' : 'Actual Calls',
+        type: 'bar',
+        barMaxWidth: 18,
+        itemStyle: {
+          borderRadius: [4, 4, 0, 0],
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: tokens.palette[0] },
+              { offset: 1, color: darkMode ? 'rgba(45, 212, 191, 0.28)' : 'rgba(15, 118, 110, 0.35)' },
+            ],
+          },
+        },
+        data: heroActualValues,
+      },
+      {
+        name: 'Moving Baseline',
+        type: 'line',
+        smooth: 0.35,
+        showSymbol: false,
+        symbolSize: 6,
+        lineStyle: {
+          width: 2,
+          type: 'dashed' as const,
+          color: tokens.palette[1],
+        },
+        itemStyle: { color: tokens.palette[1] },
+        data: heroBaselineValues,
+      },
+    ],
+  };
+
+  // 2. Twin Donut A: Direction Mix
+  const totalCallsSafe = Math.max(1, totalCalls);
+  const directionDonutItems: DonutSliceItem[] = [
+    {
+      key: 'OUTBOUND',
+      label: 'Outbound',
+      value: data.kpis.outboundCalls,
+      displayValue: data.kpis.outboundCalls.toLocaleString(),
+      secondaryValue: formatPhp(data.kpis.subscriberChargeCentavos),
+      pct: (data.kpis.outboundCalls / totalCallsSafe) * 100,
+      color: tokens.palette[0],
+    },
+    {
+      key: 'INBOUND',
+      label: 'Inbound',
+      value: data.kpis.inboundCalls,
+      displayValue: data.kpis.inboundCalls.toLocaleString(),
+      pct: (data.kpis.inboundCalls / totalCallsSafe) * 100,
+      color: tokens.palette[1],
+    },
+    {
+      key: 'INTERNAL',
+      label: 'Internal',
+      value: data.kpis.internalCalls,
+      displayValue: data.kpis.internalCalls.toLocaleString(),
+      pct: (data.kpis.internalCalls / totalCallsSafe) * 100,
+      color: tokens.palette[2],
+    },
+  ];
+
+  // 3. Twin Donut B: Destination Mix (by charge if >0 else count)
+  const useChargeForDest = totalChargeCentavos > 0;
+  const destTotalWeight = Math.max(
+    1,
+    data.byDestination.reduce((sum, d) => sum + (useChargeForDest ? d.subscriberChargeCentavos : d.count), 0)
+  );
+  const destDonutItems: DonutSliceItem[] = data.byDestination.slice(0, 5).map((d, idx) => {
+    const val = useChargeForDest ? d.subscriberChargeCentavos : d.count;
+    return {
+      key: d.name,
+      label: d.name,
+      value: val,
+      displayValue: useChargeForDest ? formatCompactPhp(d.subscriberChargeCentavos) : d.count.toLocaleString(),
+      secondaryValue: `${d.count.toLocaleString()} calls · Base ${formatPhp(d.baseCostCentavos)}`,
+      pct: (val / destTotalWeight) * 100,
+      color: tokens.palette[idx % tokens.palette.length],
+    };
+  });
+
+  // 4. Department Spend vs Target/Avg Horizontal Bar Chart
+  const topDepts = [...data.byDepartment].slice(0, 6);
+  const deptMetricUsesCharge = topDepts.some((d) => d.chargeCentavos > 0);
+  const deptTargetPhp =
+    deptMetricUsesCharge && data.deptSpendLimitCentavos && data.deptSpendLimitCentavos > 0
+      ? Number((data.deptSpendLimitCentavos / 100).toFixed(2))
+      : topDepts.length > 0
+        ? Number(
+            (
+              topDepts.reduce((s, d) => s + (deptMetricUsesCharge ? d.chargeCentavos / 100 : d.calls), 0) /
+              topDepts.length
+            ).toFixed(2)
+          )
+        : 0;
+  const deptTargetLabel =
+    deptMetricUsesCharge && data.deptSpendLimitCentavos
+      ? `Limit ${formatCompactPhp(data.deptSpendLimitCentavos)}`
+      : deptMetricUsesCharge
+        ? `Avg ${formatCompactPhp(Math.round(deptTargetPhp * 100))}`
+        : `Avg ${Math.round(deptTargetPhp)} calls`;
+
+  const deptOrdered = [...topDepts].reverse();
+  const deptBarOption = {
+    tooltip: {
+      trigger: 'axis' as const,
+      axisPointer: { type: 'shadow' as const },
+      ...tokens.tooltip,
+      formatter: (params: Array<{ dataIndex: number }>) => {
+        const d = deptOrdered[params[0]?.dataIndex ?? 0];
+        if (!d) return '';
+        return `<div style="font-weight:600;margin-bottom:2px">${d.name}</div>
+          <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
+            Billed: ${formatPhp(d.chargeCentavos)} · ${d.calls.toLocaleString()} calls
+          </div>`;
+      },
+    },
+    grid: { top: 20, right: 64, bottom: 16, left: 102 },
+    xAxis: {
+      type: 'value' as const,
+      splitLine: { lineStyle: { color: tokens.gridLine } },
+      axisLabel: { show: false },
+    },
+    yAxis: {
+      type: 'category' as const,
+      data: deptOrdered.map((d) => (d.name.length > 14 ? `${d.name.slice(0, 13)}…` : d.name)),
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: tokens.textPrimary, fontSize: 11 },
+    },
+    series: [
+      {
+        name: 'Spend',
+        type: 'bar',
+        barMaxWidth: 11,
+        itemStyle: {
+          borderRadius: [0, 5, 5, 0],
+          color: (p: { dataIndex: number }) => {
+            const d = deptOrdered[p.dataIndex];
+            const val = deptMetricUsesCharge ? (d?.chargeCentavos ?? 0) / 100 : d?.calls ?? 0;
+            if (deptMetricUsesCharge && data.deptSpendLimitCentavos && val > deptTargetPhp) {
+              return '#f43f5e';
+            }
+            return p.dataIndex === deptOrdered.length - 1 ? tokens.palette[0] : tokens.palette[1];
+          },
+        },
+        label: {
+          show: true,
+          position: 'right' as const,
+          color: tokens.textSecondary,
+          fontSize: 10,
+          fontFamily: 'JetBrains Mono',
+          formatter: (p: { dataIndex: number }) => {
+            const d = deptOrdered[p.dataIndex];
+            if (!d) return '';
+            return deptMetricUsesCharge ? formatCompactPhp(d.chargeCentavos) : `${d.calls}`;
+          },
+        },
+        markLine:
+          deptTargetPhp > 0
+            ? {
+                symbol: ['none', 'none'],
+                label: {
+                  formatter: deptTargetLabel,
+                  position: 'insideEndTop' as const,
+                  color: tokens.textSecondary,
+                  fontSize: 10,
+                  fontFamily: 'JetBrains Mono',
+                },
+                lineStyle: { color: tokens.textMuted, type: 'dashed' as const, width: 1.2 },
+                data: [{ xAxis: deptTargetPhp }],
+              }
+            : undefined,
+        data: deptOrdered.map((d) => (deptMetricUsesCharge ? Number((d.chargeCentavos / 100).toFixed(2)) : d.calls)),
+      },
+    ],
+  };
+
+  // 5. Key Metrics & Sparklines
+  const spark = data.keyMetrics?.sparklines ?? {
+    labels: heroLabels,
+    calls: [],
+    answered: [],
+    asr: [],
+    avgCostCentavos: [],
+    chargeCentavos: [],
+  };
+  const answeredDelta = formatSignedDelta(data.keyMetrics?.answeredDeltaPct);
+  const asrDelta = formatSignedDelta(data.keyMetrics?.asrDeltaPct, ' pts');
+  const avgCostDelta = formatSignedDelta(data.keyMetrics?.avgCostDeltaPct);
+  const heroDelta = formatSignedDelta(
+    heroMetric === 'charge' ? data.keyMetrics?.chargeDeltaPct : data.keyMetrics?.callsDeltaPct
+  );
+
+  // 6. Collector & Rating Health Speedometer Gauge
+  const health = data.health ?? {
+    scorePct: data.controllers.some((c) => c.status === 'connected') ? 92 : 64,
+    statusLabel: 'Normal' as const,
+    enabledCount: data.controllers.length,
+    connectedCount: data.controllers.filter((c) => c.status === 'connected').length,
+    totalControllers: data.controllers.length,
+    totalRaw: data.controllers.reduce((s, c) => s + c.recordsReceived, 0),
+    parsedRaw: data.controllers.reduce((s, c) => s + Math.max(0, c.recordsReceived - c.errorCount), 0),
+    parsedPct: 100,
+    ratedPct: 100,
+    unresolvedQuarantine: data.openQuarantine,
+    unratedCalls: data.kpis.unratedCalls,
+    unansweredCalls: data.kpis.unansweredCalls,
+    lastRecordAt: null,
+  };
+  const gaugeColor =
+    health.scorePct >= 85 ? tokens.palette[0] : health.scorePct >= 60 ? '#f59e0b' : '#f43f5e';
+
+  const healthGaugeOption = {
+    series: [
+      {
+        type: 'gauge',
+        startAngle: 215,
+        endAngle: -35,
+        min: 0,
+        max: 100,
+        radius: '92%',
+        center: ['50%', '56%'],
+        progress: {
+          show: true,
+          roundCap: true,
+          width: 10,
+          itemStyle: { color: gaugeColor },
+        },
+        pointer: { show: false },
+        axisLine: {
+          roundCap: true,
+          lineStyle: {
+            width: 10,
+            color: [[1, tokens.trackBg]],
+          },
+        },
+        axisTick: { show: false },
+        splitLine: { show: false },
+        axisLabel: { show: false },
+        title: {
+          show: true,
+          offsetCenter: [0, '28%'],
+          color: tokens.textSecondary,
+          fontSize: 10,
+          fontFamily: 'DM Sans',
+        },
+        detail: {
+          valueAnimation: true,
+          offsetCenter: [0, '-4%'],
+          fontSize: 22,
+          fontWeight: 700,
+          fontFamily: 'JetBrains Mono',
+          color: tokens.textPrimary,
+          formatter: '{value}%',
+        },
+        data: [{ value: health.scorePct, name: 'Health' }],
+      },
+    ],
+  };
+
+  // 7. Grouped Dual-Bar Comparison: Outbound vs Inbound Call Flow
+  const flowLabels =
+    activeVolumeSeries === 'day'
+      ? daySeries.slice(-10).map((d) => d.date.slice(5))
+      : data.byHour.map((h) => `${h.hour}:00`);
+  const flowOutbound =
+    activeVolumeSeries === 'day' ? daySeries.slice(-10).map((d) => d.outbound) : data.byHour.map((h) => h.outbound);
+  const flowInbound =
+    activeVolumeSeries === 'day' ? daySeries.slice(-10).map((d) => d.inbound) : data.byHour.map((h) => h.inbound);
+
+  const flowOption = {
+    tooltip: {
+      trigger: 'axis' as const,
+      axisPointer: { type: 'shadow' as const },
+      ...tokens.tooltip,
+    },
+    grid: { top: 14, right: 10, bottom: 24, left: 36 },
+    xAxis: {
+      type: 'category' as const,
+      data: flowLabels,
+      axisLine: { lineStyle: { color: tokens.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: tokens.textSecondary, fontSize: 10, fontFamily: 'JetBrains Mono' },
+    },
+    yAxis: {
+      type: 'value' as const,
+      splitNumber: 3,
+      splitLine: { lineStyle: { color: tokens.gridLine } },
+      axisLabel: { color: tokens.textSecondary, fontSize: 10, fontFamily: 'JetBrains Mono' },
     },
     series: [
       {
         name: 'Outbound',
         type: 'bar',
-        stack: 'calls',
-        itemStyle: { color: accentHex },
-        data: activeVolumeSeries === 'day' ? daySeries.map((d) => d.outbound) : data.byHour.map((h) => h.outbound),
+        barMaxWidth: 10,
+        barGap: '28%',
+        itemStyle: { color: tokens.palette[0], borderRadius: [4, 4, 0, 0] },
+        data: flowOutbound,
       },
       {
         name: 'Inbound',
         type: 'bar',
-        stack: 'calls',
-        itemStyle: { color: '#3b82f6' },
-        data: activeVolumeSeries === 'day' ? daySeries.map((d) => d.inbound) : data.byHour.map((h) => h.inbound),
-      },
-      {
-        name: 'Internal',
-        type: 'bar',
-        stack: 'calls',
-        itemStyle: { color: '#94a3b8' },
-        data: activeVolumeSeries === 'day' ? daySeries.map((d) => d.internal) : data.byHour.map((h) => h.internal),
+        barMaxWidth: 10,
+        itemStyle: { color: tokens.palette[2], borderRadius: [4, 4, 0, 0] },
+        data: flowInbound,
       },
     ],
   };
 
-  const totalCallsSafe = Math.max(1, data.kpis.totalCalls);
-  const pctOut = Math.round((data.kpis.outboundCalls / totalCallsSafe) * 100);
-  const pctIn = Math.round((data.kpis.inboundCalls / totalCallsSafe) * 100);
-  const pctInt = Math.max(0, 100 - pctOut - pctIn);
+  // 8. Monthly Active Extensions / Spend Column Highlight Chart
+  const months = data.monthlyTrend ?? [];
+  const latestMonth = months[months.length - 1] ?? null;
+  const monthlyValues = months.map((m) =>
+    monthlyMetric === 'extensions' ? m.activeExtensions : Number((m.chargeCentavos / 100).toFixed(2))
+  );
+  const monthlyAvg =
+    monthlyValues.length > 0
+      ? Math.round((monthlyValues.reduce((a, b) => a + b, 0) / monthlyValues.length) * 10) / 10
+      : 0;
 
-  const maxDestCharge = Math.max(1, ...data.byDestination.map((d) => d.subscriberChargeCentavos || d.count));
-  const maxDeptCharge = Math.max(1, ...data.byDepartment.map((d) => d.chargeCentavos || d.calls));
+  const monthlyOption = {
+    tooltip: {
+      trigger: 'axis' as const,
+      axisPointer: { type: 'shadow' as const },
+      ...tokens.tooltip,
+      formatter: (params: Array<{ dataIndex: number }>) => {
+        const m = months[params[0]?.dataIndex ?? 0];
+        if (!m) return '';
+        return `<div style="font-weight:600;margin-bottom:3px">${m.month}</div>
+          <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
+            Active Extensions: <strong>${m.activeExtensions}</strong><br/>
+            Calls: <strong>${m.calls.toLocaleString()}</strong><br/>
+            Billed: <strong>${formatPhp(m.chargeCentavos)}</strong>
+          </div>`;
+      },
+    },
+    grid: { top: 18, right: 12, bottom: 24, left: 42 },
+    xAxis: {
+      type: 'category' as const,
+      data: months.map((m) => m.label),
+      axisLine: { lineStyle: { color: tokens.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: tokens.textSecondary, fontSize: 10, fontFamily: 'JetBrains Mono' },
+    },
+    yAxis: {
+      type: 'value' as const,
+      splitNumber: 3,
+      splitLine: { lineStyle: { color: tokens.gridLine } },
+      axisLabel: {
+        color: tokens.textSecondary,
+        fontSize: 10,
+        fontFamily: 'JetBrains Mono',
+        formatter: (v: number) => (monthlyMetric === 'charge' ? (v >= 1000 ? `₱${(v / 1000).toFixed(0)}k` : `₱${v}`) : `${v}`),
+      },
+    },
+    series: [
+      {
+        name: monthlyMetric === 'extensions' ? 'Active Extensions' : 'Monthly Spend',
+        type: 'bar',
+        barMaxWidth: 26,
+        itemStyle: {
+          borderRadius: [6, 6, 0, 0],
+          color: (p: { dataIndex: number }) =>
+            p.dataIndex === months.length - 1
+              ? tokens.palette[0]
+              : darkMode
+                ? 'rgba(129, 140, 248, 0.36)'
+                : 'rgba(79, 70, 229, 0.28)',
+        },
+        markLine:
+          monthlyAvg > 0
+            ? {
+                symbol: ['none', 'none'],
+                label: {
+                  formatter: monthlyMetric === 'extensions' ? `Avg ${monthlyAvg}` : `Avg ₱${monthlyAvg.toFixed(0)}`,
+                  position: 'insideEndTop' as const,
+                  color: tokens.textSecondary,
+                  fontSize: 10,
+                  fontFamily: 'JetBrains Mono',
+                },
+                lineStyle: { color: tokens.textMuted, type: 'dashed' as const, width: 1.2 },
+                data: [{ yAxis: monthlyAvg }],
+              }
+            : undefined,
+        data: monthlyValues,
+      },
+    ],
+  };
+
+  const recentFeed = data.recentFeed ?? [];
+  const latestCall = recentFeed[0] ?? null;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-4">
+      {/* Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            Call Accounting Overview
-          </h1>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Call Accounting Overview</h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Correlated SMDR activity, subscriber chargeback, and controller collection across Mitel MiVoice Business
           </p>
@@ -279,7 +848,22 @@ export function DashboardView({
 
           <button
             type="button"
-            onClick={loadDashboard}
+            onClick={() => setLivePolling((v) => !v)}
+            aria-pressed={livePolling}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 transition-colors ${
+              livePolling
+                ? 'glass-btn-primary'
+                : 'glass-btn-secondary text-slate-700 dark:text-slate-200'
+            }`}
+            title="Toggle automatic 5-second dashboard refresh"
+          >
+            {livePolling ? <Pause className="w-3.5 h-3.5" /> : <Activity className="w-3.5 h-3.5" />}
+            <span>{livePolling ? 'Live 5s' : 'Auto-Refresh'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => loadDashboard(false)}
             disabled={loading}
             className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
             title="Refresh dashboard"
@@ -322,259 +906,158 @@ export function DashboardView({
         </div>
       )}
 
-      {/* 6-Card Interactive KPI Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
-        <button
-          type="button"
-          onClick={() => onNavigate('calls')}
-          className="glass-panel p-4 text-left"
-        >
-          <div className="text-xs text-slate-600 dark:text-slate-400">Correlated Calls</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {data.kpis.totalCalls.toLocaleString()}
-          </div>
-          <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 tabular-nums truncate">
-            Out {data.kpis.outboundCalls} · In {data.kpis.inboundCalls} · Int {data.kpis.internalCalls}
-          </div>
-        </button>
-
-        <div className="glass-panel p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Carrier Base Cost</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {formatPhp(data.kpis.baseCostCentavos)}
-          </div>
-          <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 tabular-nums">
-            VAT {formatPhp(data.kpis.taxCentavos)}
-          </div>
-        </div>
-
-        <div className="glass-panel p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Subscriber Charge</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300 mt-1">
-            {formatPhp(data.kpis.subscriberChargeCentavos)}
-          </div>
-          <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 tabular-nums">
-            Incl. {formatPhp(data.kpis.taxCentavos)} tax
-          </div>
-        </div>
-
-        <div className="glass-panel p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Internal Margin</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {formatPhp(marginCentavos)}
-          </div>
-          <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 tabular-nums">
-            +{marginPct}% over carrier cost
-          </div>
-        </div>
-
-        <div className="glass-panel p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Exceptions &amp; Alerts</div>
-          <div className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
-            data.kpis.unratedCalls + data.openQuarantine + data.openAlerts > 0
-              ? 'text-amber-700 dark:text-amber-300'
-              : 'text-slate-900 dark:text-slate-100'
-          }`}>
-            {data.kpis.unratedCalls + data.openQuarantine + data.openAlerts}
-          </div>
-          <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 tabular-nums flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => onNavigate('calls', { billingStatus: 'UNRATED' })}
-              className="hover:underline text-slate-700 dark:text-slate-300"
-            >
-              Unrated {data.kpis.unratedCalls}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('inspector')}
-              className="hover:underline text-slate-700 dark:text-slate-300"
-            >
-              Quar {data.openQuarantine}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('alerts')}
-              className="hover:underline text-slate-700 dark:text-slate-300"
-            >
-              Alerts {data.openAlerts}
-            </button>
-          </div>
-        </div>
-
-        <div className="glass-panel p-4">
-          <div className="text-xs text-slate-600 dark:text-slate-400">Avg Duration</div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {formatDuration(avgDuration)}
-          </div>
-          <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1.5 tabular-nums">
-            Total {formatDuration(data.kpis.totalDurationSec)}
-          </div>
-        </div>
-      </div>
-
-      {/* Row 1: Volume Chart + Direction Mix & Destination Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 glass-panel p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+      {/* ROW 1: Hero Trend Chart + Twin Interactive Donuts (Matches Video Top Tier) */}
+      <div className="grid grid-cols-1 md:grid-cols-6 xl:grid-cols-12 gap-4">
+        {/* Hero Trend: Revenue / Call Volume + Moving Baseline */}
+        <section className="md:col-span-6 xl:col-span-6 glass-panel p-5 flex flex-col justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {activeVolumeSeries === 'day' ? 'Call Volume by Day' : 'Hourly Call Distribution'}
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Stacked by call direction across correlated records
-              </p>
+              <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  {heroMetric === 'charge' ? 'Subscriber Charge' : 'Correlated Call Volume'}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: tokens.palette[0] }} />
+                  <span>Actual</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 border-t-2 border-dashed" style={{ borderColor: tokens.palette[1] }} />
+                  <span>Baseline</span>
+                </span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5">
+                <span className="text-3xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-slate-100">
+                  {heroMetric === 'charge' ? formatPhp(totalChargeCentavos) : totalCalls.toLocaleString()}
+                </span>
+                {heroDelta && (
+                  <span
+                    className={`text-xs font-mono font-semibold tabular-nums ${
+                      heroDelta.startsWith('+')
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {heroDelta} vs prior half
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                Base {formatPhp(data.kpis.baseCostCentavos)} · VAT {formatPhp(data.kpis.taxCentavos)} · Total Talk{' '}
+                {formatDuration(data.kpis.totalDurationSec)}
+              </div>
             </div>
-            <div className="glass-seg">
-              <button
-                type="button"
-                aria-pressed={activeVolumeSeries === 'day'}
-                disabled={daySeries.length === 0}
-                onClick={() => setVolumeMode('day')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300 disabled:opacity-40"
-              >
-                By Day
-              </button>
-              <button
-                type="button"
-                aria-pressed={activeVolumeSeries === 'hour'}
-                onClick={() => setVolumeMode('hour')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                By Hour
-              </button>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="glass-seg">
+                <button
+                  type="button"
+                  aria-pressed={heroMetric === 'charge'}
+                  onClick={() => setHeroMetric('charge')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                >
+                  Charge
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={heroMetric === 'calls'}
+                  onClick={() => setHeroMetric('calls')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                >
+                  Calls
+                </button>
+              </div>
+              <div className="glass-seg">
+                <button
+                  type="button"
+                  aria-pressed={activeVolumeSeries === 'day'}
+                  disabled={daySeries.length === 0}
+                  onClick={() => setVolumeMode('day')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300 disabled:opacity-40"
+                >
+                  Day
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={activeVolumeSeries === 'hour'}
+                  onClick={() => setVolumeMode('hour')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                >
+                  Hour
+                </button>
+              </div>
             </div>
           </div>
-          {data.byHour.length === 0 && daySeries.length === 0 ? (
-            <div className="h-[250px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+
+          {heroLabels.length === 0 ? (
+            <div className="h-[196px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
               No SMDR call records yet for this filter. Waiting for controller stream or import.
             </div>
           ) : (
-            <EChartPanel option={volumeChartOption} height={250} dark={darkMode} />
+            <EChartPanel
+              option={heroOption}
+              height={196}
+              dark={darkMode}
+              onItemClick={(payload) => {
+                if (activeVolumeSeries === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(payload.name)) {
+                  onNavigate('calls', { startDate: payload.name, endDate: payload.name });
+                } else {
+                  onNavigate('calls');
+                }
+              }}
+            />
           )}
-        </div>
+        </section>
 
-        <div className="lg:col-span-5 glass-panel p-5 flex flex-col justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Direction Mix
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 mb-3">
-              Click any segment to filter Call Records
+        {/* Twin Donut 1: Traffic / Direction Mix */}
+        <section className="md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
+          <div className="mb-2">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Traffic Mix</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">Calls by direction · click to drill</p>
+          </div>
+          <InteractiveRingDonut
+            items={directionDonutItems}
+            defaultCenterPrimary={formatCompactCount(totalCalls)}
+            defaultCenterSecondary="Total calls"
+            dark={darkMode}
+            accentHue={accentHue}
+            height={178}
+            emptyText="No calls in scope"
+            onSelect={(item) => onNavigate('calls', { direction: item.key })}
+          />
+        </section>
+
+        {/* Twin Donut 2: Charge by Destination */}
+        <section className="md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
+          <div className="mb-2">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Charge by Destination</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {useChargeForDest ? 'Share of subscriber charge' : 'Share of call count'}
             </p>
-            <div className="h-4 glass-track flex gap-0.5 p-0.5">
-              {data.kpis.outboundCalls > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('calls', { direction: 'OUTBOUND' })}
-                  style={{ width: `${pctOut}%`, backgroundColor: accentHex }}
-                  title={`Outbound: ${data.kpis.outboundCalls}`}
-                  className="h-full rounded-l-full hover:opacity-85 transition-opacity"
-                />
-              )}
-              {data.kpis.inboundCalls > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('calls', { direction: 'INBOUND' })}
-                  style={{ width: `${pctIn}%`, backgroundColor: '#3b82f6' }}
-                  title={`Inbound: ${data.kpis.inboundCalls}`}
-                  className="h-full hover:opacity-85 transition-opacity"
-                />
-              )}
-              {data.kpis.internalCalls > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('calls', { direction: 'INTERNAL' })}
-                  style={{ width: `${pctInt}%`, backgroundColor: '#94a3b8' }}
-                  title={`Internal: ${data.kpis.internalCalls}`}
-                  className="h-full rounded-r-full hover:opacity-85 transition-opacity"
-                />
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-400 mt-2.5 tabular-nums">
-              <button
-                type="button"
-                onClick={() => onNavigate('calls', { direction: 'OUTBOUND' })}
-                className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100"
-              >
-                <span className="w-2.5 h-2.5 rounded-xs" style={{ backgroundColor: accentHex }} />
-                Outbound {pctOut}% ({data.kpis.outboundCalls})
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('calls', { direction: 'INBOUND' })}
-                className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100"
-              >
-                <span className="w-2.5 h-2.5 rounded-xs bg-blue-500" />
-                Inbound {pctIn}% ({data.kpis.inboundCalls})
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('calls', { direction: 'INTERNAL' })}
-                className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100"
-              >
-                <span className="w-2.5 h-2.5 rounded-xs bg-slate-400" />
-                Internal {pctInt}% ({data.kpis.internalCalls})
-              </button>
-            </div>
           </div>
-
-          <div className="pt-3 border-t border-slate-200/60 dark:border-white/10">
-            <div className="flex items-center justify-between mb-2.5">
-              <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                Subscriber Charge by Destination
-              </h3>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">Click to drill in</span>
-            </div>
-            <div className="space-y-2.5">
-              {data.byDestination.length === 0 ? (
-                <div className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
-                  No destination charges recorded yet.
-                </div>
-              ) : (
-                data.byDestination.map((d) => {
-                  const val = d.subscriberChargeCentavos || d.count;
-                  const pct = Math.max(4, Math.round((val / maxDestCharge) * 100));
-                  return (
-                    <button
-                      key={d.name}
-                      type="button"
-                      onClick={() => onNavigate('calls', { destinationType: d.name })}
-                      className="w-full grid grid-cols-[110px_1fr_92px] items-center gap-2.5 text-left group"
-                    >
-                      <span className="text-xs text-slate-700 dark:text-slate-300 truncate group-hover:underline">
-                        {d.name} ({d.count})
-                      </span>
-                      <span className="h-2.5 glass-track block">
-                        <span
-                          className="block h-full rounded-full"
-                          style={{ width: `${pct}%`, backgroundColor: accentHex }}
-                        />
-                      </span>
-                      <span className="text-xs font-mono tabular-nums text-right text-slate-900 dark:text-slate-100">
-                        {formatPhp(d.subscriberChargeCentavos)}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
+          <InteractiveRingDonut
+            items={destDonutItems}
+            defaultCenterPrimary={
+              useChargeForDest ? formatCompactPhp(totalChargeCentavos) : formatCompactCount(totalCalls)
+            }
+            defaultCenterSecondary={useChargeForDest ? 'Billed' : 'Calls'}
+            dark={darkMode}
+            accentHue={accentHue}
+            height={178}
+            emptyText="No destination charges"
+            onSelect={(item) => onNavigate('calls', { destinationType: item.key })}
+          />
+        </section>
       </div>
 
-      {/* Row 2: Department Spend + PBX Collector Status */}
+      {/* ROW 2: Department Spend vs Target + Key Metrics Sparklines + Collector Health Dial */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 glass-panel p-5">
-          <div className="flex items-center justify-between mb-3">
+        {/* Card 1: Department Spend Target Bar Chart */}
+        <section className="lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2 mb-1">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Spend by Department
-              </h2>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Spend by Department</h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Subscriber allocation across assigned extensions
+                Allocation against {data.deptSpendLimitCentavos ? 'spending limit' : 'department average'}
               </p>
             </div>
             <button
@@ -585,64 +1068,450 @@ export function DashboardView({
               Chargeback
             </button>
           </div>
-          <div className="space-y-3">
-            {data.byDepartment.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                No department call charges yet.
+
+          {topDepts.length === 0 ? (
+            <div className="h-[205px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              No department call charges recorded yet.
+            </div>
+          ) : (
+            <EChartPanel
+              option={deptBarOption}
+              height={205}
+              dark={darkMode}
+              onItemClick={(payload) => {
+                const match = deptOrdered[payload.dataIndex];
+                if (match?.departmentId) {
+                  onNavigate('calls', { departmentId: match.departmentId, departmentName: match.name });
+                } else {
+                  onNavigate('accounting');
+                }
+              }}
+            />
+          )}
+        </section>
+
+        {/* Card 2: Unified Key Metrics + Gradient Sparklines */}
+        <section className="lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Key Metrics</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Hover sparklines to inspect trend buckets
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('calls')}
+              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+            >
+              All Calls
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 divide-x divide-[var(--glass-line)] flex-1 items-stretch">
+            <div className="pr-1">
+              <SparklineMetricTile
+                label="Answered"
+                value={answeredCalls.toLocaleString()}
+                deltaLabel={answeredDelta ? `${answeredDelta} half/half` : `${totalCalls.toLocaleString()} total`}
+                deltaTone={answeredDelta?.startsWith('+') ? 'positive' : answeredDelta?.startsWith('-') ? 'negative' : 'neutral'}
+                series={spark.answered}
+                labels={spark.labels}
+                color={tokens.palette[0]}
+                formatPoint={(v) => `${Math.round(v).toLocaleString()} ans`}
+              />
+            </div>
+
+            <div className="pl-3 pr-1">
+              <SparklineMetricTile
+                label="Answer Rate"
+                value={`${asrPct.toFixed(1)}%`}
+                deltaLabel={asrDelta ? `${asrDelta} vs prior` : `${data.kpis.unansweredCalls} missed`}
+                deltaTone={asrDelta?.startsWith('+') ? 'positive' : asrDelta?.startsWith('-') ? 'negative' : 'neutral'}
+                series={spark.asr}
+                labels={spark.labels}
+                color={tokens.palette[1]}
+                formatPoint={(v) => `${v.toFixed(1)}% ASR`}
+              />
+            </div>
+
+            <div className="pl-3">
+              <SparklineMetricTile
+                label="Avg Call Cost"
+                value={formatPhp(avgCallCostCentavos)}
+                deltaLabel={avgCostDelta ? `${avgCostDelta} vs prior` : `Avg ${formatDuration(data.kpis.avgDurationSec ?? 0)}`}
+                deltaTone={avgCostDelta?.startsWith('-') ? 'positive' : avgCostDelta?.startsWith('+') ? 'negative' : 'neutral'}
+                series={spark.avgCostCentavos}
+                labels={spark.labels}
+                color={tokens.palette[2]}
+                formatPoint={(v) => formatPhp(Math.round(v))}
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-[var(--glass-line)] flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+            <span>Avg Talk: {formatDuration(data.kpis.totalCalls > 0 ? Math.round(data.kpis.totalDurationSec / data.kpis.totalCalls) : 0)}</span>
+            <span>Margin: {formatPhp(data.kpis.subscriberChargeCentavos - data.kpis.baseCostCentavos)}</span>
+          </div>
+        </section>
+
+        {/* Card 3: Collector & Rating Health Dial */}
+        <section className="lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2 mb-1">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Collector &amp; Rating Health</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                TCP ingestion, SMDR parse rate, and rating pipeline
+              </p>
+            </div>
+            <span
+              className={`text-xs font-semibold inline-flex items-center gap-1 ${
+                health.scorePct >= 85
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : health.scorePct >= 60
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: gaugeColor }}
+              />
+              {health.statusLabel}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[155px_minmax(0,1fr)] items-center gap-3">
+            <EChartPanel option={healthGaugeOption} height={152} dark={darkMode} />
+
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Controllers Up</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('pbx')}
+                  className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 hover:underline"
+                >
+                  {health.connectedCount}/{health.enabledCount}
+                </button>
               </div>
-            ) : (
-              data.byDepartment.map((dept) => {
-                const metric = dept.chargeCentavos || dept.calls;
-                const pct = Math.max(4, Math.round((metric / maxDeptCharge) * 100));
-                return (
-                  <div key={dept.name} className="grid grid-cols-[130px_1fr_92px] items-center gap-2.5">
-                    <span className="text-xs text-slate-700 dark:text-slate-300 truncate" title={dept.name}>
-                      {dept.name} ({dept.calls})
-                    </span>
-                    <div className="h-2.5 glass-track">
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${pct}%`, backgroundColor: accentHex }}
-                      />
-                    </div>
-                    <span className="text-xs font-mono tabular-nums text-right font-medium text-slate-900 dark:text-slate-100">
-                      {formatPhp(dept.chargeCentavos)}
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Parsed Rate</span>
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                  {health.parsedPct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Open Quarantine</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('inspector')}
+                  className={`font-mono font-semibold tabular-nums hover:underline ${
+                    health.unresolvedQuarantine > 0
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {health.unresolvedQuarantine}
+                </button>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600 dark:text-slate-400">Unrated / Alerts</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('calls', { billingStatus: 'UNRATED' })}
+                    className="hover:underline text-slate-900 dark:text-slate-100"
+                  >
+                    {health.unratedCalls}
+                  </button>
+                  <span className="text-slate-400 mx-1">/</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('alerts')}
+                    className="hover:underline text-slate-900 dark:text-slate-100"
+                  >
+                    {data.openAlerts}
+                  </button>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-2 pt-2.5 border-t border-[var(--glass-line)] flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+            <span className="truncate">Last ingest: {formatTimestamp(health.lastRecordAt)}</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('pbx')}
+              className="text-teal-700 dark:text-teal-300 font-medium hover:underline whitespace-nowrap shrink-0"
+            >
+              Manage Controllers
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* ROW 3: Grouped Outbound vs Inbound Flow + Monthly Highlighted Trend Columns */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Outbound vs Inbound Comparison */}
+        <section className="lg:col-span-6 glass-panel p-5 flex flex-col justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Outbound vs Inbound Traffic
+              </h2>
+              <div className="mt-1 flex items-baseline gap-3">
+                <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {asrPct.toFixed(1)}%
+                </span>
+                <span className="text-xs text-slate-600 dark:text-slate-400">
+                  answer rate ·{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {(data.kpis.outboundCalls + data.kpis.inboundCalls).toLocaleString()}
+                  </strong>{' '}
+                  external trunk calls
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-[3px]" style={{ backgroundColor: tokens.palette[0] }} />
+                Outbound
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-[3px]" style={{ backgroundColor: tokens.palette[2] }} />
+                Inbound
+              </span>
+            </div>
+          </div>
+
+          {flowLabels.length === 0 ? (
+            <div className="h-[176px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              No trunk flow records available for this window.
+            </div>
+          ) : (
+            <EChartPanel
+              option={flowOption}
+              height={176}
+              dark={darkMode}
+              onItemClick={(payload) => {
+                onNavigate('calls', {
+                  direction: payload.seriesName === 'Inbound' ? 'INBOUND' : 'OUTBOUND',
+                });
+              }}
+            />
+          )}
+        </section>
+
+        {/* Monthly Active Extensions & Spend Trend (Current Bar Highlighted) */}
+        <section className="lg:col-span-6 glass-panel p-5 flex flex-col justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {monthlyMetric === 'extensions' ? 'Active Extensions by Month' : 'Monthly Chargeback Trend'}
+              </h2>
+              <div className="mt-1 flex items-baseline gap-2.5">
+                <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {latestMonth
+                    ? monthlyMetric === 'extensions'
+                      ? latestMonth.activeExtensions.toLocaleString()
+                      : formatPhp(latestMonth.chargeCentavos)
+                    : '0'}
+                </span>
+                {latestMonth?.momPct !== null && latestMonth?.momPct !== undefined && (
+                  <span
+                    className={`text-xs font-mono font-semibold tabular-nums ${
+                      latestMonth.momPct >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {latestMonth.momPct >= 0 ? '+' : ''}
+                    {latestMonth.momPct}% MoM
+                  </span>
+                )}
+                <span className="text-xs text-slate-600 dark:text-slate-400">
+                  {months.length > 0 ? `last ${months.length} month(s)` : ''}
+                </span>
+              </div>
+            </div>
+
+            <div className="glass-seg">
+              <button
+                type="button"
+                aria-pressed={monthlyMetric === 'extensions'}
+                onClick={() => setMonthlyMetric('extensions')}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                Extensions
+              </button>
+              <button
+                type="button"
+                aria-pressed={monthlyMetric === 'charge'}
+                onClick={() => setMonthlyMetric('charge')}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                Charge ₱
+              </button>
+            </div>
+          </div>
+
+          {months.length === 0 ? (
+            <div className="h-[150px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              No monthly call history yet.
+            </div>
+          ) : (
+            <>
+              <EChartPanel option={monthlyOption} height={150} dark={darkMode} />
+              <div
+                className="grid gap-1 pt-1 text-center font-mono text-[10px] tabular-nums"
+                style={{ gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))` }}
+              >
+                {months.map((m) => (
+                  <div key={m.month} className="truncate">
+                    <span
+                      className={
+                        m.momPct === null
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : m.momPct >= 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                      }
+                    >
+                      {m.momPct === null ? 'Base' : `${m.momPct >= 0 ? '+' : ''}${m.momPct}%`}
                     </span>
                   </div>
-                );
-              })
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      {/* ROW 4: Real Recent Call & SMDR Stream Strip (Matching Video Bottom Feed Strip) */}
+      <section className="glass-panel p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 shrink-0">Recent Activity</span>
+            {latestCall ? (
+              <div className="text-xs text-slate-600 dark:text-slate-300 truncate font-mono tabular-nums">
+                Latest: <strong className="text-slate-900 dark:text-slate-100">{formatPhp(latestCall.subscriberChargeCentavos)}</strong>{' '}
+                · {latestCall.direction} {latestCall.callingParty} → {latestCall.calledParty} ·{' '}
+                {latestCall.departmentName} · {formatDuration(latestCall.durationSec)}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-500 dark:text-slate-400">No recent call records in filter</div>
             )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+            <button
+              type="button"
+              onClick={() => setLivePolling((v) => !v)}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+            >
+              {livePolling ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              <span>{livePolling ? 'Pause' : 'Live'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => loadDashboard(false)}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFeedExpanded((v) => !v)}
+              className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+            >
+              {feedExpanded ? 'Compact' : `Feed (${recentFeed.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('inspector')}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>SMDR Stream</span>
+            </button>
           </div>
         </div>
 
-        <div className="lg:col-span-7 glass-panel p-5">
+        {feedExpanded && recentFeed.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-[var(--glass-line)] overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="text-slate-500 dark:text-slate-400 border-b border-[var(--glass-line)]">
+                <tr>
+                  <th className="text-left py-1.5 font-medium">Timestamp</th>
+                  <th className="text-left py-1.5 font-medium">Direction</th>
+                  <th className="text-left py-1.5 font-medium">Party Flow</th>
+                  <th className="text-left py-1.5 font-medium">Department / Owner</th>
+                  <th className="text-left py-1.5 font-medium">Trunk</th>
+                  <th className="text-right py-1.5 font-medium">Duration</th>
+                  <th className="text-right py-1.5 font-medium">Charge</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--glass-line)]">
+                {recentFeed.map((row) => (
+                  <tr
+                    key={row.id}
+                    onClick={() =>
+                      onNavigate('calls', {
+                        search: row.extensionNumber || row.callingParty,
+                        searchField: row.extensionNumber ? 'ext' : 'any',
+                      })
+                    }
+                    className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                  >
+                    <td className="py-1.5 font-mono tabular-nums whitespace-nowrap text-slate-600 dark:text-slate-400">
+                      {formatTimestamp(row.startedAt)}
+                    </td>
+                    <td className="py-1.5 font-medium whitespace-nowrap">{row.direction}</td>
+                    <td className="py-1.5 font-mono tabular-nums whitespace-nowrap">
+                      {row.callingParty} → {row.normalizedNumber || row.calledParty}
+                    </td>
+                    <td className="py-1.5 truncate max-w-[200px]">
+                      {row.employeeName} · <span className="text-slate-500 dark:text-slate-400">{row.departmentName}</span>
+                    </td>
+                    <td className="py-1.5 text-slate-600 dark:text-slate-400 whitespace-nowrap">{row.trunkLabel}</td>
+                    <td className="py-1.5 text-right font-mono tabular-nums">{formatDuration(row.durationSec)}</td>
+                    <td className="py-1.5 text-right font-mono tabular-nums font-medium">
+                      {formatPhp(row.subscriberChargeCentavos)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* ROW 5: Controllers + Top Extensions + Trunk Groups Usage */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <section className="lg:col-span-4 glass-panel p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              PBX SMDR Collector Status
-            </h2>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">PBX Collectors</h2>
             <button
               type="button"
               onClick={() => onNavigate('pbx')}
               className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
             >
-              Manage Controllers
+              Configure
             </button>
           </div>
-          <div className="divide-y divide-slate-200/50 dark:divide-white/10">
+          <div className="divide-y divide-[var(--glass-line)]">
             {data.controllers.map((pbx) => (
               <div key={pbx.id} className="py-2.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <Server className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {pbx.name} · {pbx.siteName}
                     </div>
-                    <div className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-                      {pbx.ipAddress}:{pbx.smdrPort} ·{' '}
-                      {pbx.parserProfile === 'auto' && pbx.lastDetectedProfile
-                        ? `auto (${pbx.lastDetectedProfile})`
-                        : pbx.parserProfile}{' '}
-                      · {pbx.recordsReceived} rec
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums truncate">
+                      {pbx.ipAddress}:{pbx.smdrPort} · {pbx.recordsReceived} rec
                     </div>
                   </div>
                 </div>
@@ -667,49 +1536,33 @@ export function DashboardView({
               </div>
             ))}
           </div>
-          <div className="mt-3 pt-2 border-t border-slate-200/60 dark:border-white/10 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            Last event ingested:{' '}
-            {formatTimestamp(
-              data.controllers.reduce<string | null>((latest, c) => {
-                if (!c.lastRecordAt) return latest;
-                if (!latest) return c.lastRecordAt;
-                return c.lastRecordAt > latest ? c.lastRecordAt : latest;
-              }, null)
-            )}
-          </div>
-        </div>
-      </div>
+        </section>
 
-      {/* Row 3: Top Extensions + Trunk Groups Usage */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-6 glass-panel p-5">
+        <section className="lg:col-span-4 glass-panel p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Top Extensions by Charge
-            </h2>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Top Extensions by Charge</h2>
             <button
               type="button"
               onClick={() => onNavigate('calls')}
               className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
             >
-              View Call Records
+              View All
             </button>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
-              <thead className="border-b border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-400">
+              <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="text-left py-2 font-medium">Extension / Owner</th>
                   <th className="text-right py-2 font-medium">Calls</th>
-                  <th className="text-right py-2 font-medium">Talk</th>
                   <th className="text-right py-2 font-medium">Charge</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+              <tbody className="divide-y divide-[var(--glass-line)]">
                 {data.topExtensions.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-6 text-center text-slate-500 dark:text-slate-400">
-                      No call activity recorded for the selected date range and site.
+                    <td colSpan={3} className="py-6 text-center text-slate-500 dark:text-slate-400">
+                      No extension activity yet.
                     </td>
                   </tr>
                 ) : (
@@ -720,20 +1573,18 @@ export function DashboardView({
                         ext.extension !== 'System' &&
                         onNavigate('calls', { search: ext.extension, searchField: 'ext', searchOp: 'exact' })
                       }
-                      className={`hover:bg-white/45 dark:hover:bg-white/5 transition-colors ${
+                      className={`hover:bg-[var(--glass-hover)] transition-colors ${
                         ext.extension !== 'System' ? 'cursor-pointer' : ''
                       }`}
                     >
-                      <td className="py-2.5">
+                      <td className="py-2">
                         <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
                           {ext.extension}
                         </span>
                         <span className="text-slate-600 dark:text-slate-300 ml-2">{ext.employeeName}</span>
-                        <span className="text-slate-500 dark:text-slate-400 ml-1.5">· {ext.pbxName}</span>
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">{ext.calls}</td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">{formatDuration(ext.durationSec)}</td>
-                      <td className="py-2.5 text-right font-mono tabular-nums font-medium">
+                      <td className="py-2 text-right font-mono tabular-nums">{ext.calls}</td>
+                      <td className="py-2 text-right font-mono tabular-nums font-medium">
                         {formatPhp(ext.chargeCentavos)}
                       </td>
                     </tr>
@@ -742,51 +1593,46 @@ export function DashboardView({
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
 
-        <div className="lg:col-span-6 glass-panel p-5">
+        <section className="lg:col-span-4 glass-panel p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Trunk Groups Usage
-            </h2>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Trunk Groups Usage</h2>
             <button
               type="button"
               onClick={() => onNavigate('organization')}
               className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
             >
-              Trunk Mapping
+              Mapping
             </button>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
-              <thead className="border-b border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-400">
+              <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="text-left py-2 font-medium">Trunk Group</th>
                   <th className="text-right py-2 font-medium">Calls</th>
-                  <th className="text-right py-2 font-medium">Talk</th>
                   <th className="text-right py-2 font-medium">Base Cost</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+              <tbody className="divide-y divide-[var(--glass-line)]">
                 {(data.trunkGroups ?? []).length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-6 text-center text-slate-500 dark:text-slate-400">
+                    <td colSpan={3} className="py-6 text-center text-slate-500 dark:text-slate-400">
                       No trunk groups configured.
                     </td>
                   </tr>
                 ) : (
                   (data.trunkGroups ?? []).map((tg) => (
-                    <tr key={tg.id} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors">
-                      <td className="py-2.5">
+                    <tr key={tg.id} className="hover:bg-[var(--glass-hover)] transition-colors">
+                      <td className="py-2">
                         <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
                           {tg.groupCode}
                         </span>
                         <span className="text-slate-600 dark:text-slate-300 ml-2">{tg.name}</span>
-                        <span className="text-slate-500 dark:text-slate-400 ml-1.5">· {tg.trunkType}</span>
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">{tg.calls}</td>
-                      <td className="py-2.5 text-right font-mono tabular-nums">{formatDuration(tg.durationSec)}</td>
-                      <td className="py-2.5 text-right font-mono tabular-nums font-medium">
+                      <td className="py-2 text-right font-mono tabular-nums">{tg.calls}</td>
+                      <td className="py-2 text-right font-mono tabular-nums font-medium">
                         {formatPhp(tg.baseCostCentavos)}
                       </td>
                     </tr>
@@ -795,7 +1641,7 @@ export function DashboardView({
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

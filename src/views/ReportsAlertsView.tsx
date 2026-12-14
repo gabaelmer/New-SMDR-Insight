@@ -1,8 +1,10 @@
 import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
+import { EChartPanel, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
-import type { CallFilterPreset, CallRecordRow, UserRole } from '../types/smdr.ts';
+import type { CallFilterPreset, CallRecordRow, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface ReportItem {
   id: string;
@@ -155,6 +157,8 @@ interface DepartmentSpend {
 export interface ReportsAlertsViewProps {
   mode: 'reports' | 'alerts';
   siteFilter: string;
+  darkMode?: boolean;
+  accentHue?: UiThemeSettings['accentHue'];
   userRole?: UserRole;
   onAlertsChanged?: () => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
@@ -234,6 +238,8 @@ function getCallPresetForEvent(ev: AlertEvent): CallFilterPreset {
 export function ReportsAlertsView({
   mode,
   siteFilter,
+  darkMode = false,
+  accentHue = 'teal',
   userRole,
   onAlertsChanged,
   onNavigateCalls,
@@ -1068,60 +1074,110 @@ export function ReportsAlertsView({
               {deptSpendList.length === 0 ? (
                 <div className="text-xs text-slate-500 dark:text-slate-400">No departmental spend recorded yet.</div>
               ) : (
-                <div className="space-y-3 pt-1">
-                  {deptSpendList.map((dept) => {
-                    const rawPct = Math.round((dept.subscriberChargeCentavos / deptLimitCentavos) * 100);
-                    const pct = Math.min(100, Math.max(dept.subscriberChargeCentavos > 0 ? 3 : 0, rawPct));
-                    const isOver = dept.subscriberChargeCentavos > deptLimitCentavos;
-                    const isWarn = !isOver && rawPct >= 80;
-                    return (
-                      <div key={dept.departmentId} className="space-y-1 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-900 dark:text-slate-100">
-                            {dept.departmentName}{' '}
-                            <span className="text-slate-500 dark:text-slate-400 font-normal">({dept.division})</span>
-                          </span>
-                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                            {dept.callCount.toLocaleString()} calls ·{' '}
-                            <strong
-                              className={
-                                isOver
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : isWarn
-                                    ? 'text-amber-700 dark:text-amber-300'
-                                    : 'text-teal-700 dark:text-teal-300'
-                              }
-                            >
-                              ₱
-                              {(dept.subscriberChargeCentavos / 100).toLocaleString('en-PH', {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
-                            </strong>{' '}
-                            <span className="text-slate-500 dark:text-slate-400">
-                              of ₱
-                              {(deptLimitCentavos / 100).toLocaleString('en-PH', {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
-                            </span>
-                          </span>
-                        </div>
-                        <div className="glass-track h-2 w-full">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              isOver ? 'bg-red-600 dark:bg-red-500' : isWarn ? 'bg-amber-500' : ''
-                            }`}
-                            style={{
-                              width: `${pct}%`,
-                              ...(!isOver && !isWarn ? { background: 'var(--accent-primary)' } : {}),
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                (() => {
+                  const tokens = getChartTokens(darkMode, accentHue);
+                  const limitPhp = Number((deptLimitCentavos / 100).toFixed(2));
+                  const orderedDepts = [...deptSpendList].slice(0, 10).reverse();
+                  const deptLimitOption = {
+                    tooltip: {
+                      trigger: 'axis' as const,
+                      axisPointer: { type: 'shadow' as const },
+                      ...tokens.tooltip,
+                      formatter: (params: Array<{ dataIndex: number }>) => {
+                        const d = orderedDepts[params[0]?.dataIndex ?? 0];
+                        if (!d) return '';
+                        const pct = Math.round((d.subscriberChargeCentavos / Math.max(1, deptLimitCentavos)) * 100);
+                        return `<div style="font-weight:600;margin-bottom:2px">${d.departmentName} (${d.division})</div>
+                          <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
+                            Billed: <strong>${formatPhp(d.subscriberChargeCentavos)}</strong> (${pct}% of limit)<br/>
+                            Base: ${formatPhp(d.baseCostCentavos)} · ${d.callCount.toLocaleString()} calls
+                          </div>`;
+                      },
+                    },
+                    grid: { top: 22, right: 86, bottom: 18, left: 136 },
+                    xAxis: {
+                      type: 'value' as const,
+                      max: (val: { max: number }) => Math.max(val.max, limitPhp * 1.08),
+                      splitLine: { lineStyle: { color: tokens.gridLine } },
+                      axisLabel: {
+                        color: tokens.textSecondary,
+                        fontSize: 10,
+                        fontFamily: 'JetBrains Mono',
+                        formatter: (v: number) => (v >= 1000 ? `₱${(v / 1000).toFixed(0)}k` : `₱${v}`),
+                      },
+                    },
+                    yAxis: {
+                      type: 'category' as const,
+                      data: orderedDepts.map((d) =>
+                        d.departmentName.length > 18 ? `${d.departmentName.slice(0, 17)}…` : d.departmentName
+                      ),
+                      axisLine: { show: false },
+                      axisTick: { show: false },
+                      axisLabel: { color: tokens.textPrimary, fontSize: 11 },
+                    },
+                    series: [
+                      {
+                        name: 'Billed Spend',
+                        type: 'bar',
+                        barMaxWidth: 13,
+                        itemStyle: {
+                          borderRadius: [0, 5, 5, 0],
+                          color: (p: { dataIndex: number }) => {
+                            const d = orderedDepts[p.dataIndex];
+                            if (!d) return tokens.palette[0];
+                            const rawPct = Math.round((d.subscriberChargeCentavos / Math.max(1, deptLimitCentavos)) * 100);
+                            if (d.subscriberChargeCentavos > deptLimitCentavos) return '#f43f5e';
+                            if (rawPct >= 80) return '#f59e0b';
+                            return tokens.palette[0];
+                          },
+                        },
+                        label: {
+                          show: true,
+                          position: 'right' as const,
+                          color: tokens.textSecondary,
+                          fontSize: 10,
+                          fontFamily: 'JetBrains Mono',
+                          formatter: (p: { dataIndex: number }) => {
+                            const d = orderedDepts[p.dataIndex];
+                            return d ? formatPhp(d.subscriberChargeCentavos) : '';
+                          },
+                        },
+                        markLine: {
+                          symbol: ['none', 'none'],
+                          label: {
+                            formatter: `Limit ${formatPhp(deptLimitCentavos)}`,
+                            position: 'insideEndTop' as const,
+                            color: '#f59e0b',
+                            fontSize: 10,
+                            fontFamily: 'JetBrains Mono',
+                          },
+                          lineStyle: { color: '#f59e0b', type: 'dashed' as const, width: 1.5 },
+                          data: [{ xAxis: limitPhp }],
+                        },
+                        data: orderedDepts.map((d) => Number((d.subscriberChargeCentavos / 100).toFixed(2))),
+                      },
+                    ],
+                  };
+
+                  return (
+                    <div className="space-y-3 pt-1">
+                      <EChartPanel
+                        option={deptLimitOption}
+                        height={Math.max(170, orderedDepts.length * 34 + 44)}
+                        dark={darkMode}
+                        onItemClick={(payload) => {
+                          const dept = orderedDepts[payload.dataIndex];
+                          if (dept && onNavigateCalls) {
+                            onNavigateCalls({
+                              departmentId: dept.departmentId,
+                              departmentName: dept.departmentName,
+                            });
+                          }
+                        }}
+                      />
+                    </div>
+                  );
+                })()
               )}
             </div>
           </div>
@@ -1555,6 +1611,170 @@ export function ReportsAlertsView({
                   </button>
                 )}
               </div>
+
+              {/* Visual Analytics Breakdown (Unified Usage vs Cost Bar Comparison + Interactive Destination Donut) */}
+              {preview?.reconciliation && preview.reconciliation.totals.calls > 0 && (() => {
+                const rec = preview.reconciliation;
+                const tokens = getChartTokens(darkMode, accentHue);
+                const barSource = rec.byTrunk.length > 1 ? rec.byTrunk.slice(0, 7) : rec.bySite.slice(0, 7);
+                const isCostMode = viewMode === 'cost';
+                const totalWeight = Math.max(
+                  1,
+                  rec.byDestination.reduce(
+                    (s, d) => s + (isCostMode ? d.totalWithTaxCentavos || d.calls : d.calls),
+                    0
+                  )
+                );
+
+                const destDonutItems: DonutSliceItem[] = rec.byDestination.slice(0, 6).map((d, idx) => {
+                  const val = isCostMode ? d.totalWithTaxCentavos || d.calls : d.calls;
+                  return {
+                    key: d.destinationType || d.label,
+                    label: d.destinationLabel || d.label,
+                    value: val,
+                    displayValue: isCostMode ? formatPhp(d.totalWithTaxCentavos) : `${d.calls.toLocaleString()} calls`,
+                    secondaryValue: isCostMode
+                      ? `${d.calls.toLocaleString()} calls · Base ${formatPhp(d.baseCostCentavos)}`
+                      : `Talk ${formatDuration(d.durationSec)}`,
+                    pct: (val / totalWeight) * 100,
+                    color: tokens.palette[idx % tokens.palette.length],
+                  };
+                });
+
+                const barOption = {
+                  tooltip: {
+                    trigger: 'axis' as const,
+                    axisPointer: { type: 'shadow' as const },
+                    ...tokens.tooltip,
+                  },
+                  legend: {
+                    bottom: 0,
+                    textStyle: { color: tokens.textSecondary, fontSize: 11 },
+                  },
+                  grid: { top: 14, right: 12, bottom: 32, left: 48 },
+                  xAxis: {
+                    type: 'category' as const,
+                    data: barSource.map((r) => (r.label.length > 14 ? `${r.label.slice(0, 13)}…` : r.label)),
+                    axisLine: { lineStyle: { color: tokens.axisLine } },
+                    axisTick: { show: false },
+                    axisLabel: { color: tokens.textSecondary, fontSize: 10 },
+                  },
+                  yAxis: {
+                    type: 'value' as const,
+                    splitNumber: 3,
+                    splitLine: { lineStyle: { color: tokens.gridLine } },
+                    axisLabel: {
+                      color: tokens.textSecondary,
+                      fontSize: 10,
+                      fontFamily: 'JetBrains Mono',
+                      formatter: (v: number) => (isCostMode ? (v >= 1000 ? `₱${(v / 1000).toFixed(0)}k` : `₱${v}`) : `${v}`),
+                    },
+                  },
+                  series: isCostMode
+                    ? [
+                        {
+                          name: 'Carrier Cost',
+                          type: 'bar',
+                          barMaxWidth: 14,
+                          itemStyle: { color: tokens.palette[2], borderRadius: [4, 4, 0, 0] },
+                          data: barSource.map((r) => Number((r.baseCostCentavos / 100).toFixed(2))),
+                        },
+                        {
+                          name: 'Internal Charge',
+                          type: 'bar',
+                          barMaxWidth: 14,
+                          itemStyle: { color: tokens.palette[1], borderRadius: [4, 4, 0, 0] },
+                          data: barSource.map((r) => Number((r.subscriberChargeCentavos / 100).toFixed(2))),
+                        },
+                        {
+                          name: 'Total incl. VAT',
+                          type: 'bar',
+                          barMaxWidth: 14,
+                          itemStyle: { color: tokens.palette[0], borderRadius: [4, 4, 0, 0] },
+                          data: barSource.map((r) => Number((r.totalWithTaxCentavos / 100).toFixed(2))),
+                        },
+                      ]
+                    : [
+                        {
+                          name: 'Total Calls',
+                          type: 'bar',
+                          barMaxWidth: 16,
+                          itemStyle: { color: tokens.palette[0], borderRadius: [4, 4, 0, 0] },
+                          data: barSource.map((r) => r.calls),
+                        },
+                        {
+                          name: 'Answered',
+                          type: 'bar',
+                          barMaxWidth: 16,
+                          itemStyle: { color: tokens.palette[1], borderRadius: [4, 4, 0, 0] },
+                          data: barSource.map((r) => r.answeredCalls),
+                        },
+                      ],
+                };
+
+                return (
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                    <div className="xl:col-span-7 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          {isCostMode
+                            ? `Cost Reconciliation by ${rec.byTrunk.length > 1 ? 'Trunk / Route' : 'Site'}`
+                            : `Call Volume & Answer Rate by ${rec.byTrunk.length > 1 ? 'Trunk / Route' : 'Site'}`}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Click bar to reconcile</span>
+                      </div>
+                      <EChartPanel
+                        option={barOption}
+                        height={186}
+                        dark={darkMode}
+                        onItemClick={(payload) => {
+                          const row = barSource[payload.dataIndex];
+                          if (row) {
+                            openReconciliationDrilldown(
+                              row.drillFilter,
+                              `${row.label}`,
+                              row.trunkLabel || ''
+                            );
+                          }
+                        }}
+                      />
+                    </div>
+
+                    <div className="xl:col-span-5 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 flex flex-col justify-between">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          {isCostMode ? 'Billed Share by Destination' : 'Traffic Share by Destination'}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Click slice to drill</span>
+                      </div>
+                      <InteractiveRingDonut
+                        items={destDonutItems}
+                        defaultCenterPrimary={
+                          isCostMode
+                            ? formatPhp(rec.totals.totalWithTaxCentavos)
+                            : rec.totals.calls.toLocaleString()
+                        }
+                        defaultCenterSecondary={isCostMode ? 'Incl. VAT' : 'Total calls'}
+                        dark={darkMode}
+                        accentHue={accentHue}
+                        height={164}
+                        onSelect={(item) => {
+                          const match = rec.byDestination.find(
+                            (d) => (d.destinationType || d.label) === item.key
+                          );
+                          if (match) {
+                            openReconciliationDrilldown(
+                              match.drillFilter,
+                              `Destination: ${match.label}`,
+                              ''
+                            );
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Usage View vs Cost View Reconciliation Panels */}
               {(viewMode === 'usage' || viewMode === 'cost') && preview?.reconciliation ? (

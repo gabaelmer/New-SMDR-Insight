@@ -1,20 +1,108 @@
-import { BarChart } from 'echarts/charts';
-import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
+import { BarChart, GaugeChart, LineChart, PieChart } from 'echarts/charts';
+import {
+  GraphicComponent,
+  GridComponent,
+  LegendComponent,
+  MarkLineComponent,
+  TooltipComponent,
+} from 'echarts/components';
 import * as echarts from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useEffect, useRef } from 'react';
+import { getAccentHex } from '../lib/theme.ts';
+import type { UiThemeSettings } from '../types/smdr.ts';
 
-echarts.use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
+echarts.use([
+  BarChart,
+  LineChart,
+  PieChart,
+  GaugeChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  MarkLineComponent,
+  GraphicComponent,
+  CanvasRenderer,
+]);
+
+export interface ChartClickPayload {
+  name: string;
+  seriesName?: string;
+  dataIndex: number;
+  value?: unknown;
+}
 
 interface EChartPanelProps {
   option: echarts.EChartsCoreOption;
   height?: number;
   dark?: boolean;
+  className?: string;
+  onItemClick?: (payload: ChartClickPayload) => void;
+  onItemHover?: (payload: ChartClickPayload | null) => void;
 }
 
-export function EChartPanel({ option, height = 280, dark = false }: EChartPanelProps) {
+export function getChartTokens(dark: boolean, accentHue: UiThemeSettings['accentHue'] = 'teal') {
+  const accentPrimary = getAccentHex(accentHue);
+  const brightPalette =
+    accentHue === 'sky'
+      ? ['#38bdf8', '#2dd4bf', '#818cf8', '#f59e0b', '#fb7185', '#a78bfa']
+      : accentHue === 'indigo'
+        ? ['#818cf8', '#2dd4bf', '#38bdf8', '#f59e0b', '#fb7185', '#34d399']
+        : accentHue === 'emerald'
+          ? ['#34d399', '#38bdf8', '#818cf8', '#f59e0b', '#fb7185', '#2dd4bf']
+          : ['#2dd4bf', '#38bdf8', '#818cf8', '#f59e0b', '#fb7185', '#a78bfa'];
+
+  const lightPalette =
+    accentHue === 'sky'
+      ? ['#0284c7', '#0f766e', '#4f46e5', '#d97706', '#e11d48', '#7c3aed']
+      : accentHue === 'indigo'
+        ? ['#4338ca', '#0f766e', '#0284c7', '#d97706', '#e11d48', '#059669']
+        : accentHue === 'emerald'
+          ? ['#059669', '#0284c7', '#4f46e5', '#d97706', '#e11d48', '#0d9488']
+          : ['#0f766e', '#0284c7', '#4f46e5', '#d97706', '#e11d48', '#7c3aed'];
+
+  return {
+    accentPrimary,
+    accentBright: brightPalette[0],
+    palette: dark ? brightPalette : lightPalette,
+    textPrimary: dark ? '#f1f5f9' : '#0f172a',
+    textSecondary: dark ? '#94a3b8' : '#475569',
+    textMuted: dark ? '#64748b' : '#64748b',
+    gridLine: dark ? 'rgba(148, 163, 184, 0.11)' : 'rgba(15, 23, 42, 0.08)',
+    axisLine: dark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(15, 23, 42, 0.14)',
+    trackBg: dark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+    ringGapColor: dark ? '#0b1220' : '#f8fafc',
+    tooltip: {
+      backgroundColor: dark ? 'rgba(11, 18, 32, 0.96)' : 'rgba(255, 255, 255, 0.97)',
+      borderColor: dark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(15, 23, 42, 0.12)',
+      borderWidth: 1,
+      textStyle: {
+        color: dark ? '#f1f5f9' : '#0f172a',
+        fontSize: 12,
+        fontFamily: '"DM Sans", sans-serif',
+      },
+      extraCssText: dark
+        ? 'border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,0.55); backdrop-filter: blur(12px);'
+        : 'border-radius: 12px; box-shadow: 0 12px 30px rgba(15,23,42,0.14); backdrop-filter: blur(12px);',
+    },
+  };
+}
+
+export function EChartPanel({
+  option,
+  height = 280,
+  dark = false,
+  className = '',
+  onItemClick,
+  onItemHover,
+}: EChartPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const clickHandlerRef = useRef(onItemClick);
+  const hoverHandlerRef = useRef(onItemHover);
+
+  clickHandlerRef.current = onItemClick;
+  hoverHandlerRef.current = onItemHover;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -22,6 +110,32 @@ export function EChartPanel({ option, height = 280, dark = false }: EChartPanelP
 
     const chart = echarts.init(el, dark ? 'dark' : undefined);
     chartRef.current = chart;
+
+    chart.on('click', (params: Record<string, unknown>) => {
+      if (!clickHandlerRef.current) return;
+      clickHandlerRef.current({
+        name: String(params.name ?? ''),
+        seriesName: typeof params.seriesName === 'string' ? params.seriesName : undefined,
+        dataIndex: typeof params.dataIndex === 'number' ? params.dataIndex : 0,
+        value: params.value,
+      });
+    });
+
+    chart.on('mouseover', (params: Record<string, unknown>) => {
+      if (!hoverHandlerRef.current) return;
+      hoverHandlerRef.current({
+        name: String(params.name ?? ''),
+        seriesName: typeof params.seriesName === 'string' ? params.seriesName : undefined,
+        dataIndex: typeof params.dataIndex === 'number' ? params.dataIndex : 0,
+        value: params.value,
+      });
+    });
+
+    chart.on('globalout', () => {
+      if (hoverHandlerRef.current) {
+        hoverHandlerRef.current(null);
+      }
+    });
 
     const observer = new ResizeObserver(() => {
       chart.resize();
@@ -40,11 +154,19 @@ export function EChartPanel({ option, height = 280, dark = false }: EChartPanelP
     chartRef.current.setOption(
       {
         backgroundColor: 'transparent',
+        animationDuration: 360,
+        animationEasing: 'cubicOut',
         ...option,
       },
       true
     );
   }, [option, dark]);
 
-  return <div ref={containerRef} style={{ height: `${height}px`, width: '100%' }} />;
+  return (
+    <div
+      ref={containerRef}
+      style={{ height: `${height}px`, width: '100%' }}
+      className={`${onItemClick ? 'cursor-pointer' : ''} ${className}`}
+    />
+  );
 }

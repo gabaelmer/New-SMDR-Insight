@@ -547,6 +547,8 @@ export default function App() {
             {activeTab === 'calls' && (
               <CallRecordsView
                 siteFilter={siteFilter}
+                darkMode={darkMode}
+                accentHue={uiTheme.accentHue}
                 initialFilters={callFilterPreset}
                 onClearInitialFilters={() => setCallFilterPreset(null)}
               />
@@ -554,6 +556,8 @@ export default function App() {
             {activeTab === 'accounting' && (
               <AccountingTariffsView
                 mode="accounting"
+                darkMode={darkMode}
+                accentHue={uiTheme.accentHue}
                 userRole={user.role}
                 onNavigateCalls={(preset) => navigateToModule('calls', preset)}
               />
@@ -561,6 +565,8 @@ export default function App() {
             {activeTab === 'tariffs' && (
               <AccountingTariffsView
                 mode="tariffs"
+                darkMode={darkMode}
+                accentHue={uiTheme.accentHue}
                 userRole={user.role}
                 simulatorPreset={simulatorPreset}
                 onClearSimulatorPreset={() => setSimulatorPreset(null)}
@@ -587,6 +593,8 @@ export default function App() {
               <ReportsAlertsView
                 mode="reports"
                 siteFilter={siteFilter}
+                darkMode={darkMode}
+                accentHue={uiTheme.accentHue}
                 userRole={user.role}
                 onNavigateCalls={(preset) => navigateToModule('calls', preset)}
               />
@@ -595,6 +603,8 @@ export default function App() {
               <ReportsAlertsView
                 mode="alerts"
                 siteFilter={siteFilter}
+                darkMode={darkMode}
+                accentHue={uiTheme.accentHue}
                 userRole={user.role}
                 onAlertsChanged={refreshOpenAlerts}
                 onNavigateCalls={(preset) => navigateToModule('calls', preset)}

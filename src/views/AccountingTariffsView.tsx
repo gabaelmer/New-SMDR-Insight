@@ -9,8 +9,10 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
+import { EChartPanel, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiFetch, formatPhp } from '../lib/api.ts';
-import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
+import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface TariffPlan {
   id: number;
@@ -515,6 +517,8 @@ function CentavosInput({
 
 export interface AccountingTariffsViewProps {
   mode: 'accounting' | 'tariffs';
+  darkMode?: boolean;
+  accentHue?: UiThemeSettings['accentHue'];
   userRole?: UserRole;
   simulatorPreset?: {
     dialedNumber?: string;
@@ -534,6 +538,8 @@ export interface AccountingTariffsViewProps {
 
 export function AccountingTariffsView({
   mode,
+  darkMode = false,
+  accentHue = 'teal',
   userRole,
   simulatorPreset,
   onClearSimulatorPreset,
@@ -1397,9 +1403,168 @@ export function AccountingTariffsView({
             </div>
           )}
 
-          {/* Show tables when period is open OR when a locked period contains historical call/adjustment records */}
+          {/* Show charts + tables when period is open OR when a locked period contains historical call/adjustment records */}
           {currentPeriod && (!periodLocked || hasLockedPeriodActivity) && (
             <>
+              {/* Visual Chargeback Summary Row */}
+              {chargeback && chargeback.rows.length > 0 && chargeback.totals && chargeback.totals.totalCalls > 0 && (() => {
+                const tokens = getChartTokens(darkMode, accentHue);
+                const chartDepts = chargeback.rows.filter(
+                  (r) => r.baseCostCentavos > 0 || r.subscriberChargeCentavos > 0 || r.totalCalls > 0
+                ).slice(0, 8);
+                const totalsByCat = [
+                  {
+                    key: 'MOBILE',
+                    label: 'Mobile',
+                    value: chargeback.rows.reduce((s, r) => s + r.mobileCentavos, 0),
+                  },
+                  {
+                    key: 'NDD',
+                    label: 'NDD',
+                    value: chargeback.rows.reduce((s, r) => s + r.nddCentavos, 0),
+                  },
+                  {
+                    key: 'IDD',
+                    label: 'IDD',
+                    value: chargeback.rows.reduce((s, r) => s + r.iddCentavos, 0),
+                  },
+                  {
+                    key: 'LOCAL',
+                    label: 'Local',
+                    value: chargeback.rows.reduce((s, r) => s + r.localCentavos, 0),
+                  },
+                ];
+                const catSum = Math.max(
+                  1,
+                  totalsByCat.reduce((s, c) => s + c.value, 0)
+                );
+                const catDonutItems: DonutSliceItem[] = totalsByCat.map((c, idx) => ({
+                  key: c.key,
+                  label: c.label,
+                  value: c.value,
+                  displayValue: formatPhp(c.value),
+                  pct: (c.value / catSum) * 100,
+                  color: tokens.palette[idx % tokens.palette.length],
+                }));
+
+                const deptCompareOption = {
+                  tooltip: {
+                    trigger: 'axis' as const,
+                    axisPointer: { type: 'shadow' as const },
+                    ...tokens.tooltip,
+                  },
+                  legend: {
+                    bottom: 0,
+                    textStyle: { color: tokens.textSecondary, fontSize: 11 },
+                  },
+                  grid: { top: 14, right: 12, bottom: 32, left: 52 },
+                  xAxis: {
+                    type: 'category' as const,
+                    data: chartDepts.map((r) => (r.departmentName.length > 13 ? `${r.departmentName.slice(0, 12)}…` : r.departmentName)),
+                    axisLine: { lineStyle: { color: tokens.axisLine } },
+                    axisTick: { show: false },
+                    axisLabel: { color: tokens.textSecondary, fontSize: 10 },
+                  },
+                  yAxis: {
+                    type: 'value' as const,
+                    splitNumber: 3,
+                    splitLine: { lineStyle: { color: tokens.gridLine } },
+                    axisLabel: {
+                      color: tokens.textSecondary,
+                      fontSize: 10,
+                      fontFamily: 'JetBrains Mono',
+                      formatter: (v: number) => (v >= 1000 ? `₱${(v / 1000).toFixed(0)}k` : `₱${v}`),
+                    },
+                  },
+                  series: [
+                    {
+                      name: 'Carrier Cost',
+                      type: 'bar',
+                      barMaxWidth: 14,
+                      itemStyle: { color: tokens.palette[2], borderRadius: [4, 4, 0, 0] },
+                      data: chartDepts.map((r) => Number((r.baseCostCentavos / 100).toFixed(2))),
+                    },
+                    {
+                      name: 'Billed Price',
+                      type: 'bar',
+                      barMaxWidth: 14,
+                      itemStyle: { color: tokens.palette[0], borderRadius: [4, 4, 0, 0] },
+                      data: chartDepts.map((r) => Number((r.subscriberChargeCentavos / 100).toFixed(2))),
+                    },
+                    {
+                      name: 'Total Due',
+                      type: 'bar',
+                      barMaxWidth: 14,
+                      itemStyle: { color: tokens.palette[1], borderRadius: [4, 4, 0, 0] },
+                      data: chartDepts.map((r) => Number((r.totalDueCentavos / 100).toFixed(2))),
+                    },
+                  ],
+                };
+
+                return (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    <section className="lg:col-span-7 glass-panel p-4 flex flex-col justify-between">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div>
+                          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Cost vs Billed Price by Department
+                          </h2>
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
+                            Click any department bar to open its statement
+                          </p>
+                        </div>
+                        <span className="text-xs font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
+                          {formatPhp(chargeback.totals.totalDueCentavos)} due
+                        </span>
+                      </div>
+                      <EChartPanel
+                        option={deptCompareOption}
+                        height={186}
+                        dark={darkMode}
+                        onItemClick={(payload) => {
+                          const dept = chartDepts[payload.dataIndex];
+                          if (dept) {
+                            setStatementDeptId((prev) => (prev === dept.departmentId ? null : dept.departmentId));
+                          }
+                        }}
+                      />
+                    </section>
+
+                    <section className="lg:col-span-5 glass-panel p-4 flex flex-col justify-between">
+                      <div className="mb-2">
+                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          Charge Allocation by Category
+                        </h2>
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
+                          Subscriber charges before tax &amp; adjustments
+                        </p>
+                      </div>
+                      <InteractiveRingDonut
+                        items={catDonutItems}
+                        defaultCenterPrimary={formatPhp(chargeback.totals.subscriberChargeCentavos)}
+                        defaultCenterSecondary="Subtotal"
+                        dark={darkMode}
+                        accentHue={accentHue}
+                        height={166}
+                        emptyText="No rated category charges"
+                        onSelect={(item) => {
+                          if (onNavigateCalls) {
+                            onNavigateCalls({
+                              view: 'calls',
+                              billingPeriodId: currentPeriod.id,
+                              periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                              destinationType: item.key,
+                              defaultDrawerTab: 'accounting',
+                              scopeLabel: `${item.label} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                            });
+                          }
+                        }}
+                      />
+                    </section>
+                  </div>
+                );
+              })()}
+
               {/* Chargeback by Department */}
               <section className="glass-panel rounded-[18px] overflow-hidden">
                 <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
@@ -2611,7 +2776,79 @@ export function AccountingTariffsView({
                       </table>
                     </div>
 
-                    <div className="p-4 border-t border-[var(--glass-line)]">
+                    <div className="p-4 border-t border-[var(--glass-line)] space-y-3">
+                      {(() => {
+                        const tokens = getChartTokens(darkMode, accentHue);
+                        const localFree =
+                          selectedDraftRule.call_type === 'LOCAL' && selectedPlan?.local_calls_free === 1;
+                        const samples = MATRIX_DURATIONS.map((d) => ({
+                          label: d.label,
+                          ...computeDraftRuleSample(selectedDraftRule, d.sec, Boolean(localFree)),
+                        }));
+                        const curveOption = {
+                          tooltip: {
+                            trigger: 'axis' as const,
+                            ...tokens.tooltip,
+                          },
+                          legend: {
+                            bottom: 0,
+                            textStyle: { color: tokens.textSecondary, fontSize: 10 },
+                          },
+                          grid: { top: 10, right: 12, bottom: 28, left: 44 },
+                          xAxis: {
+                            type: 'category' as const,
+                            data: samples.map((s) => s.label),
+                            axisLine: { lineStyle: { color: tokens.axisLine } },
+                            axisTick: { show: false },
+                            axisLabel: { color: tokens.textSecondary, fontSize: 10, fontFamily: 'JetBrains Mono' },
+                          },
+                          yAxis: {
+                            type: 'value' as const,
+                            splitNumber: 3,
+                            splitLine: { lineStyle: { color: tokens.gridLine } },
+                            axisLabel: {
+                              color: tokens.textSecondary,
+                              fontSize: 10,
+                              fontFamily: 'JetBrains Mono',
+                              formatter: (v: number) => `₱${v}`,
+                            },
+                          },
+                          series: [
+                            {
+                              name: 'Provider Cost',
+                              type: 'line',
+                              smooth: false,
+                              symbolSize: 6,
+                              lineStyle: { width: 2, type: 'dashed' as const, color: tokens.palette[2] },
+                              itemStyle: { color: tokens.palette[2] },
+                              data: samples.map((s) => Number((s.baseCostCentavos / 100).toFixed(2))),
+                            },
+                            {
+                              name: 'Billed (incl. VAT)',
+                              type: 'line',
+                              smooth: false,
+                              symbolSize: 6,
+                              lineStyle: { width: 2.5, color: tokens.palette[0] },
+                              itemStyle: { color: tokens.palette[0] },
+                              areaStyle: {
+                                color: {
+                                  type: 'linear',
+                                  x: 0,
+                                  y: 0,
+                                  x2: 0,
+                                  y2: 1,
+                                  colorStops: [
+                                    { offset: 0, color: darkMode ? 'rgba(45, 212, 191, 0.25)' : 'rgba(15, 118, 110, 0.2)' },
+                                    { offset: 1, color: 'rgba(15, 118, 110, 0.01)' },
+                                  ],
+                                },
+                              },
+                              data: samples.map((s) => Number((s.totalCentavos / 100).toFixed(2))),
+                            },
+                          ],
+                        };
+                        return <EChartPanel option={curveOption} height={150} dark={darkMode} />;
+                      })()}
                       <div className="glass-notice px-3 py-2.5 rounded-[12px] text-xs text-slate-700 dark:text-slate-300">
                         Enter the prices on your own provider bill, then set the markup the company wants to apply. The app does not depend on which provider carries the call.
                       </div>
@@ -3296,6 +3533,54 @@ export function AccountingTariffsView({
                           </div>
                         </div>
                       </div>
+
+                      {(() => {
+                        const tokens = getChartTokens(darkMode, accentHue);
+                        const markupOnly = Math.max(0, simResult.subscriberChargeCentavos - simResult.baseCostCentavos);
+                        const simTotal = Math.max(1, simResult.subscriberChargeCentavos + simResult.taxCentavos);
+                        const simSlices: DonutSliceItem[] = [
+                          {
+                            key: 'base',
+                            label: 'Provider Cost',
+                            value: simResult.baseCostCentavos,
+                            displayValue: formatPhp(simResult.baseCostCentavos),
+                            pct: (simResult.baseCostCentavos / simTotal) * 100,
+                            color: tokens.palette[2],
+                          },
+                          {
+                            key: 'markup',
+                            label: 'Company Markup',
+                            value: markupOnly,
+                            displayValue: formatPhp(markupOnly),
+                            pct: (markupOnly / simTotal) * 100,
+                            color: tokens.palette[0],
+                          },
+                          {
+                            key: 'tax',
+                            label: 'VAT',
+                            value: simResult.taxCentavos,
+                            displayValue: formatPhp(simResult.taxCentavos),
+                            pct: (simResult.taxCentavos / simTotal) * 100,
+                            color: tokens.palette[3],
+                          },
+                        ];
+                        return (
+                          <div className="glass-subsurface border rounded-[14px] p-4">
+                            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-2">
+                              Charge Composition
+                            </div>
+                            <InteractiveRingDonut
+                              items={simSlices}
+                              defaultCenterPrimary={formatPhp(simResult.subscriberChargeCentavos + simResult.taxCentavos)}
+                              defaultCenterSecondary="Total billed"
+                              dark={darkMode}
+                              accentHue={accentHue}
+                              height={146}
+                              emptyText="₱0.00 call charge"
+                            />
+                          </div>
+                        );
+                      })()}
 
                       <div className="glass-subsurface border rounded-[14px] p-4 space-y-2">
                         <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">

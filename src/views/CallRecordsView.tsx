@@ -18,12 +18,14 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { getAccentHex } from '../lib/theme.ts';
 import type {
   CallDirectionBucket,
   CallDirectionSummary,
   CallFilterPreset,
   CallRecordRow,
   SiteCollectionGap,
+  UiThemeSettings,
   UnknownExtensionCallRow,
   UnknownExtensionSummaryItem,
   ZeroUsageExtensionRow,
@@ -33,6 +35,8 @@ interface CallRecordsViewProps {
   siteFilter: string;
   initialFilters?: CallFilterPreset | null;
   onClearInitialFilters?: () => void;
+  darkMode?: boolean;
+  accentHue?: UiThemeSettings['accentHue'];
 }
 
 type RecordsViewMode = 'calls' | 'unknown_extensions' | 'zero_usage';
@@ -67,7 +71,14 @@ function phpInputToCentavos(raw: string): string | null {
   return String(Math.round(Number(trimmed) * 100));
 }
 
-export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilters }: CallRecordsViewProps) {
+export function CallRecordsView({
+  siteFilter,
+  initialFilters,
+  onClearInitialFilters,
+  darkMode = false,
+  accentHue = 'teal',
+}: CallRecordsViewProps) {
+  const accentHex = getAccentHex(accentHue);
   const [viewMode, setViewMode] = useState<RecordsViewMode>(initialFilters?.view || 'calls');
 
   // Main Call Records state
@@ -768,24 +779,28 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                     label: 'Inbound Calls',
                     icon: PhoneIncoming,
                     iconColor: 'text-sky-700 dark:text-sky-300',
+                    barColor: darkMode ? '#38bdf8' : '#0284c7',
                   },
                   {
                     key: 'OUTBOUND',
                     label: 'Outbound Calls',
                     icon: PhoneOutgoing,
                     iconColor: 'text-teal-700 dark:text-teal-300',
+                    barColor: accentHex,
                   },
                   {
                     key: 'INTERNAL',
                     label: 'Internal Calls',
                     icon: ArrowLeftRight,
                     iconColor: 'text-indigo-700 dark:text-indigo-300',
+                    barColor: darkMode ? '#a78bfa' : '#6366f1',
                   },
                 ] as const
-              ).map(({ key, label, icon: Icon, iconColor }) => {
+              ).map(({ key, label, icon: Icon, iconColor, barColor }) => {
                 const bucket = directionSummary[key];
                 const totalAll = directionSummary.ALL.count;
-                const sharePct = totalAll > 0 ? ((bucket.count / totalAll) * 100).toFixed(1) : '0.0';
+                const shareNum = totalAll > 0 ? (bucket.count / totalAll) * 100 : 0;
+                const sharePct = shareNum.toFixed(1);
                 const answerRate = bucket.count > 0 ? Math.round((bucket.answeredCount / bucket.count) * 100) : 0;
                 const avgSec = bucket.count > 0 ? Math.round(bucket.durationSec / bucket.count) : 0;
                 const missedCount = Math.max(0, bucket.count - bucket.answeredCount);
@@ -810,8 +825,9 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                         </span>
                         <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
                       </div>
-                      <span className="text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {active ? `Filtered · ${sharePct}%` : `${sharePct}% of total`}
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: barColor }} />
+                        {active ? `Filtered · ${sharePct}%` : `${sharePct}% share`}
                       </span>
                     </div>
 
@@ -822,9 +838,19 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                         </span>
                         <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>
                       </div>
-                      <span className="text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300">
-                        {bucket.answeredCount.toLocaleString()} answered ({answerRate}%)
+                      <span className="text-xs font-medium font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        {bucket.answeredCount.toLocaleString()} ans · {answerRate}% ASR
                       </span>
+                    </div>
+
+                    <div className="mt-2 h-1.5 w-full rounded-full overflow-hidden bg-slate-200/80 dark:bg-white/[0.08]">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.min(100, Math.max(bucket.count > 0 ? 4 : 0, answerRate))}%`,
+                          backgroundColor: barColor,
+                        }}
+                      />
                     </div>
 
                     <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-2 gap-3 text-xs">

@@ -1,5 +1,5 @@
-import { useId, useState } from 'react';
-import { EChartPanel, getChartTokens } from './EChartPanel.tsx';
+import { useId, useMemo, useState } from 'react';
+import { EChartPanel, escapeHtml, getChartTokens } from './EChartPanel.tsx';
 import type { UiThemeSettings } from '../types/smdr.ts';
 
 export interface DonutSliceItem {
@@ -34,13 +34,71 @@ export function InteractiveRingDonut({
   onSelect,
 }: InteractiveRingDonutProps) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
-  const tokens = getChartTokens(dark, accentHue);
+  const [hoverSource, setHoverSource] = useState<'chart' | 'legend' | null>(null);
 
-  const nonZeroItems = items.filter((i) => i.value > 0);
+  const nonZeroItems = useMemo(() => items.filter((i) => i.value > 0), [items]);
   const activeItem = hoveredKey ? items.find((i) => i.key === hoveredKey) ?? null : null;
 
   const centerPrimary = activeItem ? `${activeItem.pct.toFixed(1)}%` : defaultCenterPrimary;
   const centerSecondary = activeItem ? activeItem.label : defaultCenterSecondary;
+
+  const legendHighlightIndex = useMemo(() => {
+    if (hoverSource !== 'legend' || !hoveredKey) return null;
+    const idx = nonZeroItems.findIndex((i) => i.key === hoveredKey);
+    return idx >= 0 ? idx : null;
+  }, [hoverSource, hoveredKey, nonZeroItems]);
+
+  const option = useMemo(() => {
+    const tokens = getChartTokens(dark, accentHue);
+    return {
+      tooltip: {
+        trigger: 'item' as const,
+        ...tokens.tooltip,
+        formatter: (params: { name: string; dataIndex: number }) => {
+          const item = nonZeroItems[params.dataIndex];
+          if (!item) return escapeHtml(params.name);
+          return `<div style="font-weight:600;margin-bottom:2px">${escapeHtml(item.label)}</div>
+            <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
+              ${escapeHtml(item.displayValue)} · ${item.pct.toFixed(1)}%
+            </div>
+            ${item.secondaryValue ? `<div style="opacity:0.75;font-size:11px">${escapeHtml(item.secondaryValue)}</div>` : ''}`;
+        },
+      },
+      series: [
+        {
+          type: 'pie',
+          radius: ['66%', '86%'],
+          center: ['50%', '50%'],
+          avoidLabelOverlap: false,
+          padAngle: 2.5,
+          itemStyle: {
+            borderRadius: 4,
+            borderColor: tokens.ringGapColor,
+            borderWidth: 1.5,
+          },
+          emphasis: {
+            focus: 'self' as const,
+            scale: true,
+            scaleSize: 4,
+          },
+          blur: {
+            itemStyle: {
+              opacity: 0.42,
+            },
+          },
+          label: { show: false },
+          labelLine: { show: false },
+          data: nonZeroItems.map((item) => ({
+            name: item.label,
+            value: item.value,
+            itemStyle: {
+              color: item.color,
+            },
+          })),
+        },
+      ],
+    };
+  }, [nonZeroItems, dark, accentHue]);
 
   if (nonZeroItems.length === 0) {
     return (
@@ -53,50 +111,6 @@ export function InteractiveRingDonut({
     );
   }
 
-  const option = {
-    tooltip: {
-      trigger: 'item' as const,
-      ...tokens.tooltip,
-      formatter: (params: { name: string; dataIndex: number }) => {
-        const item = nonZeroItems[params.dataIndex];
-        if (!item) return params.name;
-        return `<div style="font-weight:600;margin-bottom:2px">${item.label}</div>
-          <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
-            ${item.displayValue} · ${item.pct.toFixed(1)}%
-          </div>
-          ${item.secondaryValue ? `<div style="opacity:0.75;font-size:11px">${item.secondaryValue}</div>` : ''}`;
-      },
-    },
-    series: [
-      {
-        type: 'pie',
-        radius: ['66%', '86%'],
-        center: ['50%', '50%'],
-        avoidLabelOverlap: false,
-        padAngle: 2.5,
-        itemStyle: {
-          borderRadius: 4,
-          borderColor: tokens.ringGapColor,
-          borderWidth: 1.5,
-        },
-        emphasis: {
-          scale: true,
-          scaleSize: 4,
-        },
-        label: { show: false },
-        labelLine: { show: false },
-        data: nonZeroItems.map((item) => ({
-          name: item.label,
-          value: item.value,
-          itemStyle: {
-            color: item.color,
-            opacity: hoveredKey && hoveredKey !== item.key ? 0.42 : 1,
-          },
-        })),
-      },
-    ],
-  };
-
   return (
     <div className="grid grid-cols-1 sm:grid-cols-[164px_minmax(0,1fr)] items-center gap-4">
       <div className="relative mx-auto w-[164px]" style={{ height: `${height}px` }}>
@@ -104,13 +118,16 @@ export function InteractiveRingDonut({
           option={option}
           height={height}
           dark={dark}
+          highlightIndex={legendHighlightIndex}
           onItemHover={(p) => {
             if (!p) {
               setHoveredKey(null);
+              setHoverSource(null);
               return;
             }
             const item = nonZeroItems[p.dataIndex];
             setHoveredKey(item ? item.key : null);
+            setHoverSource(item ? 'chart' : null);
           }}
           onItemClick={(p) => {
             const item = nonZeroItems[p.dataIndex];
@@ -135,8 +152,14 @@ export function InteractiveRingDonut({
             <button
               key={item.key}
               type="button"
-              onMouseEnter={() => setHoveredKey(item.key)}
-              onMouseLeave={() => setHoveredKey(null)}
+              onMouseEnter={() => {
+                setHoverSource('legend');
+                setHoveredKey(item.key);
+              }}
+              onMouseLeave={() => {
+                setHoverSource(null);
+                setHoveredKey(null);
+              }}
               onClick={() => onSelect?.(item)}
               className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-[9px] text-xs transition-all text-left ${
                 onSelect ? 'cursor-pointer' : 'cursor-default'

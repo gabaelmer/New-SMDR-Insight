@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, SparklineMetricTile, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
-import { EChartPanel, getChartTokens } from '../components/EChartPanel.tsx';
+import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -255,7 +255,7 @@ export function DashboardView({
         if (seq !== loadSeqRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load dashboard summary');
       } finally {
-        if (seq === loadSeqRef.current && !silent) {
+        if (seq === loadSeqRef.current) {
           setLoading(false);
         }
       }
@@ -331,6 +331,7 @@ export function DashboardView({
   }
 
   const tokens = getChartTokens(darkMode, accentHue);
+  const activeDateRange = getDateWindowRange(dateWindow);
   const canRunSimulator =
     data.simulator.listening &&
     (!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator');
@@ -379,7 +380,7 @@ export function DashboardView({
       },
       formatter: (params: Array<{ axisValue: string; seriesName: string; value: number; color: string }>) => {
         if (!Array.isArray(params) || params.length === 0) return '';
-        const head = `<div style="font-weight:600;margin-bottom:4px">${params[0].axisValue}</div>`;
+        const head = `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(params[0].axisValue)}</div>`;
         const lines = params
           .map((p) => {
             const formatted =
@@ -387,7 +388,7 @@ export function DashboardView({
                 ? `₱${Number(p.value ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                 : `${Number(p.value ?? 0).toLocaleString()} calls`;
             return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:11px;margin-top:2px">
-              <span><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${p.color};margin-right:6px"></span>${p.seriesName}</span>
+              <span><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${escapeHtml(p.color)};margin-right:6px"></span>${escapeHtml(p.seriesName)}</span>
               <strong style="font-family:'JetBrains Mono',monospace">${formatted}</strong>
             </div>`;
           })
@@ -531,7 +532,7 @@ export function DashboardView({
       formatter: (params: Array<{ dataIndex: number }>) => {
         const d = deptOrdered[params[0]?.dataIndex ?? 0];
         if (!d) return '';
-        return `<div style="font-weight:600;margin-bottom:2px">${d.name}</div>
+        return `<div style="font-weight:600;margin-bottom:2px">${escapeHtml(d.name)}</div>
           <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
             Billed: ${formatPhp(d.chargeCentavos)} · ${d.calls.toLocaleString()} calls
           </div>`;
@@ -696,6 +697,20 @@ export function DashboardView({
       trigger: 'axis' as const,
       axisPointer: { type: 'shadow' as const },
       ...tokens.tooltip,
+      formatter: (params: Array<{ axisValue?: string; dataIndex: number; seriesName: string; value: number; color: string }>) => {
+        if (!Array.isArray(params) || params.length === 0) return '';
+        const clickedDay = activeVolumeSeries === 'day' ? daySeries.slice(-10)[params[0].dataIndex] : undefined;
+        const heading = escapeHtml(clickedDay?.date ?? params[0].axisValue ?? '');
+        const lines = params
+          .map(
+            (p) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:11px;margin-top:2px">
+              <span><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${escapeHtml(p.color)};margin-right:6px"></span>${escapeHtml(p.seriesName)}</span>
+              <strong style="font-family:'JetBrains Mono',monospace">${Number(p.value ?? 0).toLocaleString()} calls</strong>
+            </div>`
+          )
+          .join('');
+        return `<div style="font-weight:600;margin-bottom:4px">${heading}</div>${lines}`;
+      },
     },
     grid: { top: 14, right: 10, bottom: 24, left: 36 },
     xAxis: {
@@ -749,7 +764,7 @@ export function DashboardView({
       formatter: (params: Array<{ dataIndex: number }>) => {
         const m = months[params[0]?.dataIndex ?? 0];
         if (!m) return '';
-        return `<div style="font-weight:600;margin-bottom:3px">${m.month}</div>
+        return `<div style="font-weight:600;margin-bottom:3px">${escapeHtml(m.month)}</div>
           <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
             Active Extensions: <strong>${m.activeExtensions}</strong><br/>
             Calls: <strong>${m.calls.toLocaleString()}</strong><br/>
@@ -1001,7 +1016,7 @@ export function DashboardView({
                 if (activeVolumeSeries === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(payload.name)) {
                   onNavigate('calls', { startDate: payload.name, endDate: payload.name });
                 } else {
-                  onNavigate('calls');
+                  onNavigate('calls', activeDateRange);
                 }
               }}
             />
@@ -1022,7 +1037,7 @@ export function DashboardView({
             accentHue={accentHue}
             height={178}
             emptyText="No calls in scope"
-            onSelect={(item) => onNavigate('calls', { direction: item.key })}
+            onSelect={(item) => onNavigate('calls', { direction: item.key, ...activeDateRange })}
           />
         </section>
 
@@ -1044,7 +1059,7 @@ export function DashboardView({
             accentHue={accentHue}
             height={178}
             emptyText="No destination charges"
-            onSelect={(item) => onNavigate('calls', { destinationType: item.key })}
+            onSelect={(item) => onNavigate('calls', { destinationType: item.key, ...activeDateRange })}
           />
         </section>
       </div>
@@ -1080,8 +1095,12 @@ export function DashboardView({
               dark={darkMode}
               onItemClick={(payload) => {
                 const match = deptOrdered[payload.dataIndex];
-                if (match?.departmentId) {
-                  onNavigate('calls', { departmentId: match.departmentId, departmentName: match.name });
+                if (match) {
+                  onNavigate('calls', {
+                    departmentId: match.departmentId ?? 'unassigned',
+                    departmentName: match.name,
+                    ...activeDateRange,
+                  });
                 } else {
                   onNavigate('accounting');
                 }
@@ -1220,7 +1239,7 @@ export function DashboardView({
                 <span className="font-mono font-semibold tabular-nums">
                   <button
                     type="button"
-                    onClick={() => onNavigate('calls', { billingStatus: 'UNRATED' })}
+                    onClick={() => onNavigate('calls', { billingStatus: 'UNRATED', ...activeDateRange })}
                     className="hover:underline text-slate-900 dark:text-slate-100"
                   >
                     {health.unratedCalls}
@@ -1295,8 +1314,10 @@ export function DashboardView({
               height={176}
               dark={darkMode}
               onItemClick={(payload) => {
+                const clickedDay = activeVolumeSeries === 'day' ? daySeries.slice(-10)[payload.dataIndex] : undefined;
                 onNavigate('calls', {
                   direction: payload.seriesName === 'Inbound' ? 'INBOUND' : 'OUTBOUND',
+                  ...(clickedDay ? { startDate: clickedDay.date, endDate: clickedDay.date } : activeDateRange),
                 });
               }}
             />
@@ -1461,6 +1482,7 @@ export function DashboardView({
                       onNavigate('calls', {
                         search: row.extensionNumber || row.callingParty,
                         searchField: row.extensionNumber ? 'ext' : 'any',
+                        ...activeDateRange,
                       })
                     }
                     className="hover:bg-[var(--glass-hover)] cursor-pointer"
@@ -1571,7 +1593,12 @@ export function DashboardView({
                       key={`${ext.pbxId}-${ext.extension}-${idx}`}
                       onClick={() =>
                         ext.extension !== 'System' &&
-                        onNavigate('calls', { search: ext.extension, searchField: 'ext', searchOp: 'exact' })
+                        onNavigate('calls', {
+                          search: ext.extension,
+                          searchField: 'ext',
+                          searchOp: 'exact',
+                          ...activeDateRange,
+                        })
                       }
                       className={`hover:bg-[var(--glass-hover)] transition-colors ${
                         ext.extension !== 'System' ? 'cursor-pointer' : ''

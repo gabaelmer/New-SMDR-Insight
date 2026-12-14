@@ -32,11 +32,21 @@ export interface ChartClickPayload {
   value?: unknown;
 }
 
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 interface EChartPanelProps {
   option: echarts.EChartsCoreOption;
   height?: number;
   dark?: boolean;
   className?: string;
+  highlightIndex?: number | null;
   onItemClick?: (payload: ChartClickPayload) => void;
   onItemHover?: (payload: ChartClickPayload | null) => void;
 }
@@ -93,6 +103,7 @@ export function EChartPanel({
   height = 280,
   dark = false,
   className = '',
+  highlightIndex = null,
   onItemClick,
   onItemHover,
 }: EChartPanelProps) {
@@ -100,6 +111,7 @@ export function EChartPanel({
   const chartRef = useRef<echarts.ECharts | null>(null);
   const clickHandlerRef = useRef(onItemClick);
   const hoverHandlerRef = useRef(onItemHover);
+  const prevLegendHighlightRef = useRef<number | null>(null);
 
   clickHandlerRef.current = onItemClick;
   hoverHandlerRef.current = onItemHover;
@@ -110,6 +122,7 @@ export function EChartPanel({
 
     const chart = echarts.init(el, dark ? 'dark' : undefined);
     chartRef.current = chart;
+    prevLegendHighlightRef.current = null;
 
     chart.on('click', (params: Record<string, unknown>) => {
       if (!clickHandlerRef.current) return;
@@ -161,6 +174,19 @@ export function EChartPanel({
       true
     );
   }, [option, dark]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const prev = prevLegendHighlightRef.current;
+    if (prev !== null && prev !== highlightIndex) {
+      chart.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex: prev });
+    }
+    if (typeof highlightIndex === 'number' && highlightIndex >= 0) {
+      chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: highlightIndex });
+    }
+    prevLegendHighlightRef.current = typeof highlightIndex === 'number' && highlightIndex >= 0 ? highlightIndex : null;
+  }, [highlightIndex]);
 
   return (
     <div

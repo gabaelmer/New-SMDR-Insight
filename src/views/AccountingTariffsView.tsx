@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
-import { EChartPanel, getChartTokens } from '../components/EChartPanel.tsx';
+import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiFetch, formatPhp } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -1452,6 +1452,28 @@ export function AccountingTariffsView({
                     trigger: 'axis' as const,
                     axisPointer: { type: 'shadow' as const },
                     ...tokens.tooltip,
+                    formatter: (
+                      params: Array<{
+                        axisValue?: string;
+                        dataIndex: number;
+                        seriesName: string;
+                        value: number;
+                        color: string;
+                      }>
+                    ) => {
+                      if (!Array.isArray(params) || params.length === 0) return '';
+                      const dept = chartDepts[params[0].dataIndex];
+                      const heading = escapeHtml(dept?.departmentName ?? params[0].axisValue ?? '');
+                      const lines = params
+                        .map(
+                          (p) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:11px;margin-top:2px">
+                            <span><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${escapeHtml(p.color)};margin-right:6px"></span>${escapeHtml(p.seriesName)}</span>
+                            <strong style="font-family:'JetBrains Mono',monospace">₱${Number(p.value ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                          </div>`
+                        )
+                        .join('');
+                      return `<div style="font-weight:600;margin-bottom:4px">${heading}</div>${lines}`;
+                    },
                   },
                   legend: {
                     bottom: 0,
@@ -2789,6 +2811,26 @@ export function AccountingTariffsView({
                           tooltip: {
                             trigger: 'axis' as const,
                             ...tokens.tooltip,
+                            formatter: (
+                              params: Array<{
+                                axisValue?: string;
+                                seriesName: string;
+                                value: number;
+                                color: string;
+                              }>
+                            ) => {
+                              if (!Array.isArray(params) || params.length === 0) return '';
+                              const heading = escapeHtml(params[0].axisValue ?? '');
+                              const lines = params
+                                .map(
+                                  (p) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:11px;margin-top:2px">
+                                    <span><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${escapeHtml(p.color)};margin-right:6px"></span>${escapeHtml(p.seriesName)}</span>
+                                    <strong style="font-family:'JetBrains Mono',monospace">₱${Number(p.value ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                  </div>`
+                                )
+                                .join('');
+                              return `<div style="font-weight:600;margin-bottom:4px">Duration: ${heading}</div>${lines}`;
+                            },
                           },
                           legend: {
                             bottom: 0,

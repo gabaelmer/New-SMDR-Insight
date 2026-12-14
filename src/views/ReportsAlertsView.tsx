@@ -2,7 +2,7 @@ import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, R
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
-import { EChartPanel, getChartTokens } from '../components/EChartPanel.tsx';
+import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallFilterPreset, CallRecordRow, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -1087,7 +1087,7 @@ export function ReportsAlertsView({
                         const d = orderedDepts[params[0]?.dataIndex ?? 0];
                         if (!d) return '';
                         const pct = Math.round((d.subscriberChargeCentavos / Math.max(1, deptLimitCentavos)) * 100);
-                        return `<div style="font-weight:600;margin-bottom:2px">${d.departmentName} (${d.division})</div>
+                        return `<div style="font-weight:600;margin-bottom:2px">${escapeHtml(d.departmentName)} (${escapeHtml(d.division)})</div>
                           <div style="font-family:'JetBrains Mono',monospace;font-size:11px">
                             Billed: <strong>${formatPhp(d.subscriberChargeCentavos)}</strong> (${pct}% of limit)<br/>
                             Base: ${formatPhp(d.baseCostCentavos)} · ${d.callCount.toLocaleString()} calls
@@ -1618,16 +1618,15 @@ export function ReportsAlertsView({
                 const tokens = getChartTokens(darkMode, accentHue);
                 const barSource = rec.byTrunk.length > 1 ? rec.byTrunk.slice(0, 7) : rec.bySite.slice(0, 7);
                 const isCostMode = viewMode === 'cost';
+                const totalCostWeight = rec.byDestination.reduce((s, d) => s + d.totalWithTaxCentavos, 0);
+                const useCostWeight = isCostMode && totalCostWeight > 0;
                 const totalWeight = Math.max(
                   1,
-                  rec.byDestination.reduce(
-                    (s, d) => s + (isCostMode ? d.totalWithTaxCentavos || d.calls : d.calls),
-                    0
-                  )
+                  rec.byDestination.reduce((s, d) => s + (isCostMode ? d.totalWithTaxCentavos : d.calls), 0)
                 );
 
                 const destDonutItems: DonutSliceItem[] = rec.byDestination.slice(0, 6).map((d, idx) => {
-                  const val = isCostMode ? d.totalWithTaxCentavos || d.calls : d.calls;
+                  const val = isCostMode ? d.totalWithTaxCentavos : d.calls;
                   return {
                     key: d.destinationType || d.label,
                     label: d.destinationLabel || d.label,
@@ -1636,7 +1635,7 @@ export function ReportsAlertsView({
                     secondaryValue: isCostMode
                       ? `${d.calls.toLocaleString()} calls · Base ${formatPhp(d.baseCostCentavos)}`
                       : `Talk ${formatDuration(d.durationSec)}`,
-                    pct: (val / totalWeight) * 100,
+                    pct: isCostMode ? (useCostWeight ? (val / totalWeight) * 100 : 0) : (val / totalWeight) * 100,
                     color: tokens.palette[idx % tokens.palette.length],
                   };
                 });
@@ -1646,6 +1645,34 @@ export function ReportsAlertsView({
                     trigger: 'axis' as const,
                     axisPointer: { type: 'shadow' as const },
                     ...tokens.tooltip,
+                    formatter: (
+                      params: Array<{
+                        axisValue?: string;
+                        dataIndex: number;
+                        seriesName: string;
+                        value: number;
+                        color: string;
+                      }>
+                    ) => {
+                      if (!Array.isArray(params) || params.length === 0) return '';
+                      const row = barSource[params[0].dataIndex];
+                      const heading = escapeHtml(row?.label ?? params[0].axisValue ?? '');
+                      const lines = params
+                        .map((p) => {
+                          const formatted = isCostMode
+                            ? `₱${Number(p.value ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                            : `${Number(p.value ?? 0).toLocaleString()} calls`;
+                          return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:11px;margin-top:2px">
+                            <span><span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${escapeHtml(p.color)};margin-right:6px"></span>${escapeHtml(p.seriesName)}</span>
+                            <strong style="font-family:'JetBrains Mono',monospace">${formatted}</strong>
+                          </div>`;
+                        })
+                        .join('');
+                      const extra = row
+                        ? `<div style="margin-top:4px;opacity:0.75;font-size:11px;font-family:'JetBrains Mono',monospace">${row.calls.toLocaleString()} calls · Talk ${formatDuration(row.durationSec)}</div>`
+                        : '';
+                      return `<div style="font-weight:600;margin-bottom:4px">${heading}</div>${lines}${extra}`;
+                    },
                   },
                   legend: {
                     bottom: 0,
@@ -1758,6 +1785,7 @@ export function ReportsAlertsView({
                         dark={darkMode}
                         accentHue={accentHue}
                         height={164}
+                        emptyText={isCostMode ? 'No billed charges in scope' : 'No traffic in scope'}
                         onSelect={(item) => {
                           const match = rec.byDestination.find(
                             (d) => (d.destinationType || d.label) === item.key

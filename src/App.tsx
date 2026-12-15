@@ -12,7 +12,14 @@ import {
   type NavCategoryId,
   type NavModuleId,
 } from './lib/navigation.ts';
-import { applyUiThemeToDocument, DEFAULT_CLIENT_UI_THEME, normalizeUiTheme } from './lib/theme.ts';
+import {
+  applyUiThemeToDocument,
+  DEFAULT_CLIENT_UI_THEME,
+  getPreferredInitialColorMode,
+  normalizeUiTheme,
+  readStoredColorMode,
+  saveStoredColorMode,
+} from './lib/theme.ts';
 import type { CallFilterPreset, SessionUser, UiThemeSettings } from './types/smdr.ts';
 import { AccountingTariffsView } from './views/AccountingTariffsView.tsx';
 import { AdminLinuxView } from './views/AdminLinuxView.tsx';
@@ -187,7 +194,11 @@ export default function App() {
   }, [mobileNavOpen]);
 
   function updateThemeState(next: unknown) {
-    setUiTheme((prev) => normalizeUiTheme(next, prev ?? FALLBACK_UI_THEME));
+    setUiTheme((prev) => {
+      const normalized = normalizeUiTheme(next, prev ?? FALLBACK_UI_THEME);
+      saveStoredColorMode(normalized.colorMode);
+      return normalized;
+    });
   }
 
   useEffect(() => {
@@ -215,7 +226,13 @@ export default function App() {
       .then((res) => {
         setAuthStatus(res);
         if (res.uiTheme) {
-          updateThemeState(res.uiTheme);
+          const preferredColor = readStoredColorMode() ?? getPreferredInitialColorMode();
+          setUiTheme((prev) =>
+            normalizeUiTheme(
+              { ...res.uiTheme, colorMode: preferredColor },
+              prev ?? FALLBACK_UI_THEME
+            )
+          );
         }
       })
       .catch(() => setAuthStatus({ needsBootstrap: false, envPasscodeActive: false, enterpriseName: 'SMDR Insight' }));
@@ -297,6 +314,7 @@ export default function App() {
     const current = uiTheme ?? FALLBACK_UI_THEME;
     const nextColorMode: UiThemeSettings['colorMode'] = current.colorMode === 'dark' ? 'light' : 'dark';
     const optimistic: UiThemeSettings = { ...current, colorMode: nextColorMode };
+    saveStoredColorMode(nextColorMode);
     updateThemeState(optimistic);
 
     const canPersistTheme =

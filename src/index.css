@@ -509,77 +509,160 @@ select option {
     border-color: #1e293b;
   }
 
-  /* Sculptural VoIP Login Stage & Matte Hardware Surface */
+  /* Sculptural Enterprise IP Telephone Login Stage & Matte-Graphite Hardware */
   .voip-login-stage {
     background:
-      radial-gradient(64% 58% at 50% 42%, rgba(255, 255, 255, 0.78) 0%, rgba(235, 242, 246, 0) 70%),
-      linear-gradient(160deg, #dce6ec 0%, #eaf1f5 48%, #d6e0e7 100%);
+      radial-gradient(62% 56% at 50% 42%, rgba(255, 255, 255, 0.72) 0%, rgba(237, 243, 247, 0) 70%),
+      linear-gradient(160deg, #E2EBF1 0%, #EDF3F7 52%, #DCE6ED 100%);
   }
 
   .dark .voip-login-stage {
     background:
-      radial-gradient(60% 56% at 50% 44%, rgba(20, 184, 166, 0.14) 0%, rgba(10, 17, 28, 0) 70%),
-      linear-gradient(160deg, #070d16 0%, #0d1726 52%, #070d16 100%);
+      radial-gradient(60% 56% at 50% 44%, rgba(20, 184, 166, 0.14) 0%, rgba(11, 17, 32, 0) 72%),
+      linear-gradient(160deg, #070B14 0%, #0B1120 52%, #070C17 100%);
   }
 
   .voip-chassis {
     background:
-      radial-gradient(120% 80% at 22% 10%, rgba(255, 255, 255, 0.08) 0%, transparent 55%),
-      linear-gradient(148deg, #2d3137 0%, #1d2025 46%, #131519 100%);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+      radial-gradient(120% 80% at 22% 8%, rgba(255, 255, 255, 0.085) 0%, transparent 56%),
+      linear-gradient(150deg, #292D33 0%, #1C1F25 46%, #14171B 100%);
+    border: 1px solid rgba(255, 255, 255, 0.13);
     box-shadow:
       inset 0 1.5px 1px rgba(255, 255, 255, 0.18),
-      inset 0 -3px 6px rgba(0, 0, 0, 0.72),
-      0 36px 76px -18px rgba(15, 23, 42, 0.42),
-      0 14px 28px -12px rgba(15, 23, 42, 0.25);
+      inset 0 -3px 6px rgba(0, 0, 0, 0.78),
+      0 36px 76px -18px rgba(15, 23, 42, 0.44),
+      0 14px 28px -12px rgba(15, 23, 42, 0.28);
   }
 
   .dark .voip-chassis {
     border-color: rgba(255, 255, 255, 0.12);
     box-shadow:
       inset 0 1.5px 1px rgba(255, 255, 255, 0.16),
-      inset 0 -3px 6px rgba(0, 0, 0, 0.85),
-      0 38px 84px -16px rgba(0, 0, 0, 0.78),
-      0 0 0 1px rgba(45, 212, 191, 0.08);
+      inset 0 -3px 6px rgba(0, 0, 0, 0.88),
+      0 40px 88px -16px rgba(0, 0, 0, 0.82),
+      0 0 0 1px rgba(20, 184, 166, 0.08);
   }
 
   .voip-cradle-pocket {
-    background: linear-gradient(180deg, #0f1115 0%, #191c21 52%, #0d0f13 100%);
+    background: linear-gradient(180deg, #0E1014 0%, #181B20 54%, #0C0E12 100%);
     box-shadow:
       inset 0 4px 10px rgba(0, 0, 0, 0.88),
-      inset 0 -1px 1px rgba(255, 255, 255, 0.1),
-      0 1px 0 rgba(255, 255, 255, 0.07);
+      inset 0 -1px 1px rgba(255, 255, 255, 0.09),
+      0 1px 0 rgba(255, 255, 255, 0.06);
   }
 
   .voip-screen-bezel {
-    background: linear-gradient(180deg, #0c0e12 0%, #1b1e24 100%);
+    background: linear-gradient(180deg, #0B0D11 0%, #1B1E24 100%);
     box-shadow:
-      inset 0 2px 5px rgba(0, 0, 0, 0.9),
+      inset 0 2px 5px rgba(0, 0, 0, 0.92),
       0 1px 0 rgba(255, 255, 255, 0.1);
   }
 
   .voip-screen-surface {
-    background: linear-gradient(180deg, #ffffff 0%, #fbfcfd 100%);
+    background: linear-gradient(180deg, #FFFFFF 0%, #F9FBFD 100%);
     box-shadow:
-      inset 0 2px 10px rgba(15, 23, 42, 0.07),
-      inset 0 0 0 1px rgba(15, 23, 42, 0.05);
+      inset 0 2px 10px rgba(16, 32, 51, 0.08),
+      inset 0 0 0 1px rgba(16, 32, 51, 0.06);
   }
 
-  .voip-led-emerald {
-    background: radial-gradient(circle at 35% 32%, #d1fae5 0%, #4ade80 35%, #16a34a 75%, #14532d 100%);
+  .voip-screen-surface-dark {
+    background: linear-gradient(180deg, #0F172A 0%, #0B1222 100%);
     box-shadow:
-      0 0 0 2px #0f1115,
-      0 0 12px 2px rgba(74, 222, 128, 0.78),
-      0 0 22px 4px rgba(34, 197, 94, 0.42);
+      inset 0 2px 12px rgba(0, 0, 0, 0.45),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   }
 
-  .voip-led-amber {
-    background: radial-gradient(circle at 35% 32%, #fef3c7 0%, #fbbf24 38%, #d97706 78%, #78350f 100%);
-    box-shadow:
-      0 0 0 2px #0f1115,
-      0 0 12px 2px rgba(251, 191, 36, 0.75),
-      0 0 20px 3px rgba(217, 119, 6, 0.35);
+  .voip-led-housing {
+    background: #0B0D11;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.9);
   }
+
+  .voip-led-white {
+    background: radial-gradient(circle at 35% 32%, #FFFFFF 0%, #E2E8F0 55%, #94A3B8 100%);
+    box-shadow: 0 0 10px 2px rgba(248, 250, 252, 0.65);
+    animation: led-fade-in 0.55s ease-out both;
+  }
+
+  .voip-led-green-breathe {
+    background: radial-gradient(circle at 35% 32%, #DCFCE7 0%, #4ADE80 38%, #22C55E 75%, #15803D 100%);
+    box-shadow: 0 0 10px 2px rgba(34, 197, 94, 0.72);
+    animation: led-breathe 3.4s ease-in-out infinite;
+  }
+
+  .voip-led-teal {
+    background: radial-gradient(circle at 35% 32%, #CCFBF1 0%, #2DD4BF 40%, #14B8A6 75%, #0F766E 100%);
+    box-shadow:
+      0 0 12px 2px rgba(20, 184, 166, 0.8),
+      0 0 20px 3px rgba(20, 184, 166, 0.35);
+  }
+
+  .voip-led-amber-pulse {
+    background: radial-gradient(circle at 35% 32%, #FEF3C7 0%, #FBBF24 40%, #F59E0B 78%, #B45309 100%);
+    box-shadow: 0 0 12px 2px rgba(245, 158, 11, 0.8);
+    animation: led-amber-pulse 0.85s ease-in-out infinite;
+  }
+
+  .voip-led-green-double {
+    background: radial-gradient(circle at 35% 32%, #DCFCE7 0%, #4ADE80 38%, #22C55E 75%, #15803D 100%);
+    box-shadow: 0 0 14px 3px rgba(34, 197, 94, 0.85);
+    animation: led-double-pulse 0.65s ease-out 1;
+  }
+
+  .voip-led-red-triple {
+    background: radial-gradient(circle at 35% 32%, #FEE2E2 0%, #F87171 38%, #EF4444 78%, #991B1B 100%);
+    box-shadow: 0 0 14px 3px rgba(239, 68, 68, 0.82);
+    animation: led-triple-pulse 0.72s ease-in-out 1;
+  }
+
+  .voip-led-off {
+    background: radial-gradient(circle at 35% 32%, #334155 0%, #1E293B 70%, #0F172A 100%);
+    box-shadow: none;
+    opacity: 0.45;
+  }
+
+  .voip-led-static {
+    animation: none !important;
+  }
+}
+
+@keyframes led-fade-in {
+  from { opacity: 0.15; }
+  to { opacity: 1; }
+}
+
+@keyframes led-breathe {
+  0%, 100% {
+    opacity: 0.82;
+    box-shadow: 0 0 8px 1px rgba(34, 197, 94, 0.52);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 14px 3px rgba(34, 197, 94, 0.85);
+  }
+}
+
+@keyframes led-amber-pulse {
+  0%, 100% {
+    opacity: 0.65;
+    box-shadow: 0 0 8px 1px rgba(245, 158, 11, 0.55);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 15px 3px rgba(245, 158, 11, 0.92);
+  }
+}
+
+@keyframes led-double-pulse {
+  0%, 40%, 100% { transform: scale(1); opacity: 1; }
+  20%, 65% { transform: scale(1.22); opacity: 1; }
+  50% { transform: scale(0.95); opacity: 0.72; }
+}
+
+@keyframes led-triple-pulse {
+  0%, 100% { opacity: 1; }
+  16%, 48%, 80% { opacity: 0.25; }
+  32%, 64% { opacity: 1; }
 }
 
 @keyframes ui-fade-in {

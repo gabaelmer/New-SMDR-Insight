@@ -1,5 +1,5 @@
-// Lightweight Web Audio API synthesizer for interactive VoIP handset & keypad feedback.
-// AudioContext is lazily created only after an explicit user gesture.
+// Lightweight Web Audio API synthesizer for optional IP telephone feedback.
+// Disabled by default and lazily initialized strictly on explicit user interaction.
 
 const DTMF_FREQS: Record<string, [number, number]> = {
   '1': [697, 1209],
@@ -16,206 +16,226 @@ const DTMF_FREQS: Record<string, [number, number]> = {
   '#': [941, 1477],
 };
 
+interface ActiveToneHandle {
+  stop: () => void;
+}
+
 class PhoneAudioEngine {
   private ctx: AudioContext | null = null;
-  private dialOscA: OscillatorNode | null = null;
-  private dialOscB: OscillatorNode | null = null;
-  private dialGain: GainNode | null = null;
-  private dialTimeout: ReturnType<typeof setTimeout> | null = null;
-  private muted = false;
+  private enabled = false;
+  private activeDtmf: ActiveToneHandle | null = null;
+  private activeCue: ActiveToneHandle | null = null;
 
   private ensureContext(): AudioContext | null {
-    if (this.muted || typeof window === 'undefined') return null;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!this.ctx) {
-      this.ctx = new AudioCtx();
-    }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
-  }
-
-  public setMuted(nextMuted: boolean): void {
-    this.muted = nextMuted;
-    if (nextMuted) {
-      this.stopDialTone();
+    if (!this.enabled || typeof window === 'undefined') return null;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!this.ctx) {
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    } catch {
+      return null;
     }
   }
 
-  public isMuted(): boolean {
-    return this.muted;
+  public setEnabled(nextEnabled: boolean): void {
+    this.enabled = nextEnabled;
+    if (!nextEnabled) {
+      this.stopAll();
+    }
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public stopAll(): void {
+    this.activeDtmf?.stop();
+    this.activeDtmf = null;
+    this.activeCue?.stop();
+    this.activeCue = null;
+  }
+
+  // Backward-compatible no-op for clean teardown
+  public stopDialTone(): void {
+    this.stopAll();
   }
 
   public playHookClick(offHook: boolean): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(offHook ? 220 : 165, now);
-    osc.frequency.exponentialRampToValueAtTime(offHook ? 520 : 95, now + 0.045);
+    this.activeCue?.stop();
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(offHook ? 210 : 175, now);
+      osc.frequency.exponentialRampToValueAtTime(offHook ? 480 : 98, now + 0.048);
 
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.08, now + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.065, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.058);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.06);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.064);
+
+      this.activeCue = {
+        stop: () => {
+          try {
+            gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+            osc.stop();
+          } catch {
+            // Ignore already-stopped nodes
+          }
+        },
+      };
+    } catch {
+      // Ignore Web Audio errors gracefully
+    }
   }
 
-  public startDialTone(): void {
-    this.stopDialTone();
+  public playTouchClick(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const now = ctx.currentTime;
-    const oscA = ctx.createOscillator();
-    const oscB = ctx.createOscillator();
-    const gain = ctx.createGain();
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(760, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.016);
 
-    oscA.type = 'sine';
-    oscB.type = 'sine';
-    oscA.frequency.setValueAtTime(350, now);
-    oscB.frequency.setValueAtTime(440, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.022, now + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.02);
 
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.026, now + 0.05);
-
-    oscA.connect(gain);
-    oscB.connect(gain);
-    gain.connect(ctx.destination);
-
-    oscA.start(now);
-    oscB.start(now);
-
-    this.dialOscA = oscA;
-    this.dialOscB = oscB;
-    this.dialGain = gain;
-
-    // Gracefully fade out after 4.5s so an open dial tone never becomes fatiguing
-    this.dialTimeout = setTimeout(() => {
-      this.stopDialTone();
-    }, 4500);
-  }
-
-  public stopDialTone(): void {
-    if (this.dialTimeout) {
-      clearTimeout(this.dialTimeout);
-      this.dialTimeout = null;
-    }
-    const ctx = this.ctx;
-    const oscA = this.dialOscA;
-    const oscB = this.dialOscB;
-    const gain = this.dialGain;
-    this.dialOscA = null;
-    this.dialOscB = null;
-    this.dialGain = null;
-
-    if (ctx && gain && oscA && oscB) {
-      try {
-        const now = ctx.currentTime;
-        gain.gain.cancelScheduledValues(now);
-        gain.gain.setValueAtTime(Math.max(gain.gain.value, 0.0001), now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
-        oscA.stop(now + 0.045);
-        oscB.stop(now + 0.045);
-      } catch {
-        // Ignore already-stopped oscillators
-      }
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.022);
+    } catch {
+      // Ignore Web Audio errors gracefully
     }
   }
 
   public playDtmfDigit(digit: string): void {
-    this.stopDialTone();
     const freqs = DTMF_FREQS[digit];
     if (!freqs) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const now = ctx.currentTime;
-    const oscA = ctx.createOscillator();
-    const oscB = ctx.createOscillator();
-    const gain = ctx.createGain();
+    // Prevent overlapping DTMF tones on rapid taps
+    this.activeDtmf?.stop();
 
-    oscA.type = 'sine';
-    oscB.type = 'sine';
-    oscA.frequency.setValueAtTime(freqs[0], now);
-    oscB.frequency.setValueAtTime(freqs[1], now);
+    try {
+      const now = ctx.currentTime;
+      const oscA = ctx.createOscillator();
+      const oscB = ctx.createOscillator();
+      const gain = ctx.createGain();
 
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.045, now + 0.01);
-    gain.gain.setValueAtTime(0.045, now + 0.095);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.135);
+      oscA.type = 'sine';
+      oscB.type = 'sine';
+      oscA.frequency.setValueAtTime(freqs[0], now);
+      oscB.frequency.setValueAtTime(freqs[1], now);
 
-    oscA.connect(gain);
-    oscB.connect(gain);
-    gain.connect(ctx.destination);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.036, now + 0.008);
+      gain.gain.setValueAtTime(0.036, now + 0.078);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.115);
 
-    oscA.start(now);
-    oscB.start(now);
-    oscA.stop(now + 0.14);
-    oscB.stop(now + 0.14);
-  }
+      oscA.connect(gain);
+      oscB.connect(gain);
+      gain.connect(ctx.destination);
 
-  public playRingbackChime(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+      oscA.start(now);
+      oscB.start(now);
+      oscA.stop(now + 0.12);
+      oscB.stop(now + 0.12);
 
-    const now = ctx.currentTime;
-    const oscA = ctx.createOscillator();
-    const oscB = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    oscA.type = 'sine';
-    oscB.type = 'sine';
-    oscA.frequency.setValueAtTime(440, now);
-    oscB.frequency.setValueAtTime(480, now);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.032, now + 0.04);
-    gain.gain.setValueAtTime(0.032, now + 0.38);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
-
-    oscA.connect(gain);
-    oscB.connect(gain);
-    gain.connect(ctx.destination);
-
-    oscA.start(now);
-    oscB.start(now);
-    oscA.stop(now + 0.5);
-    oscB.stop(now + 0.5);
+      this.activeDtmf = {
+        stop: () => {
+          try {
+            const t = ctx.currentTime;
+            gain.gain.cancelScheduledValues(t);
+            gain.gain.setValueAtTime(0.0001, t);
+            oscA.stop(t + 0.005);
+            oscB.stop(t + 0.005);
+          } catch {
+            // Ignore already-stopped nodes
+          }
+        },
+      };
+    } catch {
+      // Ignore Web Audio errors gracefully
+    }
   }
 
   public playAuthSuccessChime(): void {
-    this.stopDialTone();
+    this.stopAll();
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const notes = [523.25, 659.25];
-    notes.forEach((freq, idx) => {
-      const start = ctx.currentTime + idx * 0.075;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, start);
+    try {
+      const notes = [523.25, 659.25];
+      notes.forEach((freq, idx) => {
+        const start = ctx.currentTime + idx * 0.075;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
 
-      gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.linearRampToValueAtTime(0.04, start + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.22);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(0.038, start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.21);
 
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.24);
-    });
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.23);
+      });
+    } catch {
+      // Ignore Web Audio errors gracefully
+    }
+  }
+
+  public playAuthErrorTone(): void {
+    this.stopAll();
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    try {
+      const notes = [329.63, 246.94];
+      notes.forEach((freq, idx) => {
+        const start = ctx.currentTime + idx * 0.09;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(0.032, start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.16);
+      });
+    } catch {
+      // Ignore Web Audio errors gracefully
+    }
   }
 }
 

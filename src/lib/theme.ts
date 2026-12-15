@@ -38,9 +38,40 @@ export function getAccentHex(accentHue?: UiThemeSettings['accentHue']): string {
   return (accentHue && ACCENT_PALETTE[accentHue]?.primary) || ACCENT_PALETTE.teal.primary;
 }
 
+export const COLOR_MODE_STORAGE_KEY = 'smdr_color_mode';
+
+export function readStoredColorMode(): UiThemeSettings['colorMode'] | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(COLOR_MODE_STORAGE_KEY);
+    if (val === 'dark' || val === 'light') return val;
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
+
+export function saveStoredColorMode(mode: UiThemeSettings['colorMode']): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(COLOR_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function getPreferredInitialColorMode(): UiThemeSettings['colorMode'] {
+  const saved = readStoredColorMode();
+  if (saved) return saved;
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
 export const DEFAULT_CLIENT_UI_THEME: UiThemeSettings = {
   designStyle: 'glass',
-  colorMode: 'light',
+  colorMode: getPreferredInitialColorMode(),
   glassBlurPx: 18,
   glassTintPct: 72,
   accentHue: 'teal',

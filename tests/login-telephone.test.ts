@@ -2,6 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { resolveLedState } from '../src/hooks/useTelephoneState.ts';
+import {
+  computeClipInset,
+  getCenteredFallbackRect,
+} from '../src/components/login/LoginDashboardTransition.tsx';
+import {
+  detectLocaleHourFormat,
+  formatEnterpriseClock,
+  readPreferredClockFormat,
+} from '../src/lib/clock.ts';
 import { phoneAudio } from '../src/lib/phoneAudio.ts';
 import { getPreferredInitialColorMode, readStoredColorMode } from '../src/lib/theme.ts';
 
@@ -111,6 +120,25 @@ describe('Interactive IP Telephone Login Module', () => {
   it('safely resolves theme preference helpers in non-browser contexts', () => {
     expect(readStoredColorMode()).toBeNull();
     expect(['light', 'dark']).toContain(getPreferredInitialColorMode());
+  });
+
+  it('formats enterprise digital clock in 12h and 24h formats and computes morph insets accurately', () => {
+    const sampleDate = new Date(2026, 11, 16, 14, 5, 0); // Dec 16, 2026 2:05 PM local time
+    const fmt12 = formatEnterpriseClock(sampleDate, '12h');
+    expect(fmt12.timeDigits).toMatch(/2:05/);
+    expect(fmt12.dayPeriod).toMatch(/PM/i);
+    expect(fmt12.dateLabel).toContain('2026');
+
+    const fmt24 = formatEnterpriseClock(sampleDate, '24h');
+    expect(fmt24.timeDigits).toBe('14:05');
+    expect(fmt24.dayPeriod).toBe('');
+    expect(['12h', '24h']).toContain(detectLocaleHourFormat());
+    expect(['12h', '24h']).toContain(readPreferredClockFormat());
+
+    const fallback = getCenteredFallbackRect(1440, 900);
+    expect(fallback.width).toBe(620);
+    expect(fallback.height).toBe(480);
+    expect(computeClipInset(fallback, 1440, 900, 24)).toBe('inset(210px 410px 210px 410px round 24px)');
   });
 
   it('does not leak internal PBX metadata or hardcoded admin defaults on unauthenticated login UI', () => {

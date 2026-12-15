@@ -1,8 +1,15 @@
 import { Menu, Moon, Sun } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppSidebar } from './components/AppSidebar.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
+import {
+  LoginDashboardTransition,
+  type AuthTransitionDirection,
+  type ScreenRectSnapshot,
+} from './components/login/LoginDashboardTransition.tsx';
+import { useReducedMotion } from './hooks/useReducedMotion.ts';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import {
   findCategoryForModule,
@@ -133,7 +140,13 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [uiTheme, setUiTheme] = useState<UiThemeSettings>(FALLBACK_UI_THEME);
+  const [authTransition, setAuthTransition] = useState<{
+    direction: AuthTransitionDirection;
+    originRect: ScreenRectSnapshot | null;
+  } | null>(null);
   const prevActiveTabRef = useRef<NavModuleId>(activeTab);
+  const lastLoginScreenRectRef = useRef<ScreenRectSnapshot | null>(null);
+  const reducedMotion = useReducedMotion();
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -338,25 +351,35 @@ export default function App() {
     }
   }
 
-  async function handleSignOut() {
+  function handleSignOut() {
+    // Clear sensitive session/UI state immediately before revealing reverse transition & login screen
+    setAuthToken(null);
+    setSessionNotice('');
+    setActiveTab('dashboard');
+    setSiteFilter('all');
+    setSites([]);
+    setOpenAlertsCount(0);
+    setMobileNavOpen(false);
+    setChangePasswordOpen(false);
     try {
-      await apiFetch('/api/v1/auth/logout', { method: 'POST' });
+      window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+      window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
     } catch {
-      // Clear local state even if server logout fails
-    } finally {
-      setAuthToken(null);
-      setSessionNotice('');
-      setActiveTab('dashboard');
-      setSiteFilter('all');
-      try {
-        window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-        window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
-      } catch {
-        // Ignore storage access errors
-      }
-      setUser(null);
+      // Ignore storage access errors
     }
+    setUser(null);
+    setAuthTransition({
+      direction: 'leaving-dashboard',
+      originRect: lastLoginScreenRectRef.current,
+    });
+    void apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {
+      // Cookie cleared client-side on timeout or offline error
+    });
   }
+
+  const handleTransitionComplete = useCallback(() => {
+    setAuthTransition(null);
+  }, []);
 
   if (!authStatus || sessionRestoring) {
     return (
@@ -368,36 +391,14 @@ export default function App() {
     );
   }
 
-  if (!user) {
-    return (
-      <AuthGate
-        needsBootstrap={authStatus.needsBootstrap}
-        envPasscodeActive={authStatus.envPasscodeActive}
-        enterpriseName={authStatus.enterpriseName}
-        defaultPbxLocation={authStatus.pbxLocation}
-        defaultPbxHomeAreaCode={authStatus.pbxHomeAreaCode}
-        defaultPbxIpAddress={authStatus.pbxIpAddress}
-        defaultPbxSmdrPort={authStatus.pbxSmdrPort}
-        areaCodes={authStatus.areaCodes}
-        sessionNotice={sessionNotice}
-        darkMode={uiTheme.colorMode === 'dark'}
-        onToggleColorMode={toggleColorMode}
-        onAuthenticated={(u, updatedCompanyName) => {
-          setSessionNotice('');
-          if (updatedCompanyName) {
-            setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: updatedCompanyName, needsBootstrap: false } : prev));
-          }
-          setUser(u);
-        }}
-      />
-    );
-  }
+  const darkMode = uiTheme.colorMode === 'dark';
+  const isEnteringDashboard = Boolean(user && authTransition?.direction === 'entering-dashboard');
+  const isLeavingDashboard = Boolean(!user && authTransition?.direction === 'leaving-dashboard');
 
-  const visibleCategories = getVisibleNavCategories(user.role);
+  const visibleCategories = user ? getVisibleNavCategories(user.role) : [];
   const visibleNavItems = visibleCategories.flatMap((c) => c.items);
   const activeNav = visibleNavItems.find((n) => n.id === activeTab) ?? visibleNavItems[0];
-  const activeCategory = findCategoryForModule(activeNav.id);
-  const darkMode = uiTheme.colorMode === 'dark';
+  const activeCategory = activeNav ? findCategoryForModule(activeNav.id) : undefined;
 
   function handleToggleCategory(categoryId: NavCategoryId) {
     setExpandedCategories((prev) => ({
@@ -417,64 +418,107 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex md:p-3 md:gap-3">
-      {/* Desktop & Tablet Floating Collapsible Frosted Glass Sidebar */}
-      <aside
-        data-app-sidebar="desktop"
-        className={`hidden md:flex ${
-          sidebarCollapsed ? 'w-[72px]' : 'w-60 lg:w-64'
-        } shrink-0 glass-sidebar rounded-[22px] flex-col transition-[width] duration-150 ease-out sticky top-3 h-[calc(100vh-1.5rem)] overflow-hidden`}
+    <>
+      {user && activeNav && (
+        <motion.div
+          initial={
+            isEnteringDashboard
+              ? reducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, scale: 0.988 }
+              : false
+          }
+        animate={{ opacity: 1, scale: 1 }}
+        transition={
+          isEnteringDashboard
+            ? reducedMotion
+              ? { duration: 0.2 }
+              : { duration: 0.44, delay: 0.5, ease: [0.22, 1, 0.36, 1] }
+            : { duration: 0 }
+        }
+        className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex md:p-3 md:gap-3"
       >
-        <AppSidebar
-          isMobileDrawer={false}
-          collapsed={sidebarCollapsed}
-          categories={visibleCategories}
-          activeTab={activeTab}
-          expandedCategories={expandedCategories}
-          openAlertsCount={openAlertsCount}
-          currentUser={user}
-          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-          onCloseMobile={() => setMobileNavOpen(false)}
-          onToggleCategory={handleToggleCategory}
-          onSelectModule={(id) => handleSidebarSelectModule(id, false)}
-          onOpenChangePassword={() => setChangePasswordOpen(true)}
-          onSignOut={() => void handleSignOut()}
-        />
-      </aside>
-
-      {/* Mobile Glass Sidebar Drawer */}
-      {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex" role="dialog" aria-modal="true" aria-label="Navigation menu">
-          <div
-            className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs ui-backdrop-enter"
-            onClick={() => setMobileNavOpen(false)}
+        {/* Desktop & Tablet Floating Collapsible Frosted Glass Sidebar */}
+        <motion.aside
+          data-app-sidebar="desktop"
+          initial={
+            isEnteringDashboard && !reducedMotion
+              ? { opacity: 0, x: -16 }
+              : false
+          }
+          animate={{ opacity: 1, x: 0 }}
+          transition={
+            isEnteringDashboard && !reducedMotion
+              ? { duration: 0.42, delay: 0.52, ease: [0.16, 1, 0.3, 1] }
+              : { duration: 0 }
+          }
+          className={`hidden md:flex ${
+            sidebarCollapsed ? 'w-[72px]' : 'w-60 lg:w-64'
+          } shrink-0 glass-sidebar rounded-[22px] flex-col transition-[width] duration-150 ease-out sticky top-3 h-[calc(100vh-1.5rem)] overflow-hidden`}
+        >
+          <AppSidebar
+            isMobileDrawer={false}
+            collapsed={sidebarCollapsed}
+            categories={visibleCategories}
+            activeTab={activeTab}
+            expandedCategories={expandedCategories}
+            openAlertsCount={openAlertsCount}
+            currentUser={user}
+            onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+            onCloseMobile={() => setMobileNavOpen(false)}
+            onToggleCategory={handleToggleCategory}
+            onSelectModule={(id) => handleSidebarSelectModule(id, false)}
+            onOpenChangePassword={() => setChangePasswordOpen(true)}
+            onSignOut={() => void handleSignOut()}
           />
-          <aside className="relative z-10 w-[272px] max-w-[85vw] glass-sidebar rounded-r-[22px] flex flex-col h-full ui-drawer-left-enter overflow-hidden">
-            <AppSidebar
-              isMobileDrawer={true}
-              collapsed={false}
-              categories={visibleCategories}
-              activeTab={activeTab}
-              expandedCategories={expandedCategories}
-              openAlertsCount={openAlertsCount}
-              currentUser={user}
-              onToggleCollapse={() => {}}
-              onCloseMobile={() => setMobileNavOpen(false)}
-              onToggleCategory={handleToggleCategory}
-              onSelectModule={(id) => handleSidebarSelectModule(id, true)}
-              onOpenChangePassword={() => {
-                setMobileNavOpen(false);
-                setChangePasswordOpen(true);
-              }}
-              onSignOut={() => void handleSignOut()}
-            />
-          </aside>
-        </div>
-      )}
+        </motion.aside>
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col md:gap-3">
-        <header className="h-14 px-4 md:px-5 glass-header md:rounded-[18px] sticky top-0 md:top-3 z-20 flex items-center justify-between gap-4 shrink-0">
+        {/* Mobile Glass Sidebar Drawer */}
+        {mobileNavOpen && (
+          <div className="fixed inset-0 z-50 md:hidden flex" role="dialog" aria-modal="true" aria-label="Navigation menu">
+            <div
+              className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs ui-backdrop-enter"
+              onClick={() => setMobileNavOpen(false)}
+            />
+            <aside className="relative z-10 w-[272px] max-w-[85vw] glass-sidebar rounded-r-[22px] flex flex-col h-full ui-drawer-left-enter overflow-hidden">
+              <AppSidebar
+                isMobileDrawer={true}
+                collapsed={false}
+                categories={visibleCategories}
+                activeTab={activeTab}
+                expandedCategories={expandedCategories}
+                openAlertsCount={openAlertsCount}
+                currentUser={user}
+                onToggleCollapse={() => {}}
+                onCloseMobile={() => setMobileNavOpen(false)}
+                onToggleCategory={handleToggleCategory}
+                onSelectModule={(id) => handleSidebarSelectModule(id, true)}
+                onOpenChangePassword={() => {
+                  setMobileNavOpen(false);
+                  setChangePasswordOpen(true);
+                }}
+                onSignOut={() => void handleSignOut()}
+              />
+            </aside>
+          </div>
+        )}
+
+        {/* Main Content Area */}
+        <div className="flex-1 min-w-0 flex flex-col md:gap-3">
+          <motion.header
+            initial={
+              isEnteringDashboard && !reducedMotion
+                ? { opacity: 0, y: -10 }
+                : false
+            }
+            animate={{ opacity: 1, y: 0 }}
+            transition={
+              isEnteringDashboard && !reducedMotion
+                ? { duration: 0.4, delay: 0.56, ease: [0.16, 1, 0.3, 1] }
+                : { duration: 0 }
+            }
+            className="h-14 px-4 md:px-5 glass-header md:rounded-[18px] sticky top-0 md:top-3 z-20 flex items-center justify-between gap-4 shrink-0"
+          >
           <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 min-w-0">
             <button
               type="button"
@@ -529,118 +573,173 @@ export default function App() {
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
           </div>
-        </header>
+          </motion.header>
 
-        <main className="flex-1 p-4 md:px-1 md:py-1 max-w-[1680px] w-full mx-auto">
-          <div key={activeTab} className="ui-view-enter">
-            {activeTab === 'dashboard' && (
-              <DashboardView
-                siteFilter={siteFilter}
-                darkMode={darkMode}
-                accentHue={uiTheme.accentHue}
-                userRole={user.role}
-                onNavigate={(t, preset) => navigateToModule(t as NavModuleId, preset)}
-                onAlertsChanged={refreshOpenAlerts}
-              />
-            )}
-            {activeTab === 'calls' && (
-              <CallRecordsView
-                siteFilter={siteFilter}
-                darkMode={darkMode}
-                accentHue={uiTheme.accentHue}
-                userRole={user.role}
-                initialFilters={callFilterPreset}
-                onClearInitialFilters={() => setCallFilterPreset(null)}
-              />
-            )}
-            {activeTab === 'accounting' && (
-              <AccountingTariffsView
-                mode="accounting"
-                darkMode={darkMode}
-                accentHue={uiTheme.accentHue}
-                userRole={user.role}
-                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
-              />
-            )}
-            {activeTab === 'tariffs' && (
-              <AccountingTariffsView
-                mode="tariffs"
-                darkMode={darkMode}
-                accentHue={uiTheme.accentHue}
-                userRole={user.role}
-                simulatorPreset={simulatorPreset}
-                onClearSimulatorPreset={() => setSimulatorPreset(null)}
-              />
-            )}
-            {activeTab === 'pbx' && (
-              <PbxOrganizationView
-                mode="pbx"
-                userRole={user.role}
-                onSitesChanged={loadSites}
-              />
-            )}
-            {activeTab === 'organization' && (
-              <PbxOrganizationView
-                mode="organization"
-                userRole={user.role}
-                onSitesChanged={loadSites}
-                onEnterpriseUpdated={(name) =>
-                  setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: name } : prev))
-                }
-              />
-            )}
-            {activeTab === 'reports' && (
-              <ReportsAlertsView
-                mode="reports"
-                siteFilter={siteFilter}
-                darkMode={darkMode}
-                accentHue={uiTheme.accentHue}
-                userRole={user.role}
-                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
-              />
-            )}
-            {activeTab === 'alerts' && (
-              <ReportsAlertsView
-                mode="alerts"
-                siteFilter={siteFilter}
-                darkMode={darkMode}
-                accentHue={uiTheme.accentHue}
-                userRole={user.role}
-                onAlertsChanged={refreshOpenAlerts}
-                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
-              />
-            )}
-            {activeTab === 'inspector' && (
-              <SmdrInspectorView userRole={user.role} onAlertsChanged={refreshOpenAlerts} />
-            )}
-            {activeTab === 'audit' && <AuditLogsView currentUsername={user.username} />}
-            {activeTab === 'admin' && (
-              <AdminLinuxView
-                uiTheme={uiTheme ?? FALLBACK_UI_THEME}
-                userRole={user.role}
-                onThemeChange={updateThemeState}
-                onDatabaseRestored={handleDatabaseRestored}
-                onOpenAuditLogs={() => setActiveTab('audit')}
-              />
-            )}
-            {activeTab === 'help' && (
-              <HelpView
-                userRole={user.role}
-                onNavigate={(target) => navigateToModule(target)}
-              />
-            )}
-          </div>
-        </main>
-      </div>
+          <main
+            className={`flex-1 p-4 md:px-1 md:py-1 max-w-[1680px] w-full mx-auto ${
+              isEnteringDashboard && !reducedMotion ? 'dashboard-stagger-enter' : ''
+            }`}
+          >
+            <div key={activeTab} className="ui-view-enter">
+              {activeTab === 'dashboard' && (
+                <DashboardView
+                  siteFilter={siteFilter}
+                  darkMode={darkMode}
+                  accentHue={uiTheme.accentHue}
+                  userRole={user.role}
+                  onNavigate={(t, preset) => navigateToModule(t as NavModuleId, preset)}
+                  onAlertsChanged={refreshOpenAlerts}
+                />
+              )}
+              {activeTab === 'calls' && (
+                <CallRecordsView
+                  siteFilter={siteFilter}
+                  darkMode={darkMode}
+                  accentHue={uiTheme.accentHue}
+                  userRole={user.role}
+                  initialFilters={callFilterPreset}
+                  onClearInitialFilters={() => setCallFilterPreset(null)}
+                />
+              )}
+              {activeTab === 'accounting' && (
+                <AccountingTariffsView
+                  mode="accounting"
+                  darkMode={darkMode}
+                  accentHue={uiTheme.accentHue}
+                  userRole={user.role}
+                  onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+                />
+              )}
+              {activeTab === 'tariffs' && (
+                <AccountingTariffsView
+                  mode="tariffs"
+                  darkMode={darkMode}
+                  accentHue={uiTheme.accentHue}
+                  userRole={user.role}
+                  simulatorPreset={simulatorPreset}
+                  onClearSimulatorPreset={() => setSimulatorPreset(null)}
+                />
+              )}
+              {activeTab === 'pbx' && (
+                <PbxOrganizationView
+                  mode="pbx"
+                  userRole={user.role}
+                  onSitesChanged={loadSites}
+                />
+              )}
+              {activeTab === 'organization' && (
+                <PbxOrganizationView
+                  mode="organization"
+                  userRole={user.role}
+                  onSitesChanged={loadSites}
+                  onEnterpriseUpdated={(name) =>
+                    setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: name } : prev))
+                  }
+                />
+              )}
+              {activeTab === 'reports' && (
+                <ReportsAlertsView
+                  mode="reports"
+                  siteFilter={siteFilter}
+                  darkMode={darkMode}
+                  accentHue={uiTheme.accentHue}
+                  userRole={user.role}
+                  onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+                />
+              )}
+              {activeTab === 'alerts' && (
+                <ReportsAlertsView
+                  mode="alerts"
+                  siteFilter={siteFilter}
+                  darkMode={darkMode}
+                  accentHue={uiTheme.accentHue}
+                  userRole={user.role}
+                  onAlertsChanged={refreshOpenAlerts}
+                  onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+                />
+              )}
+              {activeTab === 'inspector' && (
+                <SmdrInspectorView userRole={user.role} onAlertsChanged={refreshOpenAlerts} />
+              )}
+              {activeTab === 'audit' && <AuditLogsView currentUsername={user.username} />}
+              {activeTab === 'admin' && (
+                <AdminLinuxView
+                  uiTheme={uiTheme ?? FALLBACK_UI_THEME}
+                  userRole={user.role}
+                  onThemeChange={updateThemeState}
+                  onDatabaseRestored={handleDatabaseRestored}
+                  onOpenAuditLogs={() => setActiveTab('audit')}
+                />
+              )}
+              {activeTab === 'help' && (
+                <HelpView
+                  userRole={user.role}
+                  onNavigate={(target) => navigateToModule(target)}
+                />
+              )}
+            </div>
+          </main>
+        </div>
 
-      <ChangePasswordModal
-        open={changePasswordOpen}
-        username={user.username}
-        onClose={() => setChangePasswordOpen(false)}
-        onPasswordChanged={(updatedUser) => {
-          setUser(updatedUser);
-        }}
-      />
-    </div>
+        <ChangePasswordModal
+          open={changePasswordOpen}
+          username={user.username}
+          onClose={() => setChangePasswordOpen(false)}
+          onPasswordChanged={(updatedUser) => {
+            setUser(updatedUser);
+          }}
+        />
+        </motion.div>
+      )}
+
+      {/* Persistent AuthGate Slot (preserves live instance smoothly through login-to-dashboard morph) */}
+      {(!user || isEnteringDashboard) && (
+        <div
+          key="auth-gate-slot"
+          className={isEnteringDashboard ? 'fixed inset-0 z-30 pointer-events-none' : 'relative'}
+        >
+          <AuthGate
+            needsBootstrap={authStatus.needsBootstrap}
+            envPasscodeActive={authStatus.envPasscodeActive}
+            enterpriseName={authStatus.enterpriseName}
+            defaultPbxLocation={authStatus.pbxLocation}
+            defaultPbxHomeAreaCode={authStatus.pbxHomeAreaCode}
+            defaultPbxIpAddress={authStatus.pbxIpAddress}
+            defaultPbxSmdrPort={authStatus.pbxSmdrPort}
+            areaCodes={authStatus.areaCodes}
+            sessionNotice={sessionNotice}
+            darkMode={darkMode}
+            transitioningToDashboard={isEnteringDashboard}
+            enteringFromLogout={isLeavingDashboard}
+            onToggleColorMode={toggleColorMode}
+            onAuthenticated={(u, updatedCompanyName, screenRect) => {
+              setSessionNotice('');
+              if (updatedCompanyName) {
+                setAuthStatus((prev) =>
+                  prev ? { ...prev, enterpriseName: updatedCompanyName, needsBootstrap: false } : prev
+                );
+              }
+              lastLoginScreenRectRef.current = screenRect ?? null;
+              setUser(u);
+              setAuthTransition({
+                direction: 'entering-dashboard',
+                originRect: screenRect ?? null,
+              });
+            }}
+          />
+        </div>
+      )}
+
+      {/* Seamless Touchscreen Expansion / Logout Contraction Portal */}
+      {authTransition && (
+        <LoginDashboardTransition
+          direction={authTransition.direction}
+          originRect={authTransition.originRect}
+          darkMode={darkMode}
+          reducedMotion={reducedMotion}
+          onComplete={handleTransitionComplete}
+        />
+      )}
+    </>
   );
 }

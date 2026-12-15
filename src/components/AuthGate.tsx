@@ -7,6 +7,7 @@ import { useTelephoneState, type AuthSequencePhase } from '../hooks/useTelephone
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
 import { LoginForm } from './login/LoginForm.tsx';
+import type { ScreenRectSnapshot } from './login/LoginDashboardTransition.tsx';
 import { TelephoneKeypad } from './login/TelephoneKeypad.tsx';
 import { TelephoneShell } from './login/TelephoneShell.tsx';
 
@@ -143,8 +144,14 @@ export interface AuthGateProps {
   areaCodes?: AreaCodeOption[];
   sessionNotice?: string;
   darkMode?: boolean;
+  transitioningToDashboard?: boolean;
+  enteringFromLogout?: boolean;
   onToggleColorMode?: () => void;
-  onAuthenticated: (user: SessionUser, enterpriseName?: string) => void;
+  onAuthenticated: (
+    user: SessionUser,
+    enterpriseName?: string,
+    screenRect?: ScreenRectSnapshot | null
+  ) => void;
 }
 
 type ScreenView = 'login' | 'bootstrap' | 'forgot' | 'dialer';
@@ -159,6 +166,8 @@ export function AuthGate({
   areaCodes,
   sessionNotice,
   darkMode = false,
+  transitioningToDashboard = false,
+  enteringFromLogout = false,
   onToggleColorMode,
   onAuthenticated,
 }: AuthGateProps) {
@@ -195,6 +204,7 @@ export function AuthGate({
   const [isInputFocused, setIsInputFocused] = useState(false);
 
   const keypadButtonRef = useRef<HTMLButtonElement | null>(null);
+  const screenSurfaceRef = useRef<HTMLDivElement | null>(null);
   const errorResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reducedMotion = useReducedMotion();
@@ -334,10 +344,15 @@ export function AuthGate({
             }),
           }
         );
+        const rect = screenSurfaceRef.current?.getBoundingClientRect();
+        const screenRect: ScreenRectSnapshot | null =
+          rect && rect.width > 0 && rect.height > 0
+            ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
+            : null;
         setAuthToken(res.token);
         setAuthPhase('success');
         audio.playAuthSuccess();
-        onAuthenticated(res.user, res.enterpriseName ?? entName);
+        onAuthenticated(res.user, res.enterpriseName ?? entName, screenRect);
       } else {
         const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/login', {
           method: 'POST',
@@ -352,10 +367,15 @@ export function AuthGate({
         } catch {
           // Ignore storage errors
         }
+        const rect = screenSurfaceRef.current?.getBoundingClientRect();
+        const screenRect: ScreenRectSnapshot | null =
+          rect && rect.width > 0 && rect.height > 0
+            ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
+            : null;
         setAuthToken(res.token);
         setAuthPhase('success');
         audio.playAuthSuccess();
-        onAuthenticated(res.user);
+        onAuthenticated(res.user, undefined, screenRect);
       }
     } catch (err) {
       triggerErrorFeedback(formatAuthError(err));
@@ -376,8 +396,8 @@ export function AuthGate({
     <TelephoneShell
       darkMode={darkMode}
       offHook={offHook}
-      authPhase={authPhase}
-      ledState={ledState}
+      authPhase={transitioningToDashboard ? 'success' : authPhase}
+      ledState={transitioningToDashboard ? 'success' : ledState}
       isSleeping={isSleeping}
       canSleep={!hasEnteredCredentials && screenView !== 'bootstrap'}
       soundEnabled={audio.soundEnabled}
@@ -386,6 +406,9 @@ export function AuthGate({
       reducedMotion={reducedMotion}
       waveEnergyRef={waveEnergyRef}
       keypadButtonRef={keypadButtonRef}
+      screenSurfaceRef={screenSurfaceRef}
+      transitioningToDashboard={transitioningToDashboard}
+      enteringFromLogout={enteringFromLogout}
       onToggleHook={handleToggleHook}
       onToggleSound={audio.toggleSound}
       onToggleColorMode={

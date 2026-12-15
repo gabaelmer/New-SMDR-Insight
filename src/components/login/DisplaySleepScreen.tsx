@@ -1,6 +1,7 @@
 import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import type { AuthSequencePhase } from '../../hooks/useTelephoneState.ts';
+import { formatEnterpriseClock, readPreferredClockFormat } from '../../lib/clock.ts';
 import { AnimatedLogo } from './AnimatedLogo.tsx';
 
 interface DisplaySleepScreenProps {
@@ -19,6 +20,7 @@ export function DisplaySleepScreen({
   onWake,
 }: DisplaySleepScreenProps) {
   const [now, setNow] = useState(() => new Date());
+  const hourFormat = readPreferredClockFormat();
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -36,17 +38,7 @@ export function DisplaySleepScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onWake]);
 
-  const timeText = now.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-
-  const dateText = now.toLocaleDateString([], {
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-  });
+  const { timeDigits, dayPeriod, dateLabel } = formatEnterpriseClock(now, hourFormat);
 
   return (
     <motion.button
@@ -74,11 +66,12 @@ export function DisplaySleepScreen({
       </div>
 
       <div className="my-auto py-4">
-        <div className="font-display text-5xl sm:text-6xl font-bold tracking-tight tabular-nums text-white">
-          {timeText}
+        <div className="inline-flex items-baseline justify-center gap-2 font-display text-5xl sm:text-6xl font-bold tracking-tight tabular-nums text-white">
+          <span>{timeDigits}</span>
+          {dayPeriod && <span className="text-lg font-semibold text-teal-300">{dayPeriod}</span>}
         </div>
-        <div className="mt-2 text-xs font-medium tracking-wide text-slate-400 uppercase">
-          {dateText}
+        <div className="mt-2 text-xs font-medium tracking-wide text-slate-400">
+          {dateLabel}
         </div>
       </div>
 

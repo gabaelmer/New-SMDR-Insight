@@ -1,5 +1,6 @@
 import { Phone, PhoneOff } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
+import { motion } from 'motion/react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { AuthSequencePhase, TelephoneLedState } from '../../hooks/useTelephoneState.ts';
 import { AnimatedWaveform } from './AnimatedWaveform.tsx';
 import { StatusLED } from './StatusLED.tsx';
@@ -21,7 +22,10 @@ interface TelephoneShellProps {
   isInputFocused: boolean;
   reducedMotion: boolean;
   waveEnergyRef: React.MutableRefObject<number>;
-  keypadButtonRef: React.RefObject<HTMLButtonElement | null>;
+  keypadButtonRef: RefObject<HTMLButtonElement | null>;
+  screenSurfaceRef?: RefObject<HTMLDivElement | null>;
+  transitioningToDashboard?: boolean;
+  enteringFromLogout?: boolean;
   onToggleHook: () => void;
   onToggleSound: () => void;
   onToggleColorMode?: () => void;
@@ -45,6 +49,9 @@ export function TelephoneShell({
   reducedMotion,
   waveEnergyRef,
   keypadButtonRef,
+  screenSurfaceRef,
+  transitioningToDashboard = false,
+  enteringFromLogout = false,
   onToggleHook,
   onToggleSound,
   onToggleColorMode,
@@ -59,7 +66,14 @@ export function TelephoneShell({
   const handsetOffsetRef = useRef<HandsetMotionOffset>({ x: 0, y: 0, rotate: 0 });
 
   function handleStagePointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    if (e.pointerType === 'touch' || reducedMotion || isInputFocused || isSleeping || !chassisRef.current) {
+    if (
+      e.pointerType === 'touch' ||
+      reducedMotion ||
+      isInputFocused ||
+      isSleeping ||
+      transitioningToDashboard ||
+      !chassisRef.current
+    ) {
       return;
     }
     const rect = chassisRef.current.getBoundingClientRect();
@@ -67,7 +81,6 @@ export function TelephoneShell({
     const cy = rect.top + rect.height / 2;
     const dx = Math.max(-1, Math.min(1, (e.clientX - cx) / Math.max(rect.width / 2, 1)));
     const dy = Math.max(-1, Math.min(1, (e.clientY - cy) / Math.max(rect.height / 2, 1)));
-    // Subtle desktop parallax: max +-2deg X, +-3deg Y
     setTilt({
       rx: Number((-dy * 2.0).toFixed(2)),
       ry: Number((dx * 3.0).toFixed(2)),
@@ -78,6 +91,22 @@ export function TelephoneShell({
     setTilt({ rx: 0, ry: 0 });
   }
 
+  const hardwareExitStyle = transitioningToDashboard
+    ? {
+        opacity: 0,
+        scale: reducedMotion ? 1 : 0.965,
+      }
+    : {
+        opacity: 1,
+        scale: 1,
+      };
+
+  const hardwareTransition = reducedMotion
+    ? { duration: 0.18 }
+    : transitioningToDashboard
+      ? { duration: 0.36, delay: 0.14, ease: [0.22, 1, 0.36, 1] as const }
+      : { duration: 0.48, ease: [0.22, 1, 0.36, 1] as const };
+
   return (
     <div
       onPointerMove={handleStagePointerMove}
@@ -85,20 +114,31 @@ export function TelephoneShell({
       className="voip-login-stage relative min-h-screen w-full flex flex-col items-center justify-center px-3.5 py-6 sm:px-6 sm:py-8 overflow-x-hidden select-none"
     >
       {/* Reactive Acoustic Backdrop Waveform */}
-      <AnimatedWaveform
-        energyRef={waveEnergyRef}
-        offHook={offHook}
-        authPhase={authPhase}
-        isSleeping={isSleeping}
-        darkMode={darkMode}
-        reducedMotion={reducedMotion}
-      />
+      <motion.div
+        initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+        animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
+        transition={
+          reducedMotion
+            ? { duration: 0.18 }
+            : { duration: 0.38, delay: transitioningToDashboard ? 0.12 : 0.18 }
+        }
+        className="pointer-events-none fixed inset-0"
+      >
+        <AnimatedWaveform
+          energyRef={waveEnergyRef}
+          offHook={offHook}
+          authPhase={authPhase}
+          isSleeping={isSleeping}
+          darkMode={darkMode}
+          reducedMotion={reducedMotion}
+        />
+      </motion.div>
 
       {/* Sculptural Matte-Graphite Enterprise IP Desk Phone */}
       <div
         ref={chassisRef}
         style={
-          reducedMotion || isInputFocused || isSleeping
+          reducedMotion || isInputFocused || isSleeping || transitioningToDashboard
             ? undefined
             : {
                 transform: `perspective(1500px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
@@ -107,9 +147,23 @@ export function TelephoneShell({
         }
         className="relative z-10 w-full max-w-[940px] ui-card-enter"
       >
-        <div className="voip-chassis relative rounded-[28px] sm:rounded-[38px] p-3.5 sm:p-6 md:p-7">
+        <div className="relative rounded-[28px] sm:rounded-[38px] p-3.5 sm:p-6 md:p-7">
+          {/* Physical Matte-Graphite Phone Chassis Background Layer (fades out cleanly while touchscreen stays anchored) */}
+          <motion.div
+            aria-hidden="true"
+            initial={enteringFromLogout && !reducedMotion ? { opacity: 0, scale: 0.965 } : false}
+            animate={hardwareExitStyle}
+            transition={hardwareTransition}
+            className="voip-chassis pointer-events-none absolute inset-0 rounded-[28px] sm:rounded-[38px]"
+          />
+
           {/* Top Hardware Bezel Controls & Status LED */}
-          <div className="flex items-center justify-between gap-3 mb-3 md:mb-0 md:absolute md:top-4 md:left-6 md:right-6 md:z-30 pointer-events-none">
+          <motion.div
+            initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+            animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
+            transition={hardwareTransition}
+            className="relative z-30 flex items-center justify-between gap-3 mb-3 md:mb-0 md:absolute md:top-4 md:left-6 md:right-6 pointer-events-none"
+          >
             <UtilityControls
               ref={keypadButtonRef}
               soundEnabled={soundEnabled}
@@ -125,10 +179,15 @@ export function TelephoneShell({
             />
 
             <StatusLED state={ledState} reducedMotion={reducedMotion} />
-          </div>
+          </motion.div>
 
           {/* Mobile Compact Handset Action Strip (< md) */}
-          <div className="flex md:hidden items-center justify-between gap-2 mb-3 px-3 py-2 rounded-2xl bg-black/35 border border-white/[0.08]">
+          <motion.div
+            initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+            animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
+            transition={hardwareTransition}
+            className="relative z-10 flex md:hidden items-center justify-between gap-2 mb-3 px-3 py-2 rounded-2xl bg-black/35 border border-white/[0.08]"
+          >
             <button
               type="button"
               onClick={onToggleHook}
@@ -149,12 +208,17 @@ export function TelephoneShell({
             <span className="text-[11px] font-medium text-slate-400 tracking-wide">
               {offHook ? 'Off-hook' : 'On cradle'}
             </span>
-          </div>
+          </motion.div>
 
           {/* Desktop/Tablet Two-Zone Chassis: Cradle + Handset + Cord | Recessed Touchscreen */}
-          <div className="grid grid-cols-1 md:grid-cols-[192px_minmax(0,1fr)] lg:grid-cols-[208px_minmax(0,1fr)] gap-5 md:gap-6 items-center">
+          <div className="relative z-10 grid grid-cols-1 md:grid-cols-[192px_minmax(0,1fr)] lg:grid-cols-[208px_minmax(0,1fr)] gap-5 md:gap-6 items-center">
             {/* Left Hardware Cradle Zone */}
-            <div className="hidden md:flex flex-col items-center justify-center pt-7 pb-2">
+            <motion.div
+              initial={enteringFromLogout && !reducedMotion ? { opacity: 0, scale: 0.96 } : false}
+              animate={hardwareExitStyle}
+              transition={hardwareTransition}
+              className="hidden md:flex flex-col items-center justify-center pt-7 pb-2"
+            >
               <div className="relative w-[164px] h-[396px] flex items-center justify-center">
                 <TelephoneCradle offHook={offHook} />
                 <div className="absolute inset-0 pointer-events-none">
@@ -174,7 +238,7 @@ export function TelephoneShell({
                   />
                 </div>
               </div>
-            </div>
+            </motion.div>
 
             {/* Right Recessed Capacitive Touchscreen */}
             <div className="md:mt-6">
@@ -185,6 +249,8 @@ export function TelephoneShell({
                 isSleeping={isSleeping}
                 onWake={onWake}
                 reducedMotion={reducedMotion}
+                screenSurfaceRef={screenSurfaceRef}
+                transitioningToDashboard={transitioningToDashboard}
               >
                 {children}
               </TouchscreenDisplay>
@@ -194,7 +260,12 @@ export function TelephoneShell({
       </div>
 
       {/* Subtle Grounded Attribution Under Studio Hardware */}
-      <div className="relative z-10 mt-8 md:mt-14 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+      <motion.div
+        initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+        animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
+        transition={hardwareTransition}
+        className="relative z-10 mt-8 md:mt-14 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400"
+      >
         <span>Mitel MiVoice Business Call Accounting</span>
         <span aria-hidden="true" className="hidden md:inline">
           ·
@@ -206,7 +277,7 @@ export function TelephoneShell({
         >
           {offHook ? 'Place handset on cradle' : 'Lift handset'}
         </button>
-      </div>
+      </motion.div>
     </div>
   );
 }

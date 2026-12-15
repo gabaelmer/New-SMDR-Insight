@@ -740,6 +740,22 @@ select option {
   }
 }
 
+.dashboard-stagger-enter .glass-panel {
+  animation: ui-card-in 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.dashboard-stagger-enter > div > div:nth-child(1) .glass-panel {
+  animation-delay: 520ms;
+}
+
+.dashboard-stagger-enter > div > div:nth-child(2) .glass-panel {
+  animation-delay: 580ms;
+}
+
+.dashboard-stagger-enter > div > div:nth-child(3) .glass-panel {
+  animation-delay: 640ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

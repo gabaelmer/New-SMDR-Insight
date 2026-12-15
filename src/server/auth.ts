@@ -110,7 +110,10 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-export function signToken(user: SessionUser): string {
+const STANDARD_SESSION_TTL_MS = 1000 * 60 * 60 * 12;
+const REMEMBER_ME_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7;
+
+export function signToken(user: SessionUser, options?: { rememberMe?: boolean }): string {
   let tokenVersion = user.tokenVersion;
   if (tokenVersion === undefined) {
     try {
@@ -122,13 +125,14 @@ export function signToken(user: SessionUser): string {
       tokenVersion = 1;
     }
   }
+  const ttlMs = options?.rememberMe ? REMEMBER_ME_SESSION_TTL_MS : STANDARD_SESSION_TTL_MS;
   const payload = Buffer.from(
     JSON.stringify({
       sub: user.id,
       username: user.username,
       role: user.role,
       tv: tokenVersion,
-      exp: Date.now() + 1000 * 60 * 60 * 12,
+      exp: Date.now() + ttlMs,
     })
   ).toString('base64url');
   const sig = crypto
@@ -212,6 +216,7 @@ export function logAudit(
 
 export const SESSION_COOKIE_NAME = 'smdr_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 12;
+const REMEMBER_ME_MAX_AGE_SEC = 60 * 60 * 24 * 7;
 
 export function isHttpsRequest(req: Request): boolean {
   if (req.secure) return true;
@@ -235,8 +240,14 @@ function buildSessionCookieHeader(req: Request, value: string, maxAgeSec: number
   return `${base}; SameSite=Lax`;
 }
 
-export function setSessionCookie(req: Request, res: Response, token: string): void {
-  res.append('Set-Cookie', buildSessionCookieHeader(req, token, SESSION_MAX_AGE_SEC));
+export function setSessionCookie(
+  req: Request,
+  res: Response,
+  token: string,
+  options?: { rememberMe?: boolean }
+): void {
+  const maxAgeSec = options?.rememberMe ? REMEMBER_ME_MAX_AGE_SEC : SESSION_MAX_AGE_SEC;
+  res.append('Set-Cookie', buildSessionCookieHeader(req, token, maxAgeSec));
 }
 
 export function clearSessionCookie(req: Request, res: Response): void {

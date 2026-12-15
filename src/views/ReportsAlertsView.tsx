@@ -2531,8 +2531,13 @@ export function ReportsAlertsView({
                   </thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
                     {drillData.items.map((c) => {
-                      const extLabel = c.extension_number || c.calling_party;
-                      const otherParty = c.normalized_number || c.dialed_digits || c.called_party || '-';
+                      const extLabel = c.extension_display || c.calling_party_display || c.extension_number || c.calling_party;
+                      const showSeparateEmployee =
+                        Boolean(c.employee_name) && !extLabel.includes(`${c.employee_name} (`);
+                      const otherParty =
+                        c.direction === 'INTERNAL'
+                          ? c.called_party_display || c.called_party || '-'
+                          : c.normalized_number || c.dialed_digits || c.called_party_display || c.called_party || '-';
                       const trunkDisplay = c.trunk_group_name
                         ? `${c.trunk_group_name}${c.trunk_identifier ? ` (${c.trunk_identifier})` : ''}`
                         : c.trunk_identifier || 'No Trunk';
@@ -2548,7 +2553,7 @@ export function ReportsAlertsView({
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             <span className="font-mono font-medium text-slate-900 dark:text-slate-100">{extLabel}</span>
-                            {c.employee_name && (
+                            {showSeparateEmployee && (
                               <span className="text-slate-500 dark:text-slate-400"> · {c.employee_name}</span>
                             )}
                           </td>

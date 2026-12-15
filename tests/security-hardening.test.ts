@@ -4056,7 +4056,61 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('issues 7-day extended session tokens and cookies when rememberMe is enabled', async () => {
+    initSchema();
+    seedInitialData();
+
+    const uname = `rem_user_${Date.now()}`;
+    const pwd = 'RememberMe!Pass2026';
+    const userId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Remember User', 'rem@test.local', 'Report Viewer', ?, 1)")
+        .run(uname, hashPassword(pwd)).lastInsertRowid
+    );
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind server');
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    try {
+      const stdRes = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: uname, password: pwd, rememberMe: false }),
+      });
+      expect(stdRes.status).toBe(200);
+      const stdCookie = stdRes.headers.get('set-cookie') || '';
+      expect(stdCookie).toContain('Max-Age=43200');
+      const stdJson = (await stdRes.json()) as { token: string };
+      const stdPayload = JSON.parse(Buffer.from(stdJson.token.split('.')[0], 'base64url').toString('utf8')) as { exp: number };
+
+      const remRes = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: uname, password: pwd, rememberMe: true }),
+      });
+      expect(remRes.status).toBe(200);
+      const remCookie = remRes.headers.get('set-cookie') || '';
+      expect(remCookie).toContain('Max-Age=604800');
+      const remJson = (await remRes.json()) as { token: string };
+      const remPayload = JSON.parse(Buffer.from(remJson.token.split('.')[0], 'base64url').toString('utf8')) as { exp: number };
+
+      expect(remPayload.exp - stdPayload.exp).toBeGreaterThan(5 * 24 * 60 * 60 * 1000);
+    } finally {
+      db.prepare('DELETE FROM audit_logs WHERE username = ?').run(uname);
+      db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
+
 
 
 

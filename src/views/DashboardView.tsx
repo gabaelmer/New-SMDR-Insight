@@ -90,6 +90,7 @@ interface DashboardData {
     pbxId: number;
     pbxName: string;
     extension: string;
+    extensionDisplay?: string;
     employeeName: string;
     calls: number;
     durationSec: number;
@@ -160,8 +161,12 @@ interface DashboardData {
     destinationType: string;
     callingParty: string;
     calledParty: string;
+    callingPartyDisplay?: string;
+    calledPartyDisplay?: string;
+    thirdPartyDisplay?: string | null;
     normalizedNumber: string | null;
     extensionNumber: string | null;
+    extensionDisplay?: string | null;
     employeeName: string;
     departmentName: string;
     trunkLabel: string;
@@ -1492,10 +1497,14 @@ export function DashboardView({
                     </td>
                     <td className="py-1.5 font-medium whitespace-nowrap">{row.direction}</td>
                     <td className="py-1.5 font-mono tabular-nums whitespace-nowrap">
-                      {row.callingParty} → {row.normalizedNumber || row.calledParty}
+                      {row.callingPartyDisplay || row.callingParty} →{' '}
+                      {row.direction === 'INTERNAL'
+                        ? row.calledPartyDisplay || row.calledParty
+                        : row.normalizedNumber || row.calledPartyDisplay || row.calledParty}
                     </td>
-                    <td className="py-1.5 truncate max-w-[200px]">
-                      {row.employeeName} · <span className="text-slate-500 dark:text-slate-400">{row.departmentName}</span>
+                    <td className="py-1.5 truncate max-w-[220px]">
+                      {row.extensionDisplay || row.employeeName} ·{' '}
+                      <span className="text-slate-500 dark:text-slate-400">{row.departmentName}</span>
                     </td>
                     <td className="py-1.5 text-slate-600 dark:text-slate-400 whitespace-nowrap">{row.trunkLabel}</td>
                     <td className="py-1.5 text-right font-mono tabular-nums">{formatDuration(row.durationSec)}</td>
@@ -1606,9 +1615,8 @@ export function DashboardView({
                     >
                       <td className="py-2">
                         <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
-                          {ext.extension}
+                          {ext.extensionDisplay || ext.extension}
                         </span>
-                        <span className="text-slate-600 dark:text-slate-300 ml-2">{ext.employeeName}</span>
                       </td>
                       <td className="py-2 text-right font-mono tabular-nums">{ext.calls}</td>
                       <td className="py-2 text-right font-mono tabular-nums font-medium">

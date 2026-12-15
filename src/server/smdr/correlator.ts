@@ -1,4 +1,5 @@
 import { db } from '../db.ts';
+import { recordUnknownExtensionsForCall, resolveExtensionOwner } from '../extensionResolver.ts';
 import { classifyCallLeg, extractInboundDnisFromDialedDigits, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
 import { rateClassifiedCall, type RatingPatternRule } from './rating.ts';
@@ -129,29 +130,11 @@ function resolveEmployeeForExtension(
   extensionNumber: string,
   callDateIso: string
 ): { employeeId: number | null; departmentId: number | null; costCenterId: number | null } {
-  if (!extensionNumber || /^[TXC]/i.test(extensionNumber)) {
-    return { employeeId: null, departmentId: null, costCenterId: null };
-  }
-  const datePart = callDateIso.slice(0, 10);
-  const row = db
-    .prepare(
-      `SELECT emp.id as employee_id, emp.department_id, emp.cost_center_id
-       FROM extensions ext
-       JOIN extension_assignments ea ON ea.extension_id = ext.id
-       JOIN employees emp ON emp.id = ea.employee_id
-       WHERE ext.pbx_id = ? AND ext.extension_number = ?
-         AND ea.effective_from <= ?
-         AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
-       ORDER BY ea.effective_from DESC LIMIT 1`
-    )
-    .get(pbxId, extensionNumber, datePart, datePart) as
-    | { employee_id: number; department_id: number | null; cost_center_id: number | null }
-    | undefined;
-
+  const match = resolveExtensionOwner(pbxId, extensionNumber, callDateIso);
   return {
-    employeeId: row?.employee_id ?? null,
-    departmentId: row?.department_id ?? null,
-    costCenterId: row?.cost_center_id ?? null,
+    employeeId: match?.employeeId ?? null,
+    departmentId: match?.departmentId ?? null,
+    costCenterId: match?.costCenterId ?? null,
   };
 }
 
@@ -515,6 +498,17 @@ export function processAndCorrelateParsedLeg(params: {
       }
     );
   }
+
+  // Register any unassigned internal extensions from this SMDR leg in unknown_extensions
+  // (deduplicated per pbx_id + extension_number and counted once per distinct logical call)
+  recordUnknownExtensionsForCall({
+    pbxId: params.pbxId,
+    logicalCallId,
+    isNewLogicalCall: !logicalCall,
+    startedAtIso,
+    destinationType: classification.destinationType,
+    candidateExtensions: [primaryExt, parsed.callingParty, parsed.calledParty, parsed.thirdParty],
+  });
 
   const legInsert = db
     .prepare(

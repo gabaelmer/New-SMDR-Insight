@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import { db, REPORTS_DIR } from './db.ts';
+import { batchResolveCallParties, type ResolvableCallInput } from './extensionResolver.ts';
 import { ACCENT_HEX_MAP, getUiThemeSettings } from './theme.ts';
 
 export const REPORT_GROUP_OPTIONS = [
@@ -169,7 +170,8 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'ext':
       return {
         label: 'Extension',
-        sqlExpr: "COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party, 'Trunk/System')",
+        sqlExpr:
+          "COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party, 'Trunk/System') || CASE WHEN COUNT(DISTINCT emp.full_name) = 1 AND MAX(emp.full_name) IS NOT NULL THEN ' (' || MAX(emp.full_name) || ')' ELSE '' END",
         ascSort: false,
       };
     case 'emp':
@@ -326,9 +328,9 @@ export function buildReportWhereClause(
   if (filters.search && filters.search.trim()) {
     const q = `%${filters.search.trim()}%`;
     where.push(
-      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ?)`
+      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.extension_number, '') LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ? OR (COALESCE(emp.full_name, '') || ' (' || COALESCE(lc.extension_number, '') || ')') LIKE ? OR EXISTS (SELECT 1 FROM extensions ext_r JOIN extension_assignments ea_r ON ea_r.extension_id = ext_r.id JOIN employees emp_r ON emp_r.id = ea_r.employee_id WHERE ext_r.pbx_id = lc.pbx_id AND ea_r.effective_from <= substr(lc.started_at, 1, 10) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= substr(lc.started_at, 1, 10)) AND (TRIM(ext_r.extension_number) = TRIM(lc.calling_party) OR TRIM(ext_r.extension_number) = TRIM(lc.called_party)) AND (emp_r.full_name LIKE ? OR (emp_r.full_name || ' (' || TRIM(ext_r.extension_number) || ')') LIKE ?)))`
     );
-    params.push(q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q, q);
   }
 
   switch (reportType) {
@@ -677,7 +679,7 @@ export function queryReportDrilldownCalls(params: {
   };
 
   const total = Number(summary?.calls ?? 0);
-  const items = db
+  const rawItems = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
               emp.full_name as employee_name, d.name as department_name,
@@ -697,7 +699,9 @@ export function queryReportDrilldownCalls(params: {
        ORDER BY lc.started_at DESC, lc.id DESC
        LIMIT ? OFFSET ?`
     )
-    .all(...sqlParams, limit, offset);
+    .all(...sqlParams, limit, offset) as ResolvableCallInput[];
+
+  const items = batchResolveCallParties(rawItems);
 
   return {
     items,
@@ -816,13 +820,13 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       )
       .get(...params) as { cnt: number };
 
-    const rows = db
+    const rawRows = db
       .prepare(
-        `SELECT lc.started_at, p.name as pbx_name,
-                COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party) as ext,
-                COALESCE(emp.full_name, '') as emp_name,
-                COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party, '-') as other_party,
-                lc.direction, lc.destination_type, lc.outcome,
+        `SELECT lc.id, lc.pbx_id, lc.started_at, p.name as pbx_name,
+                lc.calling_party, lc.called_party, lc.dialed_digits, lc.normalized_number,
+                lc.extension_number, lc.employee_id,
+                COALESCE(emp.full_name, '') as employee_name,
+                lc.direction, lc.destination_type, lc.outcome, lc.has_transfer,
                 lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
@@ -831,20 +835,22 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
          ORDER BY lc.started_at DESC
          LIMIT 500`
       )
-      .all(...params) as Array<{
-      started_at: string;
-      pbx_name: string;
-      ext: string;
-      emp_name: string;
-      other_party: string;
-      direction: string;
-      destination_type: string;
-      outcome: string;
-      total_duration_sec: number;
-      base_cost_centavos: number;
-      subscriber_charge_centavos: number;
-      tax_centavos: number;
-    }>;
+      .all(...params) as Array<
+      ResolvableCallInput & {
+        pbx_name: string;
+        dialed_digits: string | null;
+        normalized_number: string | null;
+        direction: string;
+        destination_type: string;
+        outcome: string;
+        total_duration_sec: number;
+        base_cost_centavos: number;
+        subscriber_charge_centavos: number;
+        tax_centavos: number;
+      }
+    >;
+
+    const rows = batchResolveCallParties(rawRows);
 
     return {
       reportType,
@@ -857,8 +863,8 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       columns: [
         'Time',
         'Controller',
-        'Extension',
-        'Other party',
+        'Calling / Extension',
+        'Called / Other party',
         'Category',
         'Duration',
         'Outcome',
@@ -870,8 +876,10 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       rows: rows.map((r) => [
         r.started_at.replace('T', ' ').slice(0, 19),
         r.pbx_name,
-        r.emp_name ? `${r.ext} · ${r.emp_name}` : r.ext,
-        r.other_party,
+        r.calling_party_display || r.extension_display || r.calling_party,
+        r.direction === 'INTERNAL'
+          ? r.called_party_display
+          : r.normalized_number || r.dialed_digits || r.called_party_display || '-',
         `${r.direction} / ${r.destination_type}`,
         formatDuration(r.total_duration_sec),
         r.outcome,
@@ -890,9 +898,23 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     ? 'group_key ASC'
     : 'base_c DESC, total_calls DESC, group_key ASC';
 
+  const groupKeyExpr =
+    effectiveGroupBy === 'ext'
+      ? "COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party, 'Trunk/System')"
+      : groupMeta.sqlExpr;
+
   const groupedRows = db
     .prepare(
-      `SELECT ${groupMeta.sqlExpr} as group_key,
+      `SELECT ${groupKeyExpr} as group_key,
+              ${
+                effectiveGroupBy === 'ext'
+                  ? "CASE WHEN COUNT(DISTINCT emp.id) = 1 AND MAX(emp.full_name) IS NOT NULL THEN MAX(emp.full_name) || ' (' || " +
+                    groupKeyExpr +
+                    " || ')' ELSE " +
+                    groupKeyExpr +
+                    ' END'
+                  : groupKeyExpr
+              } as display_label,
               COUNT(*) as total_calls,
               COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
               COALESCE(SUM(lc.total_duration_sec), 0) as total_sec,
@@ -912,6 +934,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     )
     .all(...params) as Array<{
     group_key: string;
+    display_label: string;
     total_calls: number;
     answered_calls: number;
     total_sec: number;
@@ -952,7 +975,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       'Margin',
     ],
     rows: groupedRows.map((r) => [
-      r.group_key,
+      r.display_label || r.group_key,
       Number(r.total_calls || 0),
       Number(r.answered_calls || 0),
       formatDuration(Number(r.total_sec || 0)),

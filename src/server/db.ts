@@ -217,6 +217,23 @@ export function initSchema(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_ext_assign_dates ON extension_assignments(extension_id, effective_from, effective_to);
 
+    CREATE TABLE IF NOT EXISTS unknown_extensions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pbx_id INTEGER NOT NULL REFERENCES pbx_systems(id) ON DELETE CASCADE,
+      extension_number TEXT NOT NULL,
+      first_seen_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      total_call_count INTEGER NOT NULL DEFAULT 0,
+      assignment_status TEXT NOT NULL DEFAULT 'unassigned',
+      resolved_extension_id INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+      resolved_employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
+      resolved_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(pbx_id, extension_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_unknown_ext_status ON unknown_extensions(assignment_status, last_seen_at);
+
     CREATE TABLE IF NOT EXISTS tariff_plans (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL UNIQUE,
@@ -509,6 +526,104 @@ export function initSchema(): void {
   migrateSipTrunkFields();
   migrateAlertRuleDefaults();
   migrateUserSecurityFields();
+  migrateUnknownExtensionsRegistry();
+}
+
+function migrateUnknownExtensionsRegistry(): void {
+  if (!tableExists('unknown_extensions') || !tableExists('logical_calls')) return;
+  const done = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'unknown_extensions_backfilled_v1'")
+    .get() as { value: string } | undefined;
+  if (done?.value === '1') return;
+
+  db.transaction(() => {
+    const extRows = db
+      .prepare('SELECT id, pbx_id, TRIM(extension_number) as ext FROM extensions')
+      .all() as Array<{ id: number; pbx_id: number; ext: string }>;
+    const extIdByKey = new Map<string, number>();
+    for (const r of extRows) {
+      extIdByKey.set(`${r.pbx_id}:${r.ext}`, r.id);
+    }
+
+    const activeAssignRows = db
+      .prepare(
+        `SELECT ext.id as extension_id, ext.pbx_id, TRIM(ext.extension_number) as ext, ea.employee_id
+         FROM extensions ext
+         JOIN extension_assignments ea ON ea.extension_id = ext.id
+         WHERE ea.effective_to IS NULL`
+      )
+      .all() as Array<{ extension_id: number; pbx_id: number; ext: string; employee_id: number }>;
+    const activeByKey = new Map<string, { extension_id: number; employee_id: number }>();
+    for (const a of activeAssignRows) {
+      activeByKey.set(`${a.pbx_id}:${a.ext}`, { extension_id: a.extension_id, employee_id: a.employee_id });
+    }
+
+    // Collect distinct internal extension occurrences across existing logical_calls and call_legs
+    const candidateRows = db
+      .prepare(
+        `SELECT src.pbx_id,
+                src.ext,
+                MIN(src.started_at) as first_seen,
+                MAX(src.started_at) as last_seen,
+                COUNT(DISTINCT src.call_id) as call_count
+         FROM (
+           SELECT lc.pbx_id, lc.id as call_id, lc.started_at, TRIM(lc.extension_number) as ext, lc.destination_type
+           FROM logical_calls lc
+           WHERE lc.extension_number IS NOT NULL AND TRIM(lc.extension_number) != ''
+           UNION ALL
+           SELECT lc.pbx_id, lc.id as call_id, lc.started_at, TRIM(lc.calling_party) as ext, lc.destination_type
+           FROM logical_calls lc
+           WHERE lc.calling_party IS NOT NULL AND TRIM(lc.calling_party) != ''
+           UNION ALL
+           SELECT lc.pbx_id, lc.id as call_id, lc.started_at, TRIM(lc.called_party) as ext, lc.destination_type
+           FROM logical_calls lc
+           WHERE lc.called_party IS NOT NULL AND TRIM(lc.called_party) != ''
+           UNION ALL
+           SELECT cl.pbx_id, COALESCE(cl.logical_call_id, -cl.raw_record_id) as call_id, cl.started_at, TRIM(cl.third_party) as ext, 'INTERNAL' as destination_type
+           FROM call_legs cl
+           WHERE cl.third_party IS NOT NULL AND TRIM(cl.third_party) != ''
+         ) src
+         WHERE src.ext != ''
+           AND UPPER(src.ext) NOT IN ('SYSTEM', 'UNKNOWN', 'EVENT', 'NONE', '-', '—')
+           AND src.ext NOT GLOB '[TtXxCc][0-9]*'
+           AND (
+             (length(src.ext) BETWEEN 2 AND 6 AND src.ext GLOB '[0-9]*' AND src.ext NOT GLOB '*[^0-9]*'
+              AND NOT (src.destination_type = 'SPECIAL_SERVICE' AND src.ext IN ('911', '117', '143', '122', '166')))
+             OR EXISTS (SELECT 1 FROM extensions e WHERE e.pbx_id = src.pbx_id AND TRIM(e.extension_number) = src.ext)
+           )
+         GROUP BY src.pbx_id, src.ext`
+      )
+      .all() as Array<{ pbx_id: number; ext: string; first_seen: string; last_seen: string; call_count: number }>;
+
+    const upsertStmt = db.prepare(
+      `INSERT OR IGNORE INTO unknown_extensions (
+         pbx_id, extension_number, first_seen_at, last_seen_at, total_call_count,
+         assignment_status, resolved_extension_id, resolved_employee_id, resolved_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    for (const c of candidateRows) {
+      const key = `${c.pbx_id}:${c.ext}`;
+      const active = activeByKey.get(key);
+      if (active) continue; // Currently assigned in directory
+      const extId = extIdByKey.get(key) ?? null;
+      upsertStmt.run(
+        c.pbx_id,
+        c.ext,
+        c.first_seen,
+        c.last_seen,
+        c.call_count,
+        'unassigned',
+        extId,
+        null,
+        null
+      );
+    }
+
+    db.prepare(
+      "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('unknown_extensions_backfilled_v1', '1', datetime('now'))"
+    ).run();
+  })();
 }
 
 function migrateUserSecurityFields(): void {

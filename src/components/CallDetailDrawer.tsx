@@ -20,6 +20,12 @@ interface CallLegItem {
   dialed_digits: string | null;
   transfer_flag: string | null;
   third_party: string | null;
+  calling_party_employee?: string | null;
+  calling_party_display?: string;
+  called_party_employee?: string | null;
+  called_party_display?: string;
+  third_party_employee?: string | null;
+  third_party_display?: string | null;
   call_identifier: string | null;
   call_sequence_id: string | null;
   associated_call_id: string | null;
@@ -267,13 +273,41 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-4 glass-subsurface border rounded-[14px] p-4">
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Calling Party</div>
-                      <div className="text-sm font-mono font-medium mt-0.5">{data.call.calling_party}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{data.call.employee_name || 'External / Unassigned'}</div>
+                      <div className="text-sm font-mono font-medium mt-0.5">
+                        {data.call.calling_party_display || data.call.calling_party}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {data.call.calling_party_employee || data.call.employee_name || 'External / Unassigned'}
+                      </div>
                     </div>
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Called / Trunk</div>
-                      <div className="text-sm font-mono font-medium mt-0.5">{data.call.called_party}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{data.call.department_name || data.call.site_name}</div>
+                      <div className="text-sm font-mono font-medium mt-0.5">
+                        {data.call.called_party_display || data.call.called_party}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {data.call.called_party_employee || data.call.department_name || data.call.site_name}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {data.call.transferred_party_display || data.call.third_party_display
+                          ? 'Transferred / 3rd Party'
+                          : 'Primary Extension'}
+                      </div>
+                      <div className="text-sm font-mono font-medium mt-0.5">
+                        {data.call.transferred_party_display ||
+                          data.call.third_party_display ||
+                          data.call.extension_display ||
+                          data.call.extension_number ||
+                          '—'}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {data.call.transferred_party_employee ||
+                          data.call.third_party_employee ||
+                          data.call.department_name ||
+                          data.call.site_name}
+                      </div>
                     </div>
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Dialed / Normalized</div>
@@ -324,8 +358,8 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                       </div>
                       <div className="flex items-center justify-between text-sm">
                         <div className="font-mono">
-                          {leg.calling_party} → {leg.called_party}
-                          {leg.third_party ? ` (3rd: ${leg.third_party})` : ''}
+                          {leg.calling_party_display || leg.calling_party} → {leg.called_party_display || leg.called_party}
+                          {(leg.third_party_display || leg.third_party) ? ` (3rd: ${leg.third_party_display || leg.third_party})` : ''}
                         </div>
                         <div className="font-mono tabular-nums">{formatDuration(leg.duration_sec)}</div>
                       </div>

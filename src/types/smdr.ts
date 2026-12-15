@@ -78,7 +78,18 @@ export interface CallRecordRow {
   normalized_number: string | null;
   classification_reason: string | null;
   extension_number: string | null;
+  extension_display?: string | null;
   employee_name: string | null;
+  calling_party_employee?: string | null;
+  calling_party_display?: string;
+  called_party_employee?: string | null;
+  called_party_display?: string;
+  third_party?: string | null;
+  third_party_employee?: string | null;
+  third_party_display?: string | null;
+  transferred_party?: string | null;
+  transferred_party_employee?: string | null;
+  transferred_party_display?: string | null;
   department_name: string | null;
   trunk_identifier: string | null;
   trunk_group_name: string | null;
@@ -120,6 +131,27 @@ export interface UnknownExtensionSummaryItem {
   totalDurationSec: number;
   subscriberChargeCentavos: number;
   lastSeenAt: string;
+}
+
+export interface UnknownExtensionRegistryItem {
+  id: number;
+  pbxId: number;
+  pbxName: string;
+  siteId: number;
+  siteName: string;
+  extensionNumber: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  totalCallCount: number;
+  assignmentStatus: 'unassigned' | 'resolved';
+  exceptionCode: 'missing_directory' | 'unassigned';
+  exceptionReason: string;
+  directoryExtensionId: number | null;
+  directoryLabel: string | null;
+  resolvedExtensionId: number | null;
+  resolvedEmployeeId: number | null;
+  resolvedEmployeeName: string | null;
+  resolvedAt: string | null;
 }
 
 export interface SiteCollectionGap {

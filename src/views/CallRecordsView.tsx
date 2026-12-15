@@ -27,7 +27,9 @@ import type {
   SiteCollectionGap,
   UiThemeSettings,
   UnknownExtensionCallRow,
+  UnknownExtensionRegistryItem,
   UnknownExtensionSummaryItem,
+  UserRole,
   ZeroUsageExtensionRow,
 } from '../types/smdr.ts';
 
@@ -37,6 +39,7 @@ interface CallRecordsViewProps {
   onClearInitialFilters?: () => void;
   darkMode?: boolean;
   accentHue?: UiThemeSettings['accentHue'];
+  userRole?: UserRole;
 }
 
 type RecordsViewMode = 'calls' | 'unknown_extensions' | 'zero_usage';
@@ -77,8 +80,10 @@ export function CallRecordsView({
   onClearInitialFilters,
   darkMode = false,
   accentHue = 'teal',
+  userRole,
 }: CallRecordsViewProps) {
   const accentHex = getAccentHex(accentHue);
+  const canManageInfra = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const [viewMode, setViewMode] = useState<RecordsViewMode>(initialFilters?.view || 'calls');
 
   // Main Call Records state
@@ -133,6 +138,7 @@ export function CallRecordsView({
 
   // Unknown Extensions view state
   const [unknownExceptionType, setUnknownExceptionType] = useState<'ALL' | 'missing_directory' | 'unassigned_on_date'>('ALL');
+  const [unknownStatusFilter, setUnknownStatusFilter] = useState<'active' | 'resolved' | 'all'>('active');
   const [unknownCalls, setUnknownCalls] = useState<UnknownExtensionCallRow[]>([]);
   const [unknownSummary, setUnknownSummary] = useState({
     totalCalls: 0,
@@ -140,7 +146,17 @@ export function CallRecordsView({
     unassignedOnDateCalls: 0,
     distinctExtensions: 0,
   });
+  const [unknownRegistrySummary, setUnknownRegistrySummary] = useState({
+    unassignedCount: 0,
+    resolvedCount: 0,
+    activeCallCount: 0,
+  });
+  const [unknownRegistry, setUnknownRegistry] = useState<UnknownExtensionRegistryItem[]>([]);
   const [unknownByExtension, setUnknownByExtension] = useState<UnknownExtensionSummaryItem[]>([]);
+  const [unknownEmployees, setUnknownEmployees] = useState<Array<{ id: number; full_name: string; employee_code: string }>>([]);
+  const [quickAssignSelection, setQuickAssignSelection] = useState<Record<string, string>>({});
+  const [assigningUnknownKey, setAssigningUnknownKey] = useState<string | null>(null);
+  const [unknownNotice, setUnknownNotice] = useState('');
   const [unknownTotal, setUnknownTotal] = useState(0);
   const [unknownPage, setUnknownPage] = useState(1);
 
@@ -295,6 +311,7 @@ export function CallRecordsView({
         page: String(targetPage),
         limit: '25',
         exceptionType: unknownExceptionType,
+        statusFilter: unknownStatusFilter,
       });
       if (overrideSiteId) {
         qs.set('siteId', String(overrideSiteId));
@@ -312,6 +329,12 @@ export function CallRecordsView({
           unassignedOnDateCalls: number;
           distinctExtensions: number;
         };
+        registrySummary?: {
+          unassignedCount: number;
+          resolvedCount: number;
+          activeCallCount: number;
+        };
+        registry?: UnknownExtensionRegistryItem[];
         summaryByExtension: UnknownExtensionSummaryItem[];
         items: UnknownExtensionCallRow[];
         total: number;
@@ -319,6 +342,14 @@ export function CallRecordsView({
       }>(`/api/v1/calls/exceptions?${qs}`);
       if (seq !== loadSeqRef.current) return;
       setUnknownSummary(res.summary);
+      setUnknownRegistrySummary(
+        res.registrySummary ?? {
+          unassignedCount: 0,
+          resolvedCount: 0,
+          activeCallCount: 0,
+        }
+      );
+      setUnknownRegistry(res.registry ?? []);
       setUnknownByExtension(res.summaryByExtension ?? []);
       setUnknownCalls(res.items);
       setUnknownTotal(res.total);
@@ -328,6 +359,55 @@ export function CallRecordsView({
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown extension exceptions');
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (viewMode !== 'unknown_extensions' || !canManageInfra) return;
+    let cancelled = false;
+    apiFetch<{ employees: Array<{ id: number; full_name: string; employee_code: string }> }>('/api/v1/organization')
+      .then((res) => {
+        if (!cancelled) setUnknownEmployees(res.employees ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, canManageInfra]);
+
+  async function handleAssignUnknownExtension(item: UnknownExtensionRegistryItem, employeeIdStr: string) {
+    if (!employeeIdStr) return;
+    const rowKey = `${item.pbxId}:${item.extensionNumber}`;
+    setAssigningUnknownKey(rowKey);
+    setErrorMsg('');
+    setUnknownNotice('');
+    try {
+      const res = await apiFetch<{ assigned: boolean; extensionNumber: string; resolvedCallCount: number }>(
+        '/api/v1/organization/unknown-extensions/assign',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            pbxId: item.pbxId,
+            extensionNumber: item.extensionNumber,
+            employeeId: Number(employeeIdStr),
+          }),
+        }
+      );
+      const empName =
+        unknownEmployees.find((e) => String(e.id) === employeeIdStr)?.full_name || 'selected employee';
+      setQuickAssignSelection((prev) => {
+        const next = { ...prev };
+        delete next[rowKey];
+        return next;
+      });
+      setUnknownNotice(
+        `Assigned extension ${res.extensionNumber} (${item.pbxName}) to ${empName} and resolved ${res.resolvedCallCount} historical call(s).`
+      );
+      await loadUnknownExtensions(unknownPage);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign unknown extension.');
+    } finally {
+      setAssigningUnknownKey(null);
     }
   }
 
@@ -419,6 +499,7 @@ export function CallRecordsView({
     sortBy,
     sortDir,
     unknownExceptionType,
+    unknownStatusFilter,
     zeroSilenceFilter,
   ]);
 
@@ -489,9 +570,10 @@ export function CallRecordsView({
     const header = [
       'Timestamp',
       'Controller',
-      'Employee',
-      'Calling',
-      'Called',
+      'Primary Extension / Owner',
+      'Calling Party',
+      'Called Party',
+      'Transferred / 3rd Party',
       'Destination',
       'Direction',
       'Category',
@@ -508,9 +590,10 @@ export function CallRecordsView({
     const rows = calls.map((c) => [
       formatTimestamp(c.started_at),
       c.pbx_name,
-      c.employee_name || c.site_name,
-      c.calling_party,
-      c.called_party,
+      c.extension_display || c.employee_name || c.site_name,
+      c.calling_party_display || c.calling_party,
+      c.called_party_display || c.called_party,
+      c.transferred_party_display || c.third_party_display || '',
       c.normalized_number || c.dialed_digits || '',
       c.direction,
       c.destination_type,
@@ -1206,16 +1289,20 @@ export function CallRecordsView({
                         <td className="px-4 py-2.5">
                           <div className="font-medium text-slate-900 dark:text-slate-100">{c.pbx_name}</div>
                           <div className="text-slate-600 dark:text-slate-400">
-                            {c.employee_name || c.site_name}
+                            {c.extension_display || c.employee_name || c.site_name}
                             {c.department_name ? ` · ${c.department_name}` : ''}
                           </div>
                         </td>
                         <td className="px-4 py-2.5 font-mono">
                           <div>
-                            {c.calling_party} → {c.called_party}
+                            {c.calling_party_display || c.calling_party} → {c.called_party_display || c.called_party}
                           </div>
                           <div className="text-slate-600 dark:text-slate-400">
-                            {c.leg_count > 1 ? `${c.leg_count} legs · Transfer` : c.call_identifier || 'Single leg'}
+                            {c.transferred_party_display || c.third_party_display
+                              ? `Transfer / 3rd: ${c.transferred_party_display || c.third_party_display}`
+                              : c.leg_count > 1
+                                ? `${c.leg_count} legs · Transfer`
+                                : c.call_identifier || 'Single leg'}
                           </div>
                         </td>
                         <td className="px-4 py-2.5 font-mono">
@@ -1293,6 +1380,20 @@ export function CallRecordsView({
 
       {viewMode === 'unknown_extensions' && (
         <div className="space-y-4">
+          {unknownNotice && (
+            <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+              <span>{unknownNotice}</span>
+              <button
+                type="button"
+                onClick={() => setUnknownNotice('')}
+                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                aria-label="Dismiss notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Unknown Extensions Summary Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div className="glass-panel p-4">
@@ -1317,15 +1418,38 @@ export function CallRecordsView({
               </div>
             </div>
             <div className="glass-panel p-4">
-              <div className="text-xs text-slate-600 dark:text-slate-400">Distinct Extensions</div>
+              <div className="text-xs text-slate-600 dark:text-slate-400">Active Unknown / Resolved</div>
               <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
-                {unknownSummary.distinctExtensions.toLocaleString()}
+                {unknownRegistrySummary.unassignedCount.toLocaleString()}
+                <span className="text-sm font-normal text-slate-500 dark:text-slate-400 ml-1.5">
+                  / {unknownRegistrySummary.resolvedCount.toLocaleString()} resolved
+                </span>
               </div>
             </div>
           </div>
 
           {/* Filter Bar */}
           <div className="glass-panel p-4 flex flex-wrap items-center gap-2.5 text-xs">
+            <div className="glass-seg" role="group" aria-label="Registry status filter">
+              {(
+                [
+                  ['active', 'Active Unknown'],
+                  ['resolved', 'Resolved'],
+                  ['all', 'All'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={unknownStatusFilter === id}
+                  onClick={() => setUnknownStatusFilter(id)}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <div className="glass-seg" role="group" aria-label="Unknown extension filter">
               {(
                 [
@@ -1393,6 +1517,138 @@ export function CallRecordsView({
                 Reset
               </button>
             )}
+          </div>
+
+          {/* Persistent Unknown Extensions Registry */}
+          <div className="glass-panel overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Detected Unknown Extensions Registry
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Automatically detected internal extensions deduplicated per PBX controller. Assigning an employee resolves existing call records immediately.
+                </p>
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {unknownRegistry.length} entry(ies)
+              </span>
+            </div>
+            <div className="overflow-x-auto max-h-72">
+              <table className="w-full text-xs">
+                <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0">
+                  <tr>
+                    <th className="text-left px-4 py-2 font-medium">Extension Number</th>
+                    <th className="text-left px-4 py-2 font-medium">PBX / Controller</th>
+                    <th className="text-left px-4 py-2 font-medium">First Seen</th>
+                    <th className="text-left px-4 py-2 font-medium">Last Seen</th>
+                    <th className="text-right px-4 py-2 font-medium">Total Call Count</th>
+                    <th className="text-left px-4 py-2 font-medium">Assignment Status</th>
+                    {canManageInfra && <th className="text-right px-4 py-2 font-medium">Quick Assign</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                  {unknownRegistry.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={canManageInfra ? 7 : 6}
+                        className="px-4 py-6 text-center text-slate-500 dark:text-slate-400"
+                      >
+                        {unknownStatusFilter === 'active'
+                          ? 'No unassigned internal extensions detected.'
+                          : 'No unknown extension registry entries match the active filter.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    unknownRegistry.map((item) => {
+                      const rowKey = `${item.pbxId}:${item.extensionNumber}`;
+                      const isResolved = item.assignmentStatus === 'resolved';
+                      return (
+                        <tr key={item.id} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors">
+                          <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => setSearch(item.extensionNumber)}
+                              className="hover:underline text-left"
+                              title="Filter calls by this extension"
+                            >
+                              {item.extensionNumber}
+                            </button>
+                            {item.directoryLabel && (
+                              <span className="font-sans font-normal text-slate-500 dark:text-slate-400 ml-1.5">
+                                ({item.directoryLabel})
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
+                            <div>{item.pbxName}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.siteName}</div>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {formatTimestamp(item.firstSeenAt)}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {formatTimestamp(item.lastSeenAt)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">
+                            {item.totalCallCount.toLocaleString()}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`font-medium ${
+                                isResolved
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : item.exceptionCode === 'missing_directory'
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : 'text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {isResolved
+                                ? item.resolvedEmployeeName
+                                  ? `Resolved · ${item.resolvedEmployeeName}`
+                                  : 'Resolved'
+                                : `Unassigned (${item.exceptionReason})`}
+                            </span>
+                          </td>
+                          {canManageInfra && (
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              {isResolved ? (
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">Assigned</span>
+                              ) : unknownEmployees.length === 0 ? (
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">Add employees first</span>
+                              ) : (
+                                <div className="inline-flex items-center gap-1.5 justify-end">
+                                  <select
+                                    aria-label={`Assign employee to unknown extension ${item.extensionNumber}`}
+                                    value={quickAssignSelection[rowKey] ?? ''}
+                                    disabled={assigningUnknownKey === rowKey}
+                                    onChange={(e) => {
+                                      const empId = e.target.value;
+                                      setQuickAssignSelection((prev) => ({ ...prev, [rowKey]: empId }));
+                                      if (empId) {
+                                        void handleAssignUnknownExtension(item, empId);
+                                      }
+                                    }}
+                                    className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[165px]"
+                                  >
+                                    <option value="">Assign employee...</option>
+                                    {unknownEmployees.map((emp) => (
+                                      <option key={emp.id} value={String(emp.id)}>
+                                        {emp.full_name} ({emp.employee_code})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {/* Extension Rollup Table */}
@@ -1544,10 +1800,12 @@ export function CallRecordsView({
                         </td>
                         <td className="px-4 py-2.5 font-mono">
                           <div>
-                            {c.calling_party} → {c.called_party}
+                            {c.calling_party_display || c.calling_party} → {c.called_party_display || c.called_party}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {c.direction} · {c.destination_type}
+                            {c.transferred_party_display || c.third_party_display
+                              ? `Transfer / 3rd: ${c.transferred_party_display || c.third_party_display}`
+                              : `${c.direction} · ${c.destination_type}`}
                           </div>
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums">

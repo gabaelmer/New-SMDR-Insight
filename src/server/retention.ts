@@ -23,7 +23,11 @@ export interface DataRetentionPreview {
     rawRecords: number;
     callLegs: number;
     callRecords: number;
+    callCharges: number;
     skippedOpenPeriodCalls: number;
+    protectedUnperiodizedCalls: number;
+    protectedPendingOrQuarantinedRaw: number;
+    protectedOpenOrUnperiodizedRaw: number;
     parseErrors: number;
     pbxEvents: number;
     acknowledgedAlerts: number;
@@ -41,6 +45,7 @@ export interface DataRetentionRunResult {
     rawRecords: number;
     callLegs: number;
     callRecords: number;
+    callCharges: number;
     parseErrors: number;
     pbxEvents: number;
     acknowledgedAlerts: number;
@@ -48,6 +53,7 @@ export interface DataRetentionRunResult {
     backupsPruned: number;
   };
   skippedOpenPeriodCalls: number;
+  protectedUnperiodizedCalls: number;
   summary: string;
 }
 
@@ -168,11 +174,49 @@ function cutoffSqlTimestamp(days: number, now = Date.now()): string {
   return dt.toISOString().replace('T', ' ').slice(0, 19);
 }
 
+const SQLITE_CHUNK_SIZE = 400;
+
+function countByForeignColumn(table: string, column: string, fkIds: number[]): number {
+  if (fkIds.length === 0) return 0;
+  let count = 0;
+  for (let i = 0; i < fkIds.length; i += SQLITE_CHUNK_SIZE) {
+    const chunk = fkIds.slice(i, i + SQLITE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    const row = db
+      .prepare(`SELECT COUNT(*) as c FROM ${table} WHERE ${column} IN (${placeholders})`)
+      .get(...chunk) as { c: number };
+    count += row.c;
+  }
+  return count;
+}
+
+function selectByForeignColumnIds(
+  table: string,
+  column: string,
+  fkIds: number[],
+  extraWhere = ''
+): number[] {
+  if (fkIds.length === 0) return [];
+  const ids: number[] = [];
+  for (let i = 0; i < fkIds.length; i += SQLITE_CHUNK_SIZE) {
+    const chunk = fkIds.slice(i, i + SQLITE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    const sql = `SELECT id FROM ${table} WHERE ${column} IN (${placeholders})${extraWhere ? ` AND ${extraWhere}` : ''}`;
+    const rows = db.prepare(sql).all(...chunk) as Array<{ id: number }>;
+    for (const r of rows) ids.push(r.id);
+  }
+  return ids;
+}
+
 interface EligibleRetentionIds {
   rawRecordIds: number[];
   callLegCount: number;
   logicalCallIds: number[];
+  callChargeCount: number;
   skippedOpenPeriodCalls: number;
+  protectedUnperiodizedCalls: number;
+  protectedPendingOrQuarantinedRaw: number;
+  protectedOpenOrUnperiodizedRaw: number;
   parseErrorIds: number[];
   pbxEventIds: number[];
   acknowledgedAlertIds: number[];
@@ -181,49 +225,42 @@ interface EligibleRetentionIds {
 }
 
 function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): EligibleRetentionIds {
-  let rawRecordIds: number[] = [];
-  let callLegCount = 0;
-  if (policy.rawRecordsDays > 0) {
-    const cutoff = cutoffSqlTimestamp(policy.rawRecordsDays, now);
-    rawRecordIds = (
-      db
-        .prepare("SELECT id FROM raw_smdr_records WHERE substr(replace(received_at, 'T', ' '), 1, 19) < ?")
-        .all(cutoff) as Array<{ id: number }>
-    ).map((r) => r.id);
-
-    if (rawRecordIds.length > 0) {
-      callLegCount = (
-        db
-          .prepare(
-            `SELECT COUNT(*) as c FROM call_legs
-             WHERE raw_record_id IN (SELECT id FROM raw_smdr_records WHERE substr(replace(received_at, 'T', ' '), 1, 19) < ?)`
-          )
-          .get(cutoff) as { c: number }
-      ).c;
-    }
-  }
-
   let logicalCallIds: number[] = [];
+  let callChargeCount = 0;
   let skippedOpenPeriodCalls = 0;
+  let protectedUnperiodizedCalls = 0;
+
   if (policy.callRecordsDays > 0) {
     const cutoff = cutoffSqlTimestamp(policy.callRecordsDays, now);
+    // Positive closed-period eligibility: call MUST belong to a closed/locked billing period
+    // and MUST NOT belong to or overlap any open billing period.
     logicalCallIds = (
       db
         .prepare(
           `SELECT lc.id
            FROM logical_calls lc
            WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?
-             AND NOT EXISTS (
+             AND EXISTS (
                SELECT 1 FROM billing_periods bp
-               WHERE bp.status = 'open'
+               WHERE bp.id = lc.billing_period_id
+                 AND bp.status IN ('closed', 'locked')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM billing_periods bp_open
+               WHERE bp_open.status = 'open'
                  AND (
-                   bp.id = lc.billing_period_id
-                   OR (substr(lc.started_at, 1, 10) >= bp.start_date AND substr(lc.started_at, 1, 10) <= bp.end_date)
+                   bp_open.id = lc.billing_period_id
+                   OR (
+                     COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_open.start_date
+                     AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_open.end_date
+                   )
                  )
              )`
         )
         .all(cutoff) as Array<{ id: number }>
     ).map((r) => r.id);
+
+    callChargeCount = countByForeignColumn('call_charges', 'logical_call_id', logicalCallIds);
 
     skippedOpenPeriodCalls = (
       db
@@ -236,26 +273,172 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
                WHERE bp.status = 'open'
                  AND (
                    bp.id = lc.billing_period_id
-                   OR (substr(lc.started_at, 1, 10) >= bp.start_date AND substr(lc.started_at, 1, 10) <= bp.end_date)
+                   OR (
+                     COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp.start_date
+                     AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp.end_date
+                   )
                  )
+             )`
+        )
+        .get(cutoff) as { c: number }
+    ).c;
+
+    protectedUnperiodizedCalls = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as c
+           FROM logical_calls lc
+           WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?
+             AND lc.billing_period_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM billing_periods bp
+               WHERE bp.status = 'open'
+                 AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp.start_date
+                 AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp.end_date
              )`
         )
         .get(cutoff) as { c: number }
     ).c;
   }
 
-  let parseErrorIds: number[] = [];
+  const eligibleCallIdSet = new Set(logicalCallIds);
+
+  let rawRecordIds: number[] = [];
+  let callLegCount = 0;
+  let protectedPendingOrQuarantinedRaw = 0;
+  let protectedOpenOrUnperiodizedRaw = 0;
+
+  if (policy.rawRecordsDays > 0) {
+    const cutoff = cutoffSqlTimestamp(policy.rawRecordsDays, now);
+    const agedRaw = db
+      .prepare(
+        `SELECT r.id,
+                r.parse_status,
+                COALESCE(r.correlation_status, 'correlated') as correlation_status,
+                EXISTS (
+                  SELECT 1 FROM smdr_parse_errors spe
+                  WHERE spe.raw_record_id = r.id AND spe.resolved = 0
+                ) as has_unresolved_error
+         FROM raw_smdr_records r
+         WHERE substr(replace(r.received_at, 'T', ' '), 1, 19) < ?`
+      )
+      .all(cutoff) as Array<{
+      id: number;
+      parse_status: string;
+      correlation_status: string;
+      has_unresolved_error: number;
+    }>;
+
+    // Fetch legs linked to aged raw rows in one batch map for call-period protection
+    const agedRawIds = agedRaw.map((r) => r.id);
+    const legsByRawId = new Map<
+      number,
+      Array<{ logical_call_id: number | null; billing_period_id: number | null; period_status: string | null; overlaps_open: number }>
+    >();
+
+    for (let i = 0; i < agedRawIds.length; i += SQLITE_CHUNK_SIZE) {
+      const chunk = agedRawIds.slice(i, i + SQLITE_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const legRows = db
+        .prepare(
+          `SELECT cl.raw_record_id,
+                  cl.logical_call_id,
+                  lc.billing_period_id,
+                  bp.status as period_status,
+                  EXISTS (
+                    SELECT 1 FROM billing_periods bp_open
+                    WHERE bp_open.status = 'open'
+                      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_open.start_date
+                      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_open.end_date
+                  ) as overlaps_open
+           FROM call_legs cl
+           LEFT JOIN logical_calls lc ON lc.id = cl.logical_call_id
+           LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+           WHERE cl.raw_record_id IN (${placeholders})`
+        )
+        .all(...chunk) as Array<{
+        raw_record_id: number;
+        logical_call_id: number | null;
+        billing_period_id: number | null;
+        period_status: string | null;
+        overlaps_open: number;
+      }>;
+      for (const leg of legRows) {
+        const list = legsByRawId.get(leg.raw_record_id) ?? [];
+        list.push(leg);
+        legsByRawId.set(leg.raw_record_id, list);
+      }
+    }
+
+    for (const r of agedRaw) {
+      if (
+        r.parse_status !== 'parsed' ||
+        r.correlation_status !== 'correlated' ||
+        r.has_unresolved_error === 1
+      ) {
+        protectedPendingOrQuarantinedRaw++;
+        continue;
+      }
+
+      const linkedLegs = legsByRawId.get(r.id) ?? [];
+      let requiresSurvivingCall = false;
+      for (const leg of linkedLegs) {
+        if (leg.logical_call_id === null) continue;
+        if (policy.callRecordsDays > 0) {
+          // If call purging is enabled, protect raw evidence for ANY call that is NOT itself eligible for purge
+          if (!eligibleCallIdSet.has(leg.logical_call_id)) {
+            requiresSurvivingCall = true;
+            break;
+          }
+        } else {
+          // If call purging is disabled, protect raw evidence needed by open or unperiodized calls
+          if (
+            leg.billing_period_id === null ||
+            leg.period_status === 'open' ||
+            leg.overlaps_open === 1
+          ) {
+            requiresSurvivingCall = true;
+            break;
+          }
+        }
+      }
+
+      if (requiresSurvivingCall) {
+        protectedOpenOrUnperiodizedRaw++;
+        continue;
+      }
+
+      rawRecordIds.push(r.id);
+    }
+
+    callLegCount = countByForeignColumn('call_legs', 'raw_record_id', rawRecordIds);
+  }
+
+  const parseErrorIdSet = new Set<number>();
+  if (rawRecordIds.length > 0) {
+    // Deleting raw_smdr_records cascades ON DELETE CASCADE to resolved smdr_parse_errors;
+    // include them explicitly so preview === archive === actual purge count.
+    const cascadedErrIds = selectByForeignColumnIds(
+      'smdr_parse_errors',
+      'raw_record_id',
+      rawRecordIds,
+      'resolved = 1'
+    );
+    for (const id of cascadedErrIds) parseErrorIdSet.add(id);
+  }
+
   let pbxEventIds: number[] = [];
   let acknowledgedAlertIds: number[] = [];
   if (policy.eventsAndAlertsDays > 0) {
     const cutoff = cutoffSqlTimestamp(policy.eventsAndAlertsDays, now);
-    parseErrorIds = (
+    const agedResolvedErrIds = (
       db
         .prepare(
           "SELECT id FROM smdr_parse_errors WHERE resolved = 1 AND substr(replace(COALESCE(resolved_at, created_at), 'T', ' '), 1, 19) < ?"
         )
         .all(cutoff) as Array<{ id: number }>
     ).map((r) => r.id);
+    for (const id of agedResolvedErrIds) parseErrorIdSet.add(id);
 
     pbxEventIds = (
       db
@@ -282,13 +465,18 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
     ).map((r) => r.id);
   }
 
+  const parseErrorIds = Array.from(parseErrorIdSet).sort((a, b) => a - b);
   const backupsToPrune = listBackupsToPrune(policy.backupRetentionCount);
 
   return {
     rawRecordIds,
     callLegCount,
     logicalCallIds,
+    callChargeCount,
     skippedOpenPeriodCalls,
+    protectedUnperiodizedCalls,
+    protectedPendingOrQuarantinedRaw,
+    protectedOpenOrUnperiodizedRaw,
     parseErrorIds,
     pbxEventIds,
     acknowledgedAlertIds,
@@ -306,7 +494,9 @@ export function previewDataRetention(
   const eligible = collectEligibleIds(policy, now);
   const totalDatabaseRows =
     eligible.rawRecordIds.length +
+    eligible.callLegCount +
     eligible.logicalCallIds.length +
+    eligible.callChargeCount +
     eligible.parseErrorIds.length +
     eligible.pbxEventIds.length +
     eligible.acknowledgedAlertIds.length +
@@ -319,7 +509,11 @@ export function previewDataRetention(
       rawRecords: eligible.rawRecordIds.length,
       callLegs: eligible.callLegCount,
       callRecords: eligible.logicalCallIds.length,
+      callCharges: eligible.callChargeCount,
       skippedOpenPeriodCalls: eligible.skippedOpenPeriodCalls,
+      protectedUnperiodizedCalls: eligible.protectedUnperiodizedCalls,
+      protectedPendingOrQuarantinedRaw: eligible.protectedPendingOrQuarantinedRaw,
+      protectedOpenOrUnperiodizedRaw: eligible.protectedOpenOrUnperiodizedRaw,
       parseErrors: eligible.parseErrorIds.length,
       pbxEvents: eligible.pbxEventIds.length,
       acknowledgedAlerts: eligible.acknowledgedAlertIds.length,
@@ -329,8 +523,6 @@ export function previewDataRetention(
     totalDatabaseRows,
   };
 }
-
-const SQLITE_CHUNK_SIZE = 400;
 
 function selectRowsByIds(table: string, ids: number[]): unknown[] {
   if (ids.length === 0) return [];
@@ -364,6 +556,19 @@ function deleteRowsByIds(table: string, ids: number[]): number {
     totalChanges += res.changes;
   }
   return totalChanges;
+}
+
+function verifySameIdSet(expectedIds: number[], actualRows: Array<{ id?: number }> | undefined, label: string): void {
+  const rows = actualRows ?? [];
+  if (rows.length !== expectedIds.length) {
+    throw new Error(`Archive verification failed for ${label}: expected ${expectedIds.length} rows, found ${rows.length}.`);
+  }
+  const actualSet = new Set(rows.map((r) => Number(r.id)));
+  for (const id of expectedIds) {
+    if (!actualSet.has(id)) {
+      throw new Error(`Archive verification failed for ${label}: missing ID ${id}.`);
+    }
+  }
 }
 
 let retentionRunInProgress = false;
@@ -409,7 +614,6 @@ export function runDataRetention(options?: {
 
       const callLegs = selectByForeignColumn('call_legs', 'raw_record_id', eligible.rawRecordIds);
       const callCharges = selectByForeignColumn('call_charges', 'logical_call_id', eligible.logicalCallIds);
-      const linkedParseErrors = selectByForeignColumn('smdr_parse_errors', 'raw_record_id', eligible.rawRecordIds);
 
       const archiveDoc = {
         format: 'smdr-insight-archive-v1',
@@ -432,7 +636,6 @@ export function runDataRetention(options?: {
           logical_calls: selectRowsByIds('logical_calls', eligible.logicalCallIds),
           call_charges: callCharges,
           smdr_parse_errors: selectRowsByIds('smdr_parse_errors', eligible.parseErrorIds),
-          linked_smdr_parse_errors: linkedParseErrors,
           pbx_connection_events: selectRowsByIds('pbx_connection_events', eligible.pbxEventIds),
           alert_events: selectRowsByIds('alert_events', eligible.acknowledgedAlertIds),
           audit_logs: selectRowsByIds('audit_logs', eligible.auditLogIds),
@@ -443,6 +646,22 @@ export function runDataRetention(options?: {
       const tmpPath = `${destPath}.tmp`;
       try {
         fs.writeFileSync(tmpPath, gzBuffer);
+        // Decompress and reconcile keys BEFORE renaming and BEFORE deleting database rows
+        const verifiedDoc = JSON.parse(zlib.gunzipSync(fs.readFileSync(tmpPath)).toString('utf8')) as {
+          format?: string;
+          tables?: {
+            raw_smdr_records?: Array<{ id?: number }>;
+            logical_calls?: Array<{ id?: number }>;
+            smdr_parse_errors?: Array<{ id?: number }>;
+          };
+        };
+        if (verifiedDoc.format !== 'smdr-insight-archive-v1') {
+          throw new Error('Archive verification failed: unexpected archive format.');
+        }
+        verifySameIdSet(eligible.rawRecordIds, verifiedDoc.tables?.raw_smdr_records, 'raw_smdr_records');
+        verifySameIdSet(eligible.logicalCallIds, verifiedDoc.tables?.logical_calls, 'logical_calls');
+        verifySameIdSet(eligible.parseErrorIds, verifiedDoc.tables?.smdr_parse_errors, 'smdr_parse_errors');
+
         fs.renameSync(tmpPath, destPath);
         archiveSizeBytes = fs.statSync(destPath).size;
         if (archiveSizeBytes === 0) {
@@ -453,6 +672,11 @@ export function runDataRetention(options?: {
           fs.rmSync(tmpPath, { force: true });
         } catch {
           // Ignore temp cleanup error
+        }
+        try {
+          fs.rmSync(destPath, { force: true });
+        } catch {
+          // Ignore dest cleanup error
         }
         throw err;
       }
@@ -467,6 +691,28 @@ export function runDataRetention(options?: {
 
     if (totalRows > 0) {
       db.transaction(() => {
+        // Re-check eligibility inside the deletion transaction so concurrent state changes never cause unsafe deletion
+        const rechecked = collectEligibleIds(policy, now);
+        const reRaw = new Set(rechecked.rawRecordIds);
+        const reCalls = new Set(rechecked.logicalCallIds);
+        const reErr = new Set(rechecked.parseErrorIds);
+
+        for (const id of eligible.rawRecordIds) {
+          if (!reRaw.has(id)) {
+            throw new Error(`Retention eligibility changed before deletion for raw_smdr_records#${id}; aborting purge.`);
+          }
+        }
+        for (const id of eligible.logicalCallIds) {
+          if (!reCalls.has(id)) {
+            throw new Error(`Retention eligibility changed before deletion for logical_calls#${id}; aborting purge.`);
+          }
+        }
+        for (const id of eligible.parseErrorIds) {
+          if (!reErr.has(id)) {
+            throw new Error(`Retention eligibility changed before deletion for smdr_parse_errors#${id}; aborting purge.`);
+          }
+        }
+
         purgedErrors = deleteRowsByIds('smdr_parse_errors', eligible.parseErrorIds);
         purgedPbxEvents = deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
         purgedAlerts = deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);
@@ -489,7 +735,7 @@ export function runDataRetention(options?: {
     const summary =
       totalRows === 0 && backupsPruned === 0
         ? 'No eligible records or excess backups met the retention cutoff.'
-        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegCount} legs, ${purgedCalls} calls, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s)${
+        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegCount} legs, ${purgedCalls} calls, ${eligible.callChargeCount} charges, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s)${
             archiveFileName ? ` (archived to ${archiveFileName})` : ''
           }.`;
 
@@ -508,6 +754,7 @@ export function runDataRetention(options?: {
         rawRecords: purgedRaw,
         callLegs: eligible.callLegCount,
         callRecords: purgedCalls,
+        callCharges: eligible.callChargeCount,
         parseErrors: purgedErrors,
         pbxEvents: purgedPbxEvents,
         acknowledgedAlerts: purgedAlerts,
@@ -515,6 +762,7 @@ export function runDataRetention(options?: {
         backupsPruned,
       },
       skippedOpenPeriodCalls: eligible.skippedOpenPeriodCalls,
+      protectedUnperiodizedCalls: eligible.protectedUnperiodizedCalls,
       summary,
     };
   } finally {

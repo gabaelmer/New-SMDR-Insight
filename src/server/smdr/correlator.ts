@@ -1,8 +1,17 @@
 import { db } from '../db.ts';
 import { recordUnknownExtensionsForCall, resolveExtensionOwner } from '../extensionResolver.ts';
+import {
+  getBillingPeriodForDate,
+  getLockedPeriodForDate,
+  isLogicalCallLocked,
+} from '../periodLocks.ts';
 import { classifyCallLeg, extractInboundDnisFromDialedDigits, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
-import { rateClassifiedCall, type RatingPatternRule } from './rating.ts';
+import { rateClassifiedCall } from './rating.ts';
+import { resolveTariffContextForCall } from './tariffResolver.ts';
+import { getControllerTimeZone, getZonedParts, utcIsoToLocalDate } from './timezone.ts';
+
+const CORRELATION_PROXIMITY_MS = 4 * 60 * 60 * 1000;
 
 function getActiveAreaCodes(): AreaCodeRule[] {
   return db
@@ -12,125 +21,12 @@ function getActiveAreaCodes(): AreaCodeRule[] {
     .all() as AreaCodeRule[];
 }
 
-function getRatingPatternsForController(pbxId: number, trunkNumber: string | null, callStartedAt: string): {
-  tariffPlanId: number | null;
-  localCallsFree: boolean;
-  rateVersionId: number | null;
-  patterns: RatingPatternRule[];
-  isPrivateTieTrunk: boolean;
-  trunkGroupId: number | null;
-} {
-  let tariffPlanId: number | null = null;
-  let isPrivateTieTrunk = false;
-  let trunkGroupId: number | null = null;
-
-  if (trunkNumber) {
-    const trunkRow = db
-      .prepare(
-        `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
-         FROM trunks t
-         JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))`
-      )
-      .get(pbxId, trunkNumber) as
-      | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
-      | undefined;
-
-    if (trunkRow) {
-      trunkGroupId = trunkRow.trunk_group_id;
-      isPrivateTieTrunk = trunkRow.trunk_type === 'private';
-      tariffPlanId = trunkRow.tariff_plan_id;
-    }
-  }
-
-  if (!tariffPlanId) {
-    const pbxRow = db
-      .prepare('SELECT default_tariff_plan_id FROM pbx_systems WHERE id = ?')
-      .get(pbxId) as { default_tariff_plan_id: number | null } | undefined;
-    tariffPlanId = pbxRow?.default_tariff_plan_id ?? null;
-  }
-
-  if (!tariffPlanId) {
-    const defPlan = db
-      .prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1')
-      .get() as { id: number } | undefined;
-    tariffPlanId = defPlan?.id ?? null;
-  }
-
-  if (!tariffPlanId) {
-    return {
-      tariffPlanId: null,
-      localCallsFree: true,
-      rateVersionId: null,
-      patterns: [],
-      isPrivateTieTrunk,
-      trunkGroupId,
-    };
-  }
-
-  const planRow = db
-    .prepare('SELECT local_calls_free FROM tariff_plans WHERE id = ?')
-    .get(tariffPlanId) as { local_calls_free: number } | undefined;
-  const localCallsFree = planRow ? Boolean(planRow.local_calls_free) : true;
-
-  const rv = db
-    .prepare(
-      `SELECT id FROM rate_versions
-       WHERE tariff_plan_id = ? AND is_active = 1
-         AND effective_from <= ?
-         AND (effective_to IS NULL OR effective_to >= ?)
-       ORDER BY effective_from DESC LIMIT 1`
-    )
-    .get(tariffPlanId, callStartedAt.slice(0, 10), callStartedAt.slice(0, 10)) as
-    | { id: number }
-    | undefined;
-
-  const fallbackRv =
-    rv ??
-    (db
-      .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
-      .get(tariffPlanId) as { id: number } | undefined);
-
-  if (!fallbackRv) {
-    return { tariffPlanId, localCallsFree, rateVersionId: null, patterns: [], isPrivateTieTrunk, trunkGroupId };
-  }
-
-  const rawPatterns = db
-    .prepare(
-      `SELECT id, rate_name as rateName, call_type as callType, pattern, priority,
-              initial_charge_centavos as initialChargeCentavos,
-              initial_interval_sec as initialIntervalSec,
-              subsequent_charge_centavos as subsequentChargeCentavos,
-              subsequent_interval_sec as subsequentIntervalSec,
-              subscriber_markup_pct as subscriberMarkupPct,
-              min_duration_sec as minDurationSec,
-              connection_fee_centavos as connectionFeeCentavos,
-              minimum_charge_centavos as minimumChargeCentavos,
-              fixed_fee_centavos as fixedFeeCentavos,
-              rounding_mode as roundingMode,
-              time_band as timeBand,
-              tax_percent as taxPercent,
-              enabled
-       FROM digit_patterns WHERE rate_version_id = ?`
-    )
-    .all(fallbackRv.id) as Array<Omit<RatingPatternRule, 'enabled'> & { enabled: number }>;
-
-  return {
-    tariffPlanId,
-    localCallsFree,
-    rateVersionId: fallbackRv.id,
-    patterns: rawPatterns.map((p) => ({ ...p, enabled: Boolean(p.enabled) })),
-    isPrivateTieTrunk,
-    trunkGroupId,
-  };
-}
-
 function resolveEmployeeForExtension(
   pbxId: number,
   extensionNumber: string,
-  callDateIso: string
+  callLocalDate: string
 ): { employeeId: number | null; departmentId: number | null; costCenterId: number | null } {
-  const match = resolveExtensionOwner(pbxId, extensionNumber, callDateIso);
+  const match = resolveExtensionOwner(pbxId, extensionNumber, callLocalDate);
   return {
     employeeId: match?.employeeId ?? null,
     departmentId: match?.departmentId ?? null,
@@ -146,12 +42,90 @@ function resolveAccountCodeCostCenter(accountCode: string | null): number | null
   return row?.cost_center_id ?? null;
 }
 
-function findBillingPeriodId(startedAtIso: string): { id: number | null; status: string } {
-  const datePart = startedAtIso.slice(0, 10);
-  const period = db
-    .prepare('SELECT id, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
-    .get(datePart, datePart) as { id: number; status: string } | undefined;
-  return { id: period?.id ?? null, status: period?.status ?? 'open' };
+interface CandidateLogicalCall {
+  id: number;
+  total_duration_sec: number;
+  billable_duration_sec: number;
+  leg_count: number;
+  has_transfer: number;
+  has_conference: number;
+  started_at: string;
+  ended_at: string;
+  direction: string;
+  destination_type: string;
+  base_cost_centavos: number;
+  billing_period_id: number | null;
+  local_business_date: string | null;
+  call_identifier: string | null;
+  associated_call_id: string | null;
+}
+
+function findTemporallyCompatibleCall(
+  pbxId: number,
+  callIdentifier: string | null | undefined,
+  associatedCallId: string | null | undefined,
+  startedAtIso: string,
+  endedAtIso: string
+): { match?: CandidateLogicalCall; ambiguous: boolean; candidateCount: number } {
+  const linkTokens = Array.from(
+    new Set(
+      [callIdentifier, associatedCallId]
+        .map((v) => (v ?? '').trim())
+        .filter((v) => v.length > 0)
+    )
+  );
+  if (linkTokens.length === 0) {
+    return { ambiguous: false, candidateCount: 0 };
+  }
+
+  const placeholders = linkTokens.map(() => '?').join(',');
+  const candidates = db
+    .prepare(
+      `SELECT id, total_duration_sec, billable_duration_sec, leg_count, has_transfer, has_conference,
+              started_at, ended_at, direction, destination_type, base_cost_centavos, billing_period_id,
+              local_business_date, call_identifier, associated_call_id
+       FROM logical_calls
+       WHERE pbx_id = ?
+         AND (
+           TRIM(COALESCE(call_identifier, '')) IN (${placeholders})
+           OR TRIM(COALESCE(associated_call_id, '')) IN (${placeholders})
+         )
+       ORDER BY started_at DESC, id DESC`
+    )
+    .all(pbxId, ...linkTokens, ...linkTokens) as CandidateLogicalCall[];
+
+  if (candidates.length === 0) {
+    return { ambiguous: false, candidateCount: 0 };
+  }
+
+  const legStartMs = Date.parse(startedAtIso);
+  const legEndMs = Date.parse(endedAtIso);
+
+  const compatible = candidates
+    .map((c) => {
+      const candStartMs = Date.parse(c.started_at);
+      const candEndMs = Date.parse(c.ended_at);
+      if (!Number.isFinite(legStartMs) || !Number.isFinite(candStartMs)) {
+        return { cand: c, gapMs: Number.POSITIVE_INFINITY };
+      }
+      const gapMs =
+        legStartMs <= candEndMs && candStartMs <= legEndMs
+          ? 0
+          : Math.max(legStartMs - candEndMs, candStartMs - legEndMs);
+      return { cand: c, gapMs };
+    })
+    .filter((entry) => entry.gapMs <= CORRELATION_PROXIMITY_MS)
+    .sort((a, b) => a.gapMs - b.gapMs || b.cand.id - a.cand.id);
+
+  if (compatible.length === 0) {
+    return { ambiguous: false, candidateCount: 0 };
+  }
+
+  return {
+    match: compatible[0].cand,
+    ambiguous: compatible.length > 1,
+    candidateCount: compatible.length,
+  };
 }
 
 export function processAndCorrelateParsedLeg(params: {
@@ -162,9 +136,26 @@ export function processAndCorrelateParsedLeg(params: {
   trunkAccessCode: string;
   digitInputMode: 'user' | 'smdr';
   parsed: ParsedSmdrResult;
-}): { logicalCallId: number | null; legId: number | null } {
+}): {
+  logicalCallId: number | null;
+  legId: number | null;
+  heldReason?: 'locked_period';
+  lockedPeriodId?: number | null;
+  lockedPeriodCode?: string | null;
+} {
   const { parsed } = params;
   if (!parsed.ok) return { logicalCallId: null, legId: null };
+
+  // Check if call_leg already exists for idempotency
+  const existingLeg = db
+    .prepare('SELECT id, logical_call_id FROM call_legs WHERE raw_record_id = ?')
+    .get(params.rawRecordId) as { id: number; logical_call_id: number | null } | undefined;
+  if (existingLeg) {
+    db.prepare(
+      "UPDATE raw_smdr_records SET correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"
+    ).run(params.rawRecordId);
+    return { logicalCallId: existingLeg.logical_call_id, legId: existingLeg.id };
+  }
 
   // Handle special system records without inflating logical call counts
   if (parsed.recordType === 'time_change' || parsed.recordType === 'clock_malfunction') {
@@ -198,23 +189,73 @@ export function processAndCorrelateParsedLeg(params: {
       parsed.diagnostics.join(' ')
     );
 
+    db.prepare(
+      "UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ?, correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"
+    ).run(parsed.profileCode ?? 'special', params.rawRecordId);
+
     return { logicalCallId: null, legId: Number(legRes.lastInsertRowid) };
   }
 
   const startedAtIso = parsed.startedAtIso!;
   const durationSec = parsed.durationSec ?? 0;
   const endedAtIso = new Date(Date.parse(startedAtIso) + durationSec * 1000).toISOString();
+  const controllerTz = getControllerTimeZone(params.pbxId);
+  const callLocalDate = utcIsoToLocalDate(startedAtIso, controllerTz);
 
-  // Check if call_leg already exists for idempotency
-  const existingLeg = db
-    .prepare('SELECT id, logical_call_id FROM call_legs WHERE raw_record_id = ?')
-    .get(params.rawRecordId) as { id: number; logical_call_id: number | null } | undefined;
-  if (existingLeg) {
-    return { logicalCallId: existingLeg.logical_call_id, legId: existingLeg.id };
+  // Enforce Call-ID temporal proximity (prevents merging recycled IDs weeks/months apart)
+  const correlationLookup = findTemporallyCompatibleCall(
+    params.pbxId,
+    parsed.callIdentifier,
+    parsed.associatedCallId,
+    startedAtIso,
+    endedAtIso
+  );
+  const logicalCall = correlationLookup.match;
+
+  // Centralized Locked Billing Period Guard (incoming local business date + existing correlated call)
+  const lockedByDate = getLockedPeriodForDate(callLocalDate);
+  const periodInfo = getBillingPeriodForDate(callLocalDate);
+  const existingCallLock = logicalCall ? isLogicalCallLocked(logicalCall.id) : { locked: false };
+
+  if (lockedByDate || periodInfo?.status === 'locked' || existingCallLock.locked) {
+    const lockedPeriodId = lockedByDate?.id ?? existingCallLock.periodId ?? periodInfo?.id ?? null;
+    const lockedPeriodCode =
+      lockedByDate?.period_code ?? existingCallLock.periodCode ?? periodInfo?.period_code ?? callLocalDate;
+    const holdMsg = `Held raw SMDR #${params.rawRecordId} (${callLocalDate}): billing period ${lockedPeriodCode} is locked.`;
+
+    db.prepare(
+      `UPDATE raw_smdr_records
+       SET parse_status = 'parsed',
+           detected_profile = COALESCE(detected_profile, ?),
+           correlation_status = 'locked_period_held',
+           correlation_error = ?,
+           locked_period_id = ?
+       WHERE id = ?`
+    ).run(parsed.profileCode, holdMsg, lockedPeriodId, params.rawRecordId);
+
+    db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
+      params.pbxId,
+      'warning',
+      'SMDR Record Held — Locked Billing Period',
+      holdMsg
+    );
+
+    return {
+      logicalCallId: null,
+      legId: null,
+      heldReason: 'locked_period',
+      lockedPeriodId,
+      lockedPeriodCode,
+    };
   }
 
   const areaCodes = getActiveAreaCodes();
-  const ratingCtx = getRatingPatternsForController(params.pbxId, parsed.trunkNumber ?? null, startedAtIso);
+  const ratingCtx = resolveTariffContextForCall({
+    pbxId: params.pbxId,
+    trunkNumber: parsed.trunkNumber ?? null,
+    callStartedAtIso: startedAtIso,
+    callLocalDate,
+  });
 
   const effectiveDnis =
     parsed.dnis || extractInboundDnisFromDialedDigits(parsed.dialedDigits ?? null, parsed.ani ?? null);
@@ -234,39 +275,6 @@ export function processAndCorrelateParsedLeg(params: {
     isPrivateTieTrunk: ratingCtx.isPrivateTieTrunk,
   });
 
-  // Correlation Strategy:
-  // 1. Standardized Call ID / Associated Call ID across same controller or cluster
-  // 2. Legacy fallback: same raw_record_id gets its own unique correlation key (never blind text hash!)
-  const linkId = parsed.associatedCallId || parsed.callIdentifier;
-  let logicalCall:
-    | {
-        id: number;
-        total_duration_sec: number;
-        billable_duration_sec: number;
-        leg_count: number;
-        has_transfer: number;
-        has_conference: number;
-        started_at: string;
-        ended_at: string;
-        direction: string;
-        destination_type: string;
-        base_cost_centavos: number;
-        billing_period_id: number | null;
-      }
-    | undefined;
-
-  if (linkId) {
-    logicalCall = db
-      .prepare(
-        `SELECT id, total_duration_sec, billable_duration_sec, leg_count, has_transfer, has_conference,
-                started_at, ended_at, direction, destination_type, base_cost_centavos, billing_period_id
-         FROM logical_calls
-         WHERE pbx_id = ? AND (call_identifier = ? OR associated_call_id = ?)
-         ORDER BY id DESC LIMIT 1`
-      )
-      .get(params.pbxId, linkId, linkId) as typeof logicalCall;
-  }
-
   const primaryExt =
     classification.direction === 'INBOUND'
       ? (!/^[TXC]/i.test(parsed.calledParty ?? '') ? parsed.calledParty : effectiveDnis) ?? ''
@@ -274,10 +282,9 @@ export function processAndCorrelateParsedLeg(params: {
       ? parsed.thirdParty || parsed.calledParty || ''
       : parsed.callingParty ?? '';
 
-  const owner = resolveEmployeeForExtension(params.pbxId, primaryExt, startedAtIso);
+  const owner = resolveEmployeeForExtension(params.pbxId, primaryExt, callLocalDate);
   const accountCodeCostCenterId = resolveAccountCodeCostCenter(parsed.accountCode ?? null);
   const resolvedCostCenterId = accountCodeCostCenterId ?? owner.costCenterId;
-  const periodInfo = findBillingPeriodId(startedAtIso);
 
   const rateResult = rateClassifiedCall({
     direction: classification.direction,
@@ -287,10 +294,17 @@ export function processAndCorrelateParsedLeg(params: {
     normalizedDigits: classification.normalizedDigits,
     patterns: ratingCtx.patterns,
     localCallsFree: ratingCtx.localCallsFree,
+    missingRateReason: ratingCtx.missingRateReason,
   });
 
   const isTransfer = parsed.transferFlag === 'T' || parsed.transferFlag === 'X' || Boolean(parsed.associatedCallId);
   const isConference = parsed.transferFlag === 'C';
+  const diagnostics = [...parsed.diagnostics];
+  if (correlationLookup.ambiguous) {
+    diagnostics.push(
+      `Ambiguous Call ID correlation: ${correlationLookup.candidateCount} matching call candidates found within proximity window.`
+    );
+  }
 
   let logicalCallId: number;
 
@@ -300,8 +314,9 @@ export function processAndCorrelateParsedLeg(params: {
     const minStart = logicalCall.started_at < startedAtIso ? logicalCall.started_at : startedAtIso;
     const maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
     const newTotalDuration = logicalCall.total_duration_sec + durationSec;
+    const minStartLocalDate = utcIsoToLocalDate(minStart, controllerTz);
 
-    // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE (e.g. local/toll-free/inbound)
+    // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE
     const shouldUpgradeFromTransferLeg =
       (logicalCall.base_cost_centavos === 0 && rateResult.baseSubtotalCentavos > 0) ||
       (logicalCall.direction === 'INTERNAL' && classification.direction !== 'INTERNAL');
@@ -309,8 +324,9 @@ export function processAndCorrelateParsedLeg(params: {
     if (shouldUpgradeFromTransferLeg) {
       db.prepare(
         `UPDATE logical_calls
-         SET started_at = ?, ended_at = ?, total_duration_sec = ?, billable_duration_sec = ?,
+         SET started_at = ?, ended_at = ?, local_business_date = ?, total_duration_sec = ?, billable_duration_sec = ?,
              leg_count = ?, has_transfer = ?, has_conference = ?,
+             correlation_ambiguous = CASE WHEN ? = 1 THEN 1 ELSE correlation_ambiguous END,
              direction = ?, destination_type = ?, outcome = ?, billing_status = ?,
              base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
              dialed_digits = COALESCE(dialed_digits, ?),
@@ -320,16 +336,19 @@ export function processAndCorrelateParsedLeg(params: {
              extension_number = COALESCE(extension_number, ?),
              employee_id = COALESCE(employee_id, ?),
              department_id = COALESCE(department_id, ?),
-             cost_center_id = COALESCE(?, cost_center_id, ?)
+             cost_center_id = COALESCE(?, cost_center_id, ?),
+             associated_call_id = COALESCE(associated_call_id, ?)
          WHERE id = ?`
       ).run(
         minStart,
         maxEnd,
+        minStartLocalDate,
         newTotalDuration,
         durationSec,
         newLegCount,
         logicalCall.has_transfer || (isTransfer ? 1 : 0),
         logicalCall.has_conference || (isConference ? 1 : 0),
+        correlationLookup.ambiguous ? 1 : 0,
         classification.direction,
         classification.destinationType,
         classification.outcome,
@@ -348,6 +367,7 @@ export function processAndCorrelateParsedLeg(params: {
         owner.departmentId,
         accountCodeCostCenterId,
         resolvedCostCenterId,
+        parsed.associatedCallId ?? null,
         logicalCallId
       );
 
@@ -376,14 +396,16 @@ export function processAndCorrelateParsedLeg(params: {
         {
           direction: classification.direction,
           startedAtIso: minStart,
+          timeZone: controllerTz,
           targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
         }
       );
     } else {
       db.prepare(
         `UPDATE logical_calls
-         SET started_at = ?, ended_at = ?, total_duration_sec = ?,
+         SET started_at = ?, ended_at = ?, local_business_date = ?, total_duration_sec = ?,
              leg_count = ?, has_transfer = ?, has_conference = ?,
+             correlation_ambiguous = CASE WHEN ? = 1 THEN 1 ELSE correlation_ambiguous END,
              dialed_digits = COALESCE(dialed_digits, ?),
              trunk_identifier = COALESCE(trunk_identifier, ?),
              trunk_group_id = COALESCE(trunk_group_id, ?),
@@ -391,15 +413,18 @@ export function processAndCorrelateParsedLeg(params: {
              extension_number = COALESCE(extension_number, ?),
              employee_id = COALESCE(employee_id, ?),
              department_id = COALESCE(department_id, ?),
-             cost_center_id = COALESCE(?, cost_center_id, ?)
+             cost_center_id = COALESCE(?, cost_center_id, ?),
+             associated_call_id = COALESCE(associated_call_id, ?)
          WHERE id = ?`
       ).run(
         minStart,
         maxEnd,
+        minStartLocalDate,
         newTotalDuration,
         newLegCount,
         logicalCall.has_transfer || (isTransfer ? 1 : 0),
         logicalCall.has_conference || (isConference ? 1 : 0),
+        correlationLookup.ambiguous ? 1 : 0,
         parsed.dialedDigits ?? null,
         parsed.trunkNumber ?? null,
         ratingCtx.trunkGroupId,
@@ -409,6 +434,7 @@ export function processAndCorrelateParsedLeg(params: {
         owner.departmentId,
         accountCodeCostCenterId,
         resolvedCostCenterId,
+        parsed.associatedCallId ?? null,
         logicalCallId
       );
     }
@@ -420,14 +446,16 @@ export function processAndCorrelateParsedLeg(params: {
     const lcRes = db
       .prepare(
         `INSERT INTO logical_calls (
-          correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+          correlation_key, pbx_id, site_id, started_at, ended_at, local_business_date,
+          total_duration_sec, billable_duration_sec,
           time_to_answer_sec, direction, destination_type, outcome, billing_status,
           calling_party, called_party, dialed_digits, normalized_number, classification_reason,
           extension_number, employee_id, department_id, cost_center_id,
           trunk_identifier, trunk_group_id, account_code, ani, dnis,
           call_identifier, associated_call_id, leg_count, has_transfer, has_conference,
+          correlation_ambiguous,
           base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         corrKey,
@@ -435,6 +463,7 @@ export function processAndCorrelateParsedLeg(params: {
         params.siteId,
         startedAtIso,
         endedAtIso,
+        callLocalDate,
         durationSec,
         durationSec,
         parsed.timeToAnswerSec ?? null,
@@ -460,10 +489,11 @@ export function processAndCorrelateParsedLeg(params: {
         parsed.associatedCallId ?? null,
         isTransfer ? 1 : 0,
         isConference ? 1 : 0,
+        correlationLookup.ambiguous ? 1 : 0,
         rateResult.baseSubtotalCentavos,
         rateResult.subscriberChargeCentavos,
         rateResult.taxCentavos,
-        periodInfo.id
+        periodInfo?.id ?? null
       );
 
     logicalCallId = Number(lcRes.lastInsertRowid);
@@ -494,18 +524,18 @@ export function processAndCorrelateParsedLeg(params: {
       {
         direction: classification.direction,
         startedAtIso,
+        timeZone: controllerTz,
         targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
       }
     );
   }
 
   // Register any unassigned internal extensions from this SMDR leg in unknown_extensions
-  // (deduplicated per pbx_id + extension_number and counted once per distinct logical call)
   recordUnknownExtensionsForCall({
     pbxId: params.pbxId,
     logicalCallId,
     isNewLogicalCall: !logicalCall,
-    startedAtIso,
+    startedAtIso: callLocalDate,
     destinationType: classification.destinationType,
     candidateExtensions: [primaryExt, parsed.callingParty, parsed.calledParty, parsed.thirdParty],
   });
@@ -549,21 +579,21 @@ export function processAndCorrelateParsedLeg(params: {
       parsed.callingLocation ?? null,
       parsed.calledLocation ?? null,
       JSON.stringify(parsed.fields ?? []),
-      JSON.stringify(parsed.diagnostics)
+      JSON.stringify(diagnostics)
     );
+
+  db.prepare(
+    "UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ?, correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"
+  ).run(parsed.profileCode ?? null, params.rawRecordId);
 
   return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
 }
 
-function isAfterHoursIso(startedAtIso: string): boolean {
-  const m = startedAtIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
-  if (!m) return false;
-  const year = Number(m[1]);
-  const month = Number(m[2]) - 1;
-  const day = Number(m[3]);
-  const hour = Number(m[4]);
-  const weekday = new Date(Date.UTC(year, month, day)).getUTCDay();
-  return weekday === 0 || weekday === 6 || hour < 7 || hour >= 20;
+function isAfterHoursIso(startedAtIso: string, timeZone: string): boolean {
+  const dt = new Date(startedAtIso);
+  if (Number.isNaN(dt.getTime())) return false;
+  const zp = getZonedParts(dt, timeZone);
+  return zp.weekday === 0 || zp.weekday === 6 || zp.hour < 7 || zp.hour >= 20;
 }
 
 function evaluateAlertsForCall(
@@ -575,6 +605,7 @@ function evaluateAlertsForCall(
   context?: {
     direction?: string;
     startedAtIso?: string;
+    timeZone?: string;
     targetNumber?: string | null;
   }
 ): void {
@@ -588,6 +619,7 @@ function evaluateAlertsForCall(
 
   const isOutbound = context?.direction === 'OUTBOUND';
   const targetNum = context?.targetNumber?.trim() || '';
+  const tz = context?.timeZone || getControllerTimeZone(pbxId);
 
   for (const r of rules) {
     const existingAlert = db
@@ -628,7 +660,12 @@ function evaluateAlertsForCall(
         r.name,
         `International IDD call #${logicalCallId} detected (${durationSec}s).`
       );
-    } else if (r.rule_type === 'after_hours' && isOutbound && context?.startedAtIso && isAfterHoursIso(context.startedAtIso)) {
+    } else if (
+      r.rule_type === 'after_hours' &&
+      isOutbound &&
+      context?.startedAtIso &&
+      isAfterHoursIso(context.startedAtIso, tz)
+    ) {
       db.prepare(
         'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
       ).run(

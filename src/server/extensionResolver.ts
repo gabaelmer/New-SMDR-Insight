@@ -1,4 +1,17 @@
 import { db } from './db.ts';
+import { getControllerTimeZone, utcIsoToLocalDate } from './smdr/timezone.ts';
+
+export function isValidCalendarIsoDate(val: unknown): val is string {
+  if (typeof val !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+    return false;
+  }
+  const dt = new Date(`${val}T00:00:00Z`);
+  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === val;
+}
+
+export function getPbxTodayIso(pbxId: number, referenceNow: Date = new Date()): string {
+  return utcIsoToLocalDate(referenceNow, getControllerTimeZone(pbxId));
+}
 
 export interface ExtensionOwnerMatch {
   extensionId: number;
@@ -106,6 +119,7 @@ export function resolveExtensionOwner(
        WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ?
          AND ea.effective_from <= ?
          AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
+         AND (ea.effective_to IS NULL OR ea.effective_to >= ea.effective_from)
        ORDER BY ea.effective_from DESC, ea.id DESC
        LIMIT 1`
     )
@@ -136,24 +150,30 @@ export function resolveExtensionOwner(
 }
 
 /**
- * Checks whether `(pbxId, extensionNumber)` currently has an open active assignment (`effective_to IS NULL`).
+ * Checks whether `(pbxId, extensionNumber)` has an active assignment effective on `asOfDateIso`
+ * (defaults to controller-local today). Future-dated assignments are excluded until their start date.
  */
 export function getActiveExtensionAssignment(
   pbxId: number,
-  extensionNumber: string
-): { extensionId: number; employeeId: number; employeeName: string; effectiveFrom: string } | null {
+  extensionNumber: string,
+  asOfDateIso?: string
+): { extensionId: number; employeeId: number; employeeName: string; effectiveFrom: string; effectiveTo: string | null } | null {
+  const asOf = asOfDateIso && isValidCalendarIsoDate(asOfDateIso) ? asOfDateIso : getPbxTodayIso(pbxId);
   const row = db
     .prepare(
-      `SELECT ext.id as extension_id, ea.employee_id, emp.full_name as employee_name, ea.effective_from
+      `SELECT ext.id as extension_id, ea.employee_id, emp.full_name as employee_name, ea.effective_from, ea.effective_to
        FROM extensions ext
        JOIN extension_assignments ea ON ea.extension_id = ext.id
        JOIN employees emp ON emp.id = ea.employee_id
-       WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ? AND ea.effective_to IS NULL
-       ORDER BY ea.id DESC
+       WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ?
+         AND ea.effective_from <= ?
+         AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
+         AND (ea.effective_to IS NULL OR ea.effective_to >= ea.effective_from)
+       ORDER BY ea.effective_from DESC, ea.id DESC
        LIMIT 1`
     )
-    .get(pbxId, extensionNumber.trim()) as
-    | { extension_id: number; employee_id: number; employee_name: string; effective_from: string }
+    .get(pbxId, extensionNumber.trim(), asOf, asOf) as
+    | { extension_id: number; employee_id: number; employee_name: string; effective_from: string; effective_to: string | null }
     | undefined;
 
   if (!row) return null;
@@ -162,6 +182,7 @@ export function getActiveExtensionAssignment(
     employeeId: row.employee_id,
     employeeName: row.employee_name,
     effectiveFrom: row.effective_from,
+    effectiveTo: row.effective_to ?? null,
   };
 }
 
@@ -355,7 +376,11 @@ export function assignExtensionToEmployee(params: {
   resolvedCallCount: number;
   archivedPreviousHolder: boolean;
 } {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getPbxTodayIso(
+    params.extensionId
+      ? ((db.prepare('SELECT pbx_id FROM extensions WHERE id = ?').get(params.extensionId) as { pbx_id: number } | undefined)?.pbx_id ?? params.pbxId)
+      : params.pbxId
+  );
 
   const emp = db
     .prepare('SELECT id, full_name, department_id, cost_center_id FROM employees WHERE id = ?')
@@ -391,40 +416,24 @@ export function assignExtensionToEmployee(params: {
     extId = Number(ins.lastInsertRowid);
   }
 
-  const activeAssign = db
-    .prepare(
-      `SELECT ea.id, ea.employee_id, ea.effective_from, emp.full_name as employee_name
-       FROM extension_assignments ea
-       JOIN employees emp ON emp.id = ea.employee_id
-       WHERE ea.extension_id = ? AND ea.effective_to IS NULL
-       ORDER BY ea.id DESC LIMIT 1`
-    )
-    .get(extId) as { id: number; employee_id: number; effective_from: string; employee_name: string } | undefined;
-
-  if (activeAssign && activeAssign.employee_id !== params.employeeId && params.allowReassign === false) {
-    throw new ExtensionAssignmentConflictError(
-      `Extension ${targetExtNum} is already actively assigned to ${activeAssign.employee_name} on this PBX controller.`
-    );
+  let effectiveFrom = params.effectiveFrom?.trim() || '';
+  if (effectiveFrom && !isValidCalendarIsoDate(effectiveFrom)) {
+    throw new ExtensionValidationError(`Invalid calendar date "${effectiveFrom}". Expected valid YYYY-MM-DD.`);
   }
 
   const historyCount = (
-    db.prepare('SELECT COUNT(*) as c FROM extension_assignments WHERE extension_id = ?').get(extId) as { c: number }
+    db
+      .prepare(
+        'SELECT COUNT(*) as c FROM extension_assignments WHERE extension_id = ? AND (effective_to IS NULL OR effective_to >= effective_from)'
+      )
+      .get(extId) as { c: number }
   ).c;
-
-  let effectiveFrom = params.effectiveFrom?.trim() || '';
-  if (effectiveFrom && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom)) {
-    throw new ExtensionValidationError('Effective date must use YYYY-MM-DD format.');
-  }
 
   if (!effectiveFrom) {
     if (historyCount === 0 && params.applyToHistoricalUnassigned !== false) {
-      // First-time assignment of an extension (including unknown extensions or directories created before SMDR ingestion):
-      // baseline to 2000-01-01 (or earlier if calls exist prior) so both existing unassigned calls
-      // and subsequently ingested historical SMDR logs resolve cleanly, while subsequent reassignments
-      // default to todayIso to preserve historical call ownership.
       const earliest = db
         .prepare(
-          `SELECT MIN(substr(lc.started_at, 1, 10)) as min_date
+          `SELECT MIN(COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) as min_date
            FROM logical_calls lc
            WHERE lc.pbx_id = ?
              AND lc.employee_id IS NULL
@@ -441,40 +450,67 @@ export function assignExtensionToEmployee(params: {
     }
   }
 
+  const activeCovering = db
+    .prepare(
+      `SELECT ea.id, ea.employee_id, ea.effective_from, ea.effective_to, emp.full_name as employee_name
+       FROM extension_assignments ea
+       JOIN employees emp ON emp.id = ea.employee_id
+       WHERE ea.extension_id = ?
+         AND ea.effective_from <= ?
+         AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
+         AND (ea.effective_to IS NULL OR ea.effective_to >= ea.effective_from)
+       ORDER BY ea.effective_from DESC, ea.id DESC
+       LIMIT 1`
+    )
+    .get(extId, effectiveFrom, effectiveFrom) as
+    | { id: number; employee_id: number; effective_from: string; effective_to: string | null; employee_name: string }
+    | undefined;
+
+  if (activeCovering && activeCovering.employee_id !== params.employeeId && params.allowReassign === false) {
+    throw new ExtensionAssignmentConflictError(
+      `Extension ${targetExtNum} is already actively assigned to ${activeCovering.employee_name} on ${effectiveFrom}.`
+    );
+  }
+
+  const nextFuture = db
+    .prepare(
+      `SELECT ea.id, ea.employee_id, ea.effective_from
+       FROM extension_assignments ea
+       WHERE ea.extension_id = ?
+         AND ea.effective_from > ?
+         AND (ea.effective_to IS NULL OR ea.effective_to >= ea.effective_from)
+       ORDER BY ea.effective_from ASC, ea.id ASC
+       LIMIT 1`
+    )
+    .get(extId, effectiveFrom) as { id: number; employee_id: number; effective_from: string } | undefined;
+
   let archivedPreviousHolder = false;
-  if (!activeAssign || activeAssign.employee_id !== params.employeeId) {
-    if (activeAssign) {
-      if (effectiveFrom < activeAssign.effective_from) {
+  if (!activeCovering || activeCovering.employee_id !== params.employeeId) {
+    if (activeCovering) {
+      if (effectiveFrom < activeCovering.effective_from) {
         throw new ExtensionAssignmentConflictError(
-          `Effective date ${effectiveFrom} cannot be earlier than the current holder's start date (${activeAssign.effective_from}).`
+          `Effective date ${effectiveFrom} cannot be earlier than the current holder's start date (${activeCovering.effective_from}).`
         );
       }
-      const closeDate =
-        effectiveFrom > activeAssign.effective_from ? subtractOneIsoDay(effectiveFrom) : effectiveFrom;
-      db.prepare('UPDATE extension_assignments SET effective_to = ? WHERE id = ?').run(closeDate, activeAssign.id);
+      // Always close prior holder at effectiveFrom - 1 so there is zero overlap on effectiveFrom (including same-day replacements)
+      const closeDate = subtractOneIsoDay(effectiveFrom);
+      db.prepare('UPDATE extension_assignments SET effective_to = ? WHERE id = ?').run(closeDate, activeCovering.id);
       archivedPreviousHolder = true;
     }
 
+    const boundedEffectiveTo = nextFuture ? subtractOneIsoDay(nextFuture.effective_from) : null;
     db.prepare(
-      'INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)'
-    ).run(extId, params.employeeId, effectiveFrom);
+      'INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, ?, ?)'
+    ).run(extId, params.employeeId, effectiveFrom, boundedEffectiveTo);
   }
 
-  // Mark unknown_extensions entry as resolved
-  db.prepare(
-    `UPDATE unknown_extensions
-     SET assignment_status = 'resolved',
-         resolved_extension_id = ?,
-         resolved_employee_id = ?,
-         resolved_at = datetime('now'),
-         updated_at = datetime('now')
-     WHERE pbx_id = ? AND TRIM(extension_number) = ?`
-  ).run(extId, params.employeeId, targetPbxId, targetExtNum);
+  // Only resolve unknown_extensions immediately when this assignment is actually effective today
+  syncUnknownExtensionRegistryState(targetPbxId, targetExtNum);
 
   // Automatically resolve applicable unassigned historical logical_calls
-  // (Only calls with employee_id IS NULL, within this assignment's window, and NOT claimed by another assignment row)
   let resolvedCallCount = 0;
   if (params.applyToHistoricalUnassigned !== false) {
+    const newRowEndBound = nextFuture ? subtractOneIsoDay(nextFuture.effective_from) : null;
     const candidateCalls = db
       .prepare(
         `SELECT lc.id, lc.started_at, lc.department_id, lc.cost_center_id, lc.billing_period_id,
@@ -482,14 +518,15 @@ export function assignExtensionToEmployee(params: {
                 EXISTS (
                   SELECT 1 FROM billing_periods bp_lock
                   WHERE bp_lock.status = 'locked'
-                    AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                    AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+                    AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
+                    AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
                 ) as is_date_locked
          FROM logical_calls lc
          LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
          WHERE lc.pbx_id = ?
            AND lc.employee_id IS NULL
-           AND substr(lc.started_at, 1, 10) >= ?
+           AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?
+           AND (? IS NULL OR COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?)
            AND (
              TRIM(COALESCE(lc.extension_number, '')) = ?
              OR (lc.direction = 'INBOUND' AND TRIM(lc.called_party) = ?)
@@ -499,11 +536,22 @@ export function assignExtensionToEmployee(params: {
              SELECT 1 FROM extension_assignments ea_other
              WHERE ea_other.extension_id = ?
                AND ea_other.employee_id != ?
-               AND ea_other.effective_from <= substr(lc.started_at, 1, 10)
-               AND (ea_other.effective_to IS NULL OR ea_other.effective_to >= substr(lc.started_at, 1, 10))
+               AND ea_other.effective_from <= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))
+               AND (ea_other.effective_to IS NULL OR ea_other.effective_to >= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)))
+               AND (ea_other.effective_to IS NULL OR ea_other.effective_to >= ea_other.effective_from)
            )`
       )
-      .all(targetPbxId, effectiveFrom, targetExtNum, targetExtNum, targetExtNum, extId, params.employeeId) as Array<{
+      .all(
+        targetPbxId,
+        effectiveFrom,
+        newRowEndBound,
+        newRowEndBound,
+        targetExtNum,
+        targetExtNum,
+        targetExtNum,
+        extId,
+        params.employeeId
+      ) as Array<{
       id: number;
       started_at: string;
       department_id: number | null;
@@ -546,6 +594,51 @@ export function assignExtensionToEmployee(params: {
     resolvedCallCount,
     archivedPreviousHolder,
   };
+}
+
+export function unassignExtension(params: {
+  extensionId: number;
+  effectiveTo?: string;
+}): { closedCount: number; effectiveTo: string } {
+  const ext = db
+    .prepare('SELECT id, pbx_id, extension_number FROM extensions WHERE id = ?')
+    .get(params.extensionId) as { id: number; pbx_id: number; extension_number: string } | undefined;
+  if (!ext) {
+    throw new ExtensionValidationError('Extension not found.');
+  }
+
+  if (params.effectiveTo !== undefined && !isValidCalendarIsoDate(params.effectiveTo)) {
+    throw new ExtensionValidationError(`Invalid calendar date "${params.effectiveTo}". Expected valid YYYY-MM-DD.`);
+  }
+
+  const pbxToday = getPbxTodayIso(ext.pbx_id);
+  // If explicit last active day given, close at effectiveTo; if unassigned immediately, close as of yesterday (pbxToday - 1)
+  const closeDate = params.effectiveTo ?? subtractOneIsoDay(pbxToday);
+
+  const activeRows = db
+    .prepare(
+      `SELECT id, effective_from
+       FROM extension_assignments
+       WHERE extension_id = ?
+         AND effective_from <= ?
+         AND (effective_to IS NULL OR effective_to >= ?)
+         AND (effective_to IS NULL OR effective_to >= effective_from)`
+    )
+    .all(ext.id, pbxToday, pbxToday) as Array<{ id: number; effective_from: string }>;
+
+  let closedCount = 0;
+  for (const row of activeRows) {
+    if (params.effectiveTo !== undefined && params.effectiveTo < row.effective_from) {
+      throw new ExtensionAssignmentConflictError(
+        `Unassignment date ${params.effectiveTo} cannot be earlier than assignment start date (${row.effective_from}).`
+      );
+    }
+    db.prepare('UPDATE extension_assignments SET effective_to = ? WHERE id = ?').run(closeDate, row.id);
+    closedCount++;
+  }
+
+  syncUnknownExtensionRegistryState(ext.pbx_id, ext.extension_number);
+  return { closedCount, effectiveTo: closeDate };
 }
 
 interface BatchAssignmentEntry {
@@ -736,7 +829,10 @@ export function batchResolveCallParties<T extends ResolvableCallInput>(
     const entries = pbxMap.get(token);
     if (!entries || entries.length === 0) return null;
     for (const entry of entries) {
-      if (entry.effectiveFrom <= callDate && (!entry.effectiveTo || entry.effectiveTo >= callDate)) {
+      if (
+        entry.effectiveFrom <= callDate &&
+        (!entry.effectiveTo || (entry.effectiveTo >= entry.effectiveFrom && entry.effectiveTo >= callDate))
+      ) {
         return entry.employeeName;
       }
     }

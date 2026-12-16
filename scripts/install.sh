@@ -230,6 +230,16 @@ if [[ "$(realpath "${SRC_DIR}")" != "$(realpath "${APP_DIR}" 2>/dev/null || echo
     --exclude='node_modules' \
     --exclude='dist' \
     --exclude='data' \
+    --exclude='spool' \
+    --exclude='backups' \
+    --exclude='archives' \
+    --exclude='imports' \
+    --exclude='reports' \
+    --exclude='*.db' \
+    --exclude='*.db-wal' \
+    --exclude='*.db-shm' \
+    --exclude='*.db-journal' \
+    --exclude='*.sqlite*' \
     --exclude='.env*' \
     -C "${SRC_DIR}" -cf - . | tar -C "${APP_DIR}" -xf -
 fi

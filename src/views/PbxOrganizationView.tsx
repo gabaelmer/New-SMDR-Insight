@@ -1320,7 +1320,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     try {
       const res = await apiFetch<{ rerated: number }>('/api/v1/rating/rerate', {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: JSON.stringify({ scope: 'all_open' }),
       });
       setNotice(`Synced trunk group assignments and re-rated ${res.rerated} open-period call record(s).`);
       await loadAll();

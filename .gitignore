@@ -6,3 +6,18 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Runtime data, SQLite databases, backups, sidecars, spool, and exports
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+spool/
+backups/
+archives/
+imports/
+reports/
+

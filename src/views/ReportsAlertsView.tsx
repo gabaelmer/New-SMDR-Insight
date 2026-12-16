@@ -96,6 +96,10 @@ interface ReportPreviewData {
   tierLabel?: 'Core' | 'Standard' | 'Advanced';
   groupBy: string;
   totalCalls: number;
+  totalRows?: number;
+  previewLimit?: number | null;
+  previewOffset?: number;
+  truncated?: boolean;
   columns: string[];
   rows: Array<Array<string | number>>;
   footer: Array<string | number> | null;
@@ -119,7 +123,37 @@ interface ReportSchedule {
   frequency: string;
   format: string;
   recipients: string;
+  timezone?: string | null;
   enabled: number;
+  next_run_at?: string | null;
+  last_run_at?: string | null;
+  last_run_status?: string | null;
+  delivery_status?: string | null;
+  last_error?: string | null;
+}
+
+interface SchedulerStatusInfo {
+  workerEnabled: boolean;
+  transportName: string;
+  deliveryConfigured: boolean;
+  mode: 'configured' | 'saved_only';
+  reason: string;
+}
+
+interface ReportScheduleRun {
+  id: number;
+  schedule_id: number;
+  idempotency_key: string;
+  scheduled_for_utc: string;
+  started_at: string | null;
+  completed_at: string | null;
+  status: string;
+  attempt_count: number;
+  delivery_status: string;
+  delivery_message: string | null;
+  error_message: string | null;
+  file_name: string | null;
+  row_count: number | null;
 }
 
 interface AlertRule {
@@ -259,6 +293,13 @@ export function ReportsAlertsView({
   const [departments, setDepartments] = useState<ReportDepartmentOption[]>([]);
   const [jobs, setJobs] = useState<ReportJob[]>([]);
   const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
+  const [schedulerStatus, setSchedulerStatus] = useState<SchedulerStatusInfo | null>(null);
+  const [selectedScheduleRuns, setSelectedScheduleRuns] = useState<{
+    scheduleId: number;
+    scheduleName: string;
+    runs: ReportScheduleRun[];
+  } | null>(null);
+  const [runningDueSchedules, setRunningDueSchedules] = useState(false);
   const [tierFilter, setTierFilter] = useState<'ALL' | 'P0' | 'P1' | 'P2'>('ALL');
   const [selectedReport, setSelectedReport] = useState('department_summary');
   const [groupBy, setGroupBy] = useState('dept');
@@ -270,6 +311,8 @@ export function ReportsAlertsView({
   const [searchFilter, setSearchFilter] = useState('');
   const [viewMode, setViewMode] = useState<ReportViewMode>('standard');
   const [preview, setPreview] = useState<ReportPreviewData | null>(null);
+  const [previewOffset, setPreviewOffset] = useState(0);
+  const previewLimit = 100;
   const [runningReport, setRunningReport] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [copiedCsv, setCopiedCsv] = useState(false);
@@ -289,6 +332,7 @@ export function ReportsAlertsView({
   const [showAddSchedule, setShowAddSchedule] = useState(false);
   const [schedName, setSchedName] = useState('');
   const [schedFrequency, setSchedFrequency] = useState('1st of month, 06:00');
+  const [schedTimezone, setSchedTimezone] = useState('Asia/Manila');
   const [schedFormat, setSchedFormat] = useState<'pdf' | 'xlsx' | 'csv'>('pdf');
   const [schedRecipients, setSchedRecipients] = useState('');
 
@@ -371,6 +415,7 @@ export function ReportsAlertsView({
         departments?: ReportDepartmentOption[];
         jobs: ReportJob[];
         schedules?: ReportSchedule[];
+        schedulerStatus?: SchedulerStatusInfo;
       }>('/api/v1/reports/catalog');
       setCatalog(res.catalog);
       setGroupOptions(res.groupOptions ?? []);
@@ -378,6 +423,9 @@ export function ReportsAlertsView({
       setDepartments(res.departments ?? []);
       setJobs(res.jobs);
       setSchedules(res.schedules ?? []);
+      if (res.schedulerStatus) {
+        setSchedulerStatus(res.schedulerStatus);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load report catalog');
     }
@@ -394,6 +442,7 @@ export function ReportsAlertsView({
       destinationType?: string;
       search?: string;
       viewMode?: ReportViewMode;
+      offset?: number;
     }
   ) {
     setErrorMsg('');
@@ -406,6 +455,10 @@ export function ReportsAlertsView({
     const dest = overrides && overrides.destinationType !== undefined ? overrides.destinationType : destinationFilter;
     const q = overrides && overrides.search !== undefined ? overrides.search : searchFilter;
     const vMode = overrides && overrides.viewMode !== undefined ? overrides.viewMode : viewMode;
+    const nextOffset = overrides && overrides.offset !== undefined ? overrides.offset : 0;
+    if (nextOffset !== previewOffset) {
+      setPreviewOffset(nextOffset);
+    }
 
     try {
       const res = await apiFetch<ReportPreviewData>('/api/v1/reports/preview', {
@@ -421,6 +474,8 @@ export function ReportsAlertsView({
           direction: dir || undefined,
           destinationType: dest || undefined,
           search: q.trim() || undefined,
+          limit: previewLimit,
+          offset: nextOffset,
         }),
       });
       setPreview(res);
@@ -609,7 +664,12 @@ export function ReportsAlertsView({
     setNotice('');
     const createdName = schedName.trim();
     try {
-      await apiFetch('/api/v1/reports/schedules', {
+      const created = await apiFetch<{
+        id: number;
+        next_run_at: string;
+        delivery_status: string;
+        schedulerStatus?: SchedulerStatusInfo;
+      }>('/api/v1/reports/schedules', {
         method: 'POST',
         body: JSON.stringify({
           name: createdName,
@@ -617,16 +677,72 @@ export function ReportsAlertsView({
           frequency: schedFrequency,
           format: schedFormat,
           recipients: schedRecipients,
+          timezone: schedTimezone.trim() || undefined,
+          filters: {
+            siteId: numericSiteId,
+            departmentId: departmentFilter && departmentFilter !== 'unassigned' ? Number(departmentFilter) : undefined,
+            groupBy: groupBy || undefined,
+            viewMode,
+          },
           enabled: true,
         }),
       });
       setSchedName('');
       setSchedRecipients('');
       setShowAddSchedule(false);
-      setNotice(`Added scheduled report "${createdName}".`);
+      const deliveryNote =
+        created.schedulerStatus?.deliveryConfigured || created.delivery_status === 'pending'
+          ? 'configured transport delivery enabled'
+          : 'outputs saved to archive only (no mail transport configured)';
+      setNotice(`Scheduled report "${createdName}" saved — next run ${formatTimestamp(created.next_run_at)} (${deliveryNote}).`);
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add scheduled report');
+    }
+  }
+
+  async function handleLoadScheduleRuns(s: ReportSchedule) {
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{
+        scheduleId: number;
+        scheduleName: string;
+        runs: ReportScheduleRun[];
+      }>(`/api/v1/reports/schedules/${s.id}/runs`);
+      setSelectedScheduleRuns(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load schedule run history');
+    }
+  }
+
+  async function handleRunDueSchedules() {
+    setRunningDueSchedules(true);
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{
+        processed: number;
+        succeeded: number;
+        retried: number;
+        failed: number;
+        skipped: number;
+      }>('/api/v1/reports/schedules/run-due', { method: 'POST' });
+      setNotice(
+        `Scheduler check complete: ${res.succeeded} succeeded, ${res.retried} queued for retry, ${res.failed} failed, ${res.skipped} skipped.`
+      );
+      await loadReports();
+      if (selectedScheduleRuns) {
+        const refreshed = await apiFetch<{
+          scheduleId: number;
+          scheduleName: string;
+          runs: ReportScheduleRun[];
+        }>(`/api/v1/reports/schedules/${selectedScheduleRuns.scheduleId}/runs`);
+        setSelectedScheduleRuns(refreshed);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to run due schedules');
+    } finally {
+      setRunningDueSchedules(false);
     }
   }
 
@@ -1580,7 +1696,9 @@ export function ReportsAlertsView({
                     {(preview?.totalCalls ?? 0).toLocaleString()}
                   </strong>{' '}
                   calls in scope
-                  {preview?.groupBy === 'call' && viewMode === 'standard' ? ', showing up to 500.' : '.'}
+                  {preview && (preview.totalRows ?? preview.rows.length) > 0
+                    ? ` · Preview showing ${( (preview.previewOffset ?? 0) + 1 ).toLocaleString()}–${((preview.previewOffset ?? 0) + preview.rows.length).toLocaleString()} of ${(preview.totalRows ?? preview.rows.length).toLocaleString()} rows (CSV/Excel/PDF exports include all rows).`
+                    : '.'}
                 </span>
                 {preview?.reconciliation && preview.reconciliation.totals.calls > 0 && (
                   <button
@@ -2132,7 +2250,7 @@ export function ReportsAlertsView({
                               </td>
                             </tr>
                           ) : (
-                            preview.rows.slice(0, 100).map((row, rIdx) => (
+                            preview.rows.map((row, rIdx) => (
                               <tr key={rIdx} className="hover:bg-[var(--glass-hover)]">
                                 {row.map((cell, cIdx) => {
                                   const right = isRightAlignedCol(
@@ -2178,6 +2296,42 @@ export function ReportsAlertsView({
                       </div>
                     )}
                   </div>
+                  {preview && ((preview.previewOffset ?? 0) > 0 || preview.truncated) && (
+                    <div className="px-3.5 py-2 glass-subsurface border-t border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 dark:text-slate-400 tabular-nums">
+                        Showing {((preview.previewOffset ?? 0) + 1).toLocaleString()}–
+                        {((preview.previewOffset ?? 0) + preview.rows.length).toLocaleString()} of{' '}
+                        {(preview.totalRows ?? preview.rows.length).toLocaleString()} preview rows · Downloads export all{' '}
+                        {(preview.totalRows ?? preview.rows.length).toLocaleString()} rows
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={runningReport || (preview.previewOffset ?? 0) <= 0}
+                          onClick={() =>
+                            loadPreview(selectedReport, {
+                              offset: Math.max(0, (preview.previewOffset ?? 0) - previewLimit),
+                            })
+                          }
+                          className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={runningReport || !preview.truncated}
+                          onClick={() =>
+                            loadPreview(selectedReport, {
+                              offset: (preview.previewOffset ?? 0) + previewLimit,
+                            })
+                          }
+                          className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2231,27 +2385,53 @@ export function ReportsAlertsView({
           <section className="glass-panel rounded-[18px] overflow-hidden">
             <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Scheduled reports</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Scheduled reports</h2>
+                  {schedulerStatus && (
+                    <span
+                      className={`text-[11px] font-medium px-2 py-0.5 rounded-[8px] border ${
+                        schedulerStatus.deliveryConfigured
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                          : 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/25'
+                      }`}
+                    >
+                      {schedulerStatus.deliveryConfigured
+                        ? `Mail delivery: ${schedulerStatus.transportName}`
+                        : 'Saved to archive only (no mail transport configured)'}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Automated report schedule definitions &amp; recipient distribution lists
+                  {schedulerStatus?.reason || 'Automated report schedule definitions, persisted execution history & delivery status'}
                 </p>
               </div>
               {canManageSchedules && (
-                <button
-                  type="button"
-                  onClick={() => setShowAddSchedule((v) => !v)}
-                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{showAddSchedule ? 'Close' : 'Add schedule'}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={runningDueSchedules}
+                    onClick={handleRunDueSchedules}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${runningDueSchedules ? 'animate-spin' : ''}`} />
+                    <span>{runningDueSchedules ? 'Running…' : 'Run due now'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSchedule((v) => !v)}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{showAddSchedule ? 'Close' : 'Add schedule'}</span>
+                  </button>
+                </div>
               )}
             </div>
 
             {showAddSchedule && canManageSchedules && (
               <form
                 onSubmit={handleCreateSchedule}
-                className="p-4 border-b border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs items-end ui-notice-enter"
+                className="p-4 border-b border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-6 gap-3 text-xs items-end ui-notice-enter"
               >
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>
@@ -2269,8 +2449,20 @@ export function ReportsAlertsView({
                   <input
                     type="text"
                     required
+                    placeholder="daily 06:00 / weekly mon 06:00 / 1st of month, 06:00"
                     value={schedFrequency}
                     onChange={(e) => setSchedFrequency(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Timezone</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Asia/Manila"
+                    value={schedTimezone}
+                    onChange={(e) => setSchedTimezone(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   />
                 </label>
@@ -2314,57 +2506,152 @@ export function ReportsAlertsView({
                     <th className="text-left px-4 py-2 font-medium">Schedule</th>
                     <th className="text-left px-4 py-2 font-medium">Format</th>
                     <th className="text-left px-4 py-2 font-medium">Recipients</th>
+                    <th className="text-left px-4 py-2 font-medium">Execution &amp; Delivery</th>
                     <th className="text-right px-4 py-2 font-medium">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--glass-line)]">
                   {schedules.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                        No scheduled deliveries configured.
+                      <td colSpan={6} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                        No scheduled reports configured.
                       </td>
                     </tr>
                   ) : (
-                    schedules.map((s) => (
-                      <tr key={s.id} className="hover:bg-[var(--glass-hover)]">
-                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{s.name}</td>
-                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.frequency}</td>
-                        <td className="px-4 py-2.5 font-mono uppercase text-slate-600 dark:text-slate-300">
-                          {s.format}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.recipients}</td>
-                        <td className="px-4 py-2.5 text-right">
-                          {canManageSchedules ? (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSchedule(s)}
-                              className={`font-semibold hover:underline ${
-                                s.enabled
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                              title="Click to toggle schedule Active / Paused"
-                            >
-                              {s.enabled ? 'Active' : 'Paused'}
-                            </button>
-                          ) : (
-                            <span
-                              className={`font-semibold ${
-                                s.enabled
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              {s.enabled ? 'Active' : 'Paused'}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
+                    schedules.map((s) => {
+                      const deliveryLabel =
+                        s.delivery_status === 'delivered'
+                          ? 'Delivered'
+                          : s.delivery_status === 'failed'
+                            ? 'Delivery failed'
+                            : 'Saved only';
+                      return (
+                        <tr key={s.id} className="hover:bg-[var(--glass-hover)]">
+                          <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                            <div>{s.name}</div>
+                            {s.last_error && (
+                              <div className="text-[11px] font-normal text-rose-600 dark:text-rose-400 mt-0.5">
+                                Error: {s.last_error}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
+                            <div>{s.frequency}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {s.timezone || 'Enterprise TZ'}
+                              {s.next_run_at ? ` · Next: ${formatTimestamp(s.next_run_at)}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono uppercase text-slate-600 dark:text-slate-300">
+                            {s.format}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.recipients}</td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`font-medium ${
+                                  s.last_run_status === 'failed' || s.delivery_status === 'failed'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : s.last_run_status === 'retry_pending'
+                                      ? 'text-amber-700 dark:text-amber-300'
+                                      : s.delivery_status === 'delivered'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {s.last_run_status ? `${s.last_run_status} · ${deliveryLabel}` : deliveryLabel}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleLoadScheduleRuns(s)}
+                                className="text-[11px] font-medium text-teal-700 dark:text-teal-300 hover:underline"
+                              >
+                                History
+                              </button>
+                            </div>
+                            {s.last_run_at && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                Last: {formatTimestamp(s.last_run_at)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            {canManageSchedules ? (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSchedule(s)}
+                                className={`font-semibold hover:underline ${
+                                  s.enabled
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                                title="Click to toggle schedule Active / Paused"
+                              >
+                                {s.enabled ? 'Active' : 'Paused'}
+                              </button>
+                            ) : (
+                              <span
+                                className={`font-semibold ${
+                                  s.enabled
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {s.enabled ? 'Active' : 'Paused'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
+
+            {selectedScheduleRuns && (
+              <div className="p-4 border-t border-[var(--glass-line)] glass-subsurface text-xs">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Run history — {selectedScheduleRuns.scheduleName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedScheduleRuns(null)}
+                    className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                {selectedScheduleRuns.runs.length === 0 ? (
+                  <p className="text-slate-500 dark:text-slate-400">No schedule executions recorded yet.</p>
+                ) : (
+                  <div className="divide-y divide-[var(--glass-line)] max-h-48 overflow-y-auto">
+                    {selectedScheduleRuns.runs.map((run) => (
+                      <div key={run.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                            {run.idempotency_key}
+                          </span>{' '}
+                          <span className="text-slate-500 dark:text-slate-400">
+                            · {run.status} ({run.delivery_status}) · attempt {run.attempt_count}
+                          </span>
+                          {run.error_message && (
+                            <div className="text-rose-600 dark:text-rose-400 mt-0.5">{run.error_message}</div>
+                          )}
+                          {run.delivery_message && !run.error_message && (
+                            <div className="text-slate-500 dark:text-slate-400 mt-0.5">{run.delivery_message}</div>
+                          )}
+                        </div>
+                        <div className="text-slate-500 dark:text-slate-400 tabular-nums">
+                          {run.file_name ? `${run.file_name} (${run.row_count ?? 0} rows)` : formatTimestamp(run.scheduled_for_utc)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Export Archive Card (Retained for re-downloading past CSV / XLSX / PDF artifacts) */}

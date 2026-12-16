@@ -1,4 +1,5 @@
 import { AUTO_DETECT_PROFILE_CODE, SMDR_PROFILES, type SmdrProfileDefinition } from './profiles.ts';
+import { getZonedParts, zonedWallClockToUtcDate } from './timezone.ts';
 
 export interface ParsedFieldDetail {
   name: string;
@@ -73,7 +74,8 @@ function parseDurationToSeconds(rawDuration: string): number | null {
 function parseDateAndTime(
   dateStr: string,
   timeStr: string,
-  referenceDate: Date
+  referenceDate: Date,
+  timeZone: string = 'UTC'
 ): { iso: string; yearInferred: boolean; warnings: string[] } | null {
   const dTrim = dateStr.trim();
   const tTrim = timeStr.trim();
@@ -106,25 +108,20 @@ function parseDateAndTime(
 
   if (hour > 23 || minute > 59 || second > 59) return null;
 
-  // Infer year with Dec/Jan rollover handling
-  const refYear = referenceDate.getUTCFullYear();
-  const refMonth = referenceDate.getUTCMonth() + 1;
-  let inferredYear = refYear;
+  // Infer year in the controller's local calendar timezone with Dec/Jan rollover handling
+  const refParts = getZonedParts(referenceDate, timeZone);
+  let inferredYear = refParts.year;
   const warnings: string[] = [];
-  if (refMonth === 1 && month === 12) {
-    inferredYear = refYear - 1;
+  if (refParts.month === 1 && month === 12) {
+    inferredYear = refParts.year - 1;
     warnings.push('Year rollover applied (December SMDR record received in January).');
-  } else if (refMonth === 12 && month === 1) {
-    inferredYear = refYear + 1;
+  } else if (refParts.month === 12 && month === 1) {
+    inferredYear = refParts.year + 1;
     warnings.push('Year rollover applied (January SMDR record received in December).');
   }
 
-  const dt = new Date(Date.UTC(inferredYear, month - 1, day, hour, minute, second));
-  if (
-    dt.getUTCFullYear() !== inferredYear ||
-    dt.getUTCMonth() + 1 !== month ||
-    dt.getUTCDate() !== day
-  ) {
+  const dt = zonedWallClockToUtcDate(inferredYear, month, day, hour, minute, second, timeZone);
+  if (!dt) {
     return null;
   }
   return { iso: dt.toISOString(), yearInferred: true, warnings };
@@ -316,7 +313,8 @@ export function selectParserProfile(
 export function parseSmdrRecord(
   rawLineInput: string,
   configuredProfileCode?: string | null,
-  receivedAt: Date = new Date()
+  receivedAt: Date = new Date(),
+  timeZone: string = 'UTC'
 ): ParsedSmdrResult {
   const rawLine = cleanTelnetAndLineEndings(rawLineInput);
   const diagnostics: string[] = [];
@@ -392,7 +390,7 @@ export function parseSmdrRecord(
     });
   }
 
-  const dtParsed = parseDateAndTime(fieldMap.date ?? '', fieldMap.start_time ?? '', receivedAt);
+  const dtParsed = parseDateAndTime(fieldMap.date ?? '', fieldMap.start_time ?? '', receivedAt, timeZone);
   if (!dtParsed) {
     return {
       ok: false,

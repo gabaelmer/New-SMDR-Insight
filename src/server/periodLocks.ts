@@ -1,0 +1,249 @@
+import { db } from './db.ts';
+import { getControllerTimeZone, utcIsoToLocalDate } from './smdr/timezone.ts';
+
+export interface BillingPeriodSummary {
+  id: number;
+  period_code: string;
+  start_date: string;
+  end_date: string;
+  status: string;
+}
+
+export class LockedPeriodConflictError extends Error {
+  statusCode = 409;
+  periodCode?: string;
+  constructor(message: string, periodCode?: string) {
+    super(message);
+    this.name = 'LockedPeriodConflictError';
+    this.periodCode = periodCode;
+  }
+}
+
+export const OPEN_PERIOD_CALL_PREDICATE = `
+  COALESCE(bp.status, 'open') = 'open'
+  AND NOT EXISTS (
+    SELECT 1 FROM billing_periods bp_lock
+    WHERE bp_lock.status = 'locked'
+      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
+      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
+  )
+`;
+
+export function deriveCallLocalBusinessDate(pbxId: number, startedAtIso: string, storedLocalDate?: string | null): string {
+  if (storedLocalDate && /^\d{4}-\d{2}-\d{2}$/.test(storedLocalDate)) {
+    return storedLocalDate;
+  }
+  const tz = getControllerTimeZone(pbxId);
+  return utcIsoToLocalDate(startedAtIso, tz);
+}
+
+export function getLockedPeriodForDate(localDateIso: string): BillingPeriodSummary | null {
+  const datePart = localDateIso.slice(0, 10);
+  const row = db
+    .prepare(
+      `SELECT id, period_code, start_date, end_date, status
+       FROM billing_periods
+       WHERE status = 'locked' AND start_date <= ? AND end_date >= ?
+       ORDER BY id DESC LIMIT 1`
+    )
+    .get(datePart, datePart) as BillingPeriodSummary | undefined;
+  return row ?? null;
+}
+
+export function getBillingPeriodForDate(localDateIso: string): BillingPeriodSummary | null {
+  const datePart = localDateIso.slice(0, 10);
+  const row = db
+    .prepare(
+      `SELECT id, period_code, start_date, end_date, status
+       FROM billing_periods
+       WHERE start_date <= ? AND end_date >= ?
+       ORDER BY CASE WHEN status = 'locked' THEN 0 ELSE 1 END, id DESC
+       LIMIT 1`
+    )
+    .get(datePart, datePart) as BillingPeriodSummary | undefined;
+  return row ?? null;
+}
+
+export function isLogicalCallLocked(callId: number): {
+  locked: boolean;
+  periodId?: number;
+  periodCode?: string;
+} {
+  const row = db
+    .prepare(
+      `SELECT lc.id, lc.pbx_id, lc.started_at, lc.local_business_date, lc.billing_period_id,
+              bp.status as linked_status, bp.period_code as linked_code
+       FROM logical_calls lc
+       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+       WHERE lc.id = ?`
+    )
+    .get(callId) as
+    | {
+        id: number;
+        pbx_id: number;
+        started_at: string;
+        local_business_date: string | null;
+        billing_period_id: number | null;
+        linked_status: string | null;
+        linked_code: string | null;
+      }
+    | undefined;
+
+  if (!row) return { locked: false };
+  if (row.linked_status === 'locked') {
+    return {
+      locked: true,
+      periodId: row.billing_period_id ?? undefined,
+      periodCode: row.linked_code ?? undefined,
+    };
+  }
+  const localDate = row.local_business_date || row.started_at.slice(0, 10);
+  const lockedByDate = getLockedPeriodForDate(localDate);
+  if (lockedByDate) {
+    return {
+      locked: true,
+      periodId: lockedByDate.id,
+      periodCode: lockedByDate.period_code,
+    };
+  }
+  return { locked: false };
+}
+
+export function hasLockedReferencesForEntity(
+  entityType: 'site_id' | 'pbx_id' | 'department_id' | 'cost_center_id' | 'trunk_group_id',
+  entityId: number
+): { locked: boolean; periodCode?: string; count: number } {
+  const lockedJoin = `
+    LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+    WHERE (
+      bp.status = 'locked'
+      OR EXISTS (
+        SELECT 1 FROM billing_periods bp_lock
+        WHERE bp_lock.status = 'locked'
+          AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
+          AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
+      )
+    )
+  `;
+
+  let callCheckSql = '';
+  let params: unknown[] = [];
+
+  if (entityType === 'site_id') {
+    callCheckSql = `
+      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      FROM logical_calls lc
+      ${lockedJoin}
+        AND (
+          lc.site_id = ?
+          OR lc.department_id IN (SELECT id FROM departments WHERE site_id = ?)
+          OR lc.employee_id IN (
+            SELECT id FROM employees
+            WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?)
+          )
+          OR lc.cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?))
+        )
+    `;
+    params = [entityId, entityId, entityId, entityId, entityId];
+  } else if (entityType === 'department_id') {
+    callCheckSql = `
+      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      FROM logical_calls lc
+      ${lockedJoin}
+        AND lc.department_id = ?
+    `;
+    params = [entityId];
+  } else if (entityType === 'cost_center_id') {
+    callCheckSql = `
+      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      FROM logical_calls lc
+      ${lockedJoin}
+        AND lc.cost_center_id = ?
+    `;
+    params = [entityId];
+  } else if (entityType === 'trunk_group_id') {
+    callCheckSql = `
+      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      FROM logical_calls lc
+      ${lockedJoin}
+        AND lc.trunk_group_id = ?
+    `;
+    params = [entityId];
+  } else {
+    callCheckSql = `
+      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      FROM logical_calls lc
+      ${lockedJoin}
+        AND lc.pbx_id = ?
+    `;
+    params = [entityId];
+  }
+
+  const row = db.prepare(callCheckSql).get(...params) as { cnt: number; period_code: string | null } | undefined;
+  if ((row?.cnt ?? 0) > 0) {
+    return { locked: true, count: row!.cnt, periodCode: row?.period_code ?? undefined };
+  }
+
+  if (entityType === 'department_id' || entityType === 'site_id') {
+    const adjSql =
+      entityType === 'department_id'
+        ? `SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+           FROM billing_adjustments ba
+           JOIN billing_periods bp ON bp.id = ba.billing_period_id
+           WHERE bp.status = 'locked' AND ba.department_id = ?`
+        : `SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+           FROM billing_adjustments ba
+           JOIN billing_periods bp ON bp.id = ba.billing_period_id
+           WHERE bp.status = 'locked'
+             AND (ba.department_id IN (SELECT id FROM departments WHERE site_id = ?)
+                  OR ba.employee_id IN (SELECT id FROM employees WHERE site_id = ?))`;
+    const adjParams = entityType === 'department_id' ? [entityId] : [entityId, entityId];
+    const adjRow = db.prepare(adjSql).get(...adjParams) as { cnt: number; period_code: string | null } | undefined;
+    if ((adjRow?.cnt ?? 0) > 0) {
+      return { locked: true, count: adjRow!.cnt, periodCode: adjRow?.period_code ?? undefined };
+    }
+  }
+
+  return { locked: false, count: 0 };
+}
+
+export function isRateEntityLocked(
+  kind: 'plan' | 'version' | 'pattern',
+  id: number
+): { locked: boolean; periodCode?: string } {
+  const whereClause =
+    kind === 'pattern'
+      ? 'cc.digit_pattern_id = ?'
+      : kind === 'version'
+      ? '(cc.rate_version_id = ? OR cc.digit_pattern_id IN (SELECT id FROM digit_patterns WHERE rate_version_id = ?))'
+      : `(cc.tariff_plan_id = ?
+          OR cc.rate_version_id IN (SELECT id FROM rate_versions WHERE tariff_plan_id = ?)
+          OR cc.digit_pattern_id IN (
+            SELECT dp.id FROM digit_patterns dp JOIN rate_versions rv ON rv.id = dp.rate_version_id WHERE rv.tariff_plan_id = ?
+          ))`;
+  const params = kind === 'pattern' ? [id] : kind === 'version' ? [id, id] : [id, id, id];
+
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+       FROM call_charges cc
+       JOIN logical_calls lc ON lc.id = cc.logical_call_id
+       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+       WHERE (${whereClause})
+         AND (
+           bp.status = 'locked'
+           OR EXISTS (
+             SELECT 1 FROM billing_periods bp_lock
+             WHERE bp_lock.status = 'locked'
+               AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
+               AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
+           )
+         )`
+    )
+    .get(...params) as { cnt: number; period_code: string | null } | undefined;
+
+  if ((row?.cnt ?? 0) > 0) {
+    return { locked: true, periodCode: row?.period_code ?? undefined };
+  }
+  return { locked: false };
+}

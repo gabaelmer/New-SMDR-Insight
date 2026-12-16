@@ -30,6 +30,8 @@ interface RateVersion {
   version_name: string;
   effective_from: string;
   is_active: number;
+  in_force?: boolean;
+  effective_status?: 'in_force' | 'scheduled' | 'historical' | 'superseded';
   note?: string;
   created_by?: string;
   created_at?: string;
@@ -659,6 +661,7 @@ export function AccountingTariffsView({
     const planVersions = res.versions.filter((v) => v.tariff_plan_id === targetPlan.id);
     const chosenVer =
       (versionId ? planVersions.find((v) => v.id === versionId) : undefined) ??
+      planVersions.find((v) => v.in_force) ??
       planVersions.find((v) => v.is_active) ??
       planVersions[0];
     if (!chosenVer) {
@@ -676,9 +679,10 @@ export function AccountingTariffsView({
   function findActiveMarkupForCallType(res: TariffData, callType: 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD'): number {
     const defaultPlan = res.plans.find((p) => p.is_default) ?? res.plans[0];
     const rv = defaultPlan
-      ? res.versions.find((v) => v.tariff_plan_id === defaultPlan.id && v.is_active) ??
+      ? res.versions.find((v) => v.tariff_plan_id === defaultPlan.id && v.in_force) ??
+        res.versions.find((v) => v.tariff_plan_id === defaultPlan.id && v.is_active) ??
         res.versions.find((v) => v.tariff_plan_id === defaultPlan.id)
-      : res.versions.find((v) => v.is_active);
+      : res.versions.find((v) => v.in_force) ?? res.versions.find((v) => v.is_active);
     const candidates = res.patterns.filter(
       (p) => p.call_type === callType && p.enabled && (!rv || p.rate_version_id === rv.id)
     );
@@ -850,7 +854,9 @@ export function AccountingTariffsView({
     }
     if (simulatorPreset.tariffPlanId) {
       setSelectedPlanId(simulatorPreset.tariffPlanId);
-      const rv = data.versions.find((v) => v.tariff_plan_id === simulatorPreset.tariffPlanId && v.is_active);
+      const rv =
+        data.versions.find((v) => v.tariff_plan_id === simulatorPreset.tariffPlanId && v.in_force) ??
+        data.versions.find((v) => v.tariff_plan_id === simulatorPreset.tariffPlanId && v.is_active);
       const candidates = rv ? data.patterns.filter((p) => p.rate_version_id === rv.id && p.enabled) : [];
       const chosen = candidates[0];
       if (chosen) {
@@ -918,7 +924,7 @@ export function AccountingTariffsView({
     try {
       const res = await apiFetch<{ rerated: number }>('/api/v1/rating/rerate', {
         method: 'POST',
-        body: JSON.stringify({ onlyUnrated }),
+        body: JSON.stringify({ scope: onlyUnrated ? 'unrated' : 'all_open' }),
       });
       setNotice(`Controlled re-rating completed: ${res.rerated} open-period call(s) evaluated under active Tariff Plans.`);
       await loadData();
@@ -1200,7 +1206,7 @@ export function AccountingTariffsView({
   const selectedPlan = data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null;
   const planVersions = selectedPlan ? data.versions.filter((v) => v.tariff_plan_id === selectedPlan.id) : [];
   const activeVersion = selectedPlan
-    ? planVersions.find((v) => v.is_active) ?? planVersions[0] ?? null
+    ? planVersions.find((v) => v.in_force) ?? planVersions.find((v) => v.is_active) ?? planVersions[0] ?? null
     : null;
   const baseVersion = (baseVersionId ? planVersions.find((v) => v.id === baseVersionId) : null) ?? activeVersion;
   const baseDraftRules = baseVersion
@@ -3061,13 +3067,23 @@ export function AccountingTariffsView({
                     <tbody className="divide-y divide-[var(--glass-line)]">
                       {planVersions.map((v) => {
                         const vPatterns = data.patterns.filter((p) => p.rate_version_id === v.id);
-                        const isScheduled = v.effective_from > todayIso;
-                        const statusText = isScheduled ? 'Scheduled' : v.is_active ? 'In force' : 'Superseded';
+                        const isScheduled = v.effective_status ? v.effective_status === 'scheduled' : v.effective_from > todayIso;
+                        const isInForce = v.in_force ?? (!isScheduled && Boolean(v.is_active));
+                        const isHistorical = v.effective_status === 'historical' || (!isScheduled && !isInForce && Boolean(v.is_active));
+                        const statusText = isScheduled
+                          ? 'Scheduled'
+                          : isInForce
+                            ? 'In force'
+                            : isHistorical
+                              ? 'Historical'
+                              : 'Superseded';
                         const statusColor = isScheduled
                           ? 'text-sky-700 dark:text-sky-300'
-                          : v.is_active
+                          : isInForce
                             ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-slate-500 dark:text-slate-400';
+                            : isHistorical
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-slate-500 dark:text-slate-400';
                         const markupSummary = ['LOCAL', 'NDD', 'MOBILE', 'IDD']
                           .map((k) => {
                             const match = vPatterns.find((p) => p.call_type === k);

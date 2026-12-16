@@ -4,6 +4,7 @@ import path from 'path';
 import PDFDocument from 'pdfkit';
 import { db, REPORTS_DIR } from './db.ts';
 import { batchResolveCallParties, type ResolvableCallInput } from './extensionResolver.ts';
+import { getControllerTimeZone, getZonedParts, utcIsoToLocalDateHour, zonedWallClockToUtcDate } from './smdr/timezone.ts';
 import { ACCENT_HEX_MAP, getUiThemeSettings } from './theme.ts';
 
 export const REPORT_GROUP_OPTIONS = [
@@ -136,6 +137,11 @@ export interface ReportReconciliationData {
   combined: ReconciliationBreakdownRow[];
 }
 
+export interface ReportBuildOptions {
+  maxRows?: number | null;
+  offset?: number;
+}
+
 export interface ReportDatasetResult {
   reportType: string;
   viewMode: ReportViewMode;
@@ -144,6 +150,10 @@ export interface ReportDatasetResult {
   tierLabel: 'Core' | 'Standard' | 'Advanced';
   groupBy: ReportGroupBy;
   totalCalls: number;
+  totalRows: number;
+  previewLimit: number | null;
+  previewOffset: number;
+  truncated: boolean;
   columns: string[];
   rows: Array<Array<string | number>>;
   footer: Array<string | number> | null;
@@ -263,12 +273,22 @@ export function buildReportWhereClause(
   const params: unknown[] = [];
 
   if (filters.startDate) {
-    where.push('lc.started_at >= ?');
-    params.push(filters.startDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filters.startDate)) {
+      where.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?');
+      params.push(filters.startDate);
+    } else {
+      where.push('lc.started_at >= ?');
+      params.push(filters.startDate);
+    }
   }
   if (filters.endDate) {
-    where.push('lc.started_at <= ?');
-    params.push(filters.endDate + 'T23:59:59Z');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filters.endDate)) {
+      where.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?');
+      params.push(filters.endDate);
+    } else {
+      where.push('lc.started_at <= ?');
+      params.push(filters.endDate);
+    }
   }
   if (filters.siteId) {
     where.push('lc.site_id = ?');
@@ -328,7 +348,7 @@ export function buildReportWhereClause(
   if (filters.search && filters.search.trim()) {
     const q = `%${filters.search.trim()}%`;
     where.push(
-      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.extension_number, '') LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ? OR (COALESCE(emp.full_name, '') || ' (' || COALESCE(lc.extension_number, '') || ')') LIKE ? OR EXISTS (SELECT 1 FROM extensions ext_r JOIN extension_assignments ea_r ON ea_r.extension_id = ext_r.id JOIN employees emp_r ON emp_r.id = ea_r.employee_id WHERE ext_r.pbx_id = lc.pbx_id AND ea_r.effective_from <= substr(lc.started_at, 1, 10) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= substr(lc.started_at, 1, 10)) AND (TRIM(ext_r.extension_number) = TRIM(lc.calling_party) OR TRIM(ext_r.extension_number) = TRIM(lc.called_party)) AND (emp_r.full_name LIKE ? OR (emp_r.full_name || ' (' || TRIM(ext_r.extension_number) || ')') LIKE ?)))`
+      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.extension_number, '') LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ? OR (COALESCE(emp.full_name, '') || ' (' || COALESCE(lc.extension_number, '') || ')') LIKE ? OR EXISTS (SELECT 1 FROM extensions ext_r JOIN extension_assignments ea_r ON ea_r.extension_id = ext_r.id JOIN employees emp_r ON emp_r.id = ea_r.employee_id WHERE ext_r.pbx_id = lc.pbx_id AND ea_r.effective_from <= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= ea_r.effective_from) AND (TRIM(ext_r.extension_number) = TRIM(lc.calling_party) OR TRIM(ext_r.extension_number) = TRIM(lc.called_party)) AND (emp_r.full_name LIKE ? OR (emp_r.full_name || ' (' || TRIM(ext_r.extension_number) || ')') LIKE ?)))`
     );
     params.push(q, q, q, q, q, q, q, q, q, q);
   }
@@ -720,7 +740,365 @@ export function queryReportDrilldownCalls(params: {
   };
 }
 
-export function buildReportDataset(reportType: string, filters: ReportFilterInput): ReportDatasetResult {
+function shiftIsoDateDays(isoDate: string, deltaDays: number): string {
+  const dt = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate.slice(0, 10);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+function buildTrunkConcurrencyDataset(
+  filters: ReportFilterInput,
+  def: ReportDefinition | undefined,
+  effectiveGroupBy: ReportGroupBy,
+  reconciliation: ReportReconciliationData,
+  options?: ReportBuildOptions
+): ReportDatasetResult {
+  const legFilters: ReportFilterInput = {
+    ...filters,
+    startDate: undefined,
+    endDate: undefined,
+  };
+  const { whereSql: nonDateWhereSql, params: nonDateParams } = buildReportWhereClause(
+    'trunk_concurrency',
+    legFilters
+  );
+
+  const legWhereParts: string[] = [
+    nonDateWhereSql,
+    "lc.direction != 'INTERNAL'",
+    "lc.destination_type != 'PRIVATE_NETWORK'",
+    "COALESCE(LOWER(tg.trunk_type), 'public') NOT IN ('tie', 'private', 'private_tie')",
+    "COALESCE(cl.record_type, 'call') = 'call'",
+  ];
+  const legParams: unknown[] = [...nonDateParams];
+
+  if (filters.startDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.startDate)) {
+    const startMinus2 = shiftIsoDateDays(filters.startDate, -2);
+    legWhereParts.push('(COALESCE(lc.ended_at, lc.started_at) >= ? OR cl.started_at >= ?)');
+    legParams.push(`${startMinus2}T00:00:00Z`, `${startMinus2}T00:00:00Z`);
+  }
+  if (filters.endDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.endDate)) {
+    const endPlus2 = shiftIsoDateDays(filters.endDate, 2);
+    legWhereParts.push('cl.started_at <= ?');
+    legParams.push(`${endPlus2}T23:59:59Z`);
+  }
+
+  const legs = db
+    .prepare(
+      `SELECT cl.id as leg_id,
+              cl.logical_call_id,
+              cl.pbx_id,
+              p.name as pbx_name,
+              cl.started_at,
+              cl.duration_sec,
+              cl.completion_status,
+              COALESCE(t.trunk_group_id, lc.trunk_group_id) as effective_trunk_group_id,
+              COALESCE(NULLIF(TRIM(cl.trunk_number), ''), NULLIF(TRIM(lc.trunk_identifier), '')) as effective_trunk_number,
+              tg.name as trunk_group_name,
+              tg.group_code as trunk_group_code
+       FROM call_legs cl
+       JOIN logical_calls lc ON lc.id = cl.logical_call_id
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       LEFT JOIN trunks t ON t.pbx_id = cl.pbx_id AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(COALESCE(cl.trunk_number, '')))
+       LEFT JOIN trunk_groups tg ON tg.id = COALESCE(t.trunk_group_id, lc.trunk_group_id)
+       WHERE ${legWhereParts.join(' AND ')}
+       ORDER BY cl.started_at ASC, cl.id ASC`
+    )
+    .all(...legParams) as Array<{
+    leg_id: number;
+    logical_call_id: number;
+    pbx_id: number;
+    pbx_name: string;
+    started_at: string;
+    duration_sec: number;
+    completion_status: string | null;
+    effective_trunk_group_id: number | null;
+    effective_trunk_number: string | null;
+    trunk_group_name: string | null;
+    trunk_group_code: string | null;
+  }>;
+
+  // Also detect external logical calls in scope that have zero call_legs rows (missing leg evidence)
+  const { whereSql: callWhereSql, params: callParams } = buildReportWhereClause('trunk_concurrency', filters);
+  const missingLegCalls = db
+    .prepare(
+      `SELECT lc.id, lc.pbx_id, p.name as pbx_name, lc.started_at,
+              lc.trunk_group_id, lc.trunk_identifier,
+              tg.name as trunk_group_name, tg.group_code as trunk_group_code
+       FROM logical_calls lc
+       JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+       WHERE ${callWhereSql}
+         AND lc.direction != 'INTERNAL'
+         AND lc.destination_type != 'PRIVATE_NETWORK'
+         AND COALESCE(LOWER(tg.trunk_type), 'public') NOT IN ('tie', 'private', 'private_tie')
+         AND NOT EXISTS (
+           SELECT 1 FROM call_legs cl
+           WHERE cl.logical_call_id = lc.id AND COALESCE(cl.record_type, 'call') = 'call'
+         )`
+    )
+    .all(...callParams) as Array<{
+    id: number;
+    pbx_id: number;
+    pbx_name: string;
+    started_at: string;
+    trunk_group_id: number | null;
+    trunk_identifier: string | null;
+    trunk_group_name: string | null;
+    trunk_group_code: string | null;
+  }>;
+
+  interface HourBucket {
+    dateHourKey: string;
+    pbxId: number;
+    pbxName: string;
+    trunkKey: string;
+    trunkLabel: string;
+    events: Array<{ time: number; delta: 1 | -1 }>;
+    offeredCalls: number;
+    connectedCalls: number;
+    talkSec: number;
+    missingTrunkCalls: number;
+  }
+
+  const buckets = new Map<string, HourBucket>();
+  const tzCache = new Map<number, string>();
+  const rangeCache = new Map<number, { startMs: number; endMs: number }>();
+
+  const getPbxBounds = (pbxId: number): { tz: string; startMs: number; endMs: number } => {
+    let tz = tzCache.get(pbxId);
+    if (!tz) {
+      tz = getControllerTimeZone(pbxId);
+      tzCache.set(pbxId, tz);
+    }
+    let bounds = rangeCache.get(pbxId);
+    if (!bounds) {
+      let startMs = Number.NEGATIVE_INFINITY;
+      let endMs = Number.POSITIVE_INFINITY;
+      if (filters.startDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.startDate)) {
+        const [y, m, d] = filters.startDate.split('-').map(Number);
+        const dt = zonedWallClockToUtcDate(y, m, d, 0, 0, 0, tz);
+        if (dt) startMs = dt.getTime();
+      }
+      if (filters.endDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.endDate)) {
+        const nextDay = shiftIsoDateDays(filters.endDate, 1);
+        const [y, m, d] = nextDay.split('-').map(Number);
+        const dt = zonedWallClockToUtcDate(y, m, d, 0, 0, 0, tz);
+        if (dt) endMs = dt.getTime();
+      }
+      bounds = { startMs, endMs };
+      rangeCache.set(pbxId, bounds);
+    }
+    return { tz, ...bounds };
+  };
+
+  const getBucket = (
+    dateHourKey: string,
+    pbxId: number,
+    pbxName: string,
+    trunkKey: string,
+    trunkLabel: string
+  ): HourBucket => {
+    const key = `${pbxId}::${trunkKey}::${dateHourKey}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = {
+        dateHourKey,
+        pbxId,
+        pbxName,
+        trunkKey,
+        trunkLabel,
+        events: [],
+        offeredCalls: 0,
+        connectedCalls: 0,
+        talkSec: 0,
+        missingTrunkCalls: 0,
+      };
+      buckets.set(key, b);
+    }
+    return b;
+  };
+
+  for (const leg of legs) {
+    const startMs = new Date(leg.started_at).getTime();
+    if (!Number.isFinite(startMs)) continue;
+    const { tz, startMs: rangeStartMs, endMs: rangeEndMs } = getPbxBounds(leg.pbx_id);
+
+    const cleanTrunkNum = (leg.effective_trunk_number ?? '').trim();
+    const hasTrunkEvidence = leg.effective_trunk_group_id != null || cleanTrunkNum.length > 0;
+
+    if (!hasTrunkEvidence) {
+      if (startMs >= rangeStartMs && startMs < rangeEndMs) {
+        const { dateHourKey } = utcIsoToLocalDateHour(new Date(startMs), tz);
+        const bucket = getBucket(dateHourKey, leg.pbx_id, leg.pbx_name, 'MISSING', 'Missing Trunk Evidence');
+        bucket.missingTrunkCalls++;
+      }
+      continue;
+    }
+
+    const trunkKey =
+      leg.effective_trunk_group_id != null
+        ? `TG:${leg.effective_trunk_group_id}`
+        : `ID:${cleanTrunkNum.toUpperCase()}`;
+    const trunkLabel =
+      leg.effective_trunk_group_id != null
+        ? `${leg.trunk_group_name || `Trunk Group #${leg.effective_trunk_group_id}`}${
+            leg.trunk_group_code ? ` (${leg.trunk_group_code})` : ''
+          }`
+        : `Trunk ${cleanTrunkNum.toUpperCase()}`;
+
+    const durSec = Math.max(0, Number(leg.duration_sec || 0));
+    const endMs = startMs + durSec * 1000;
+    const upperStatus = String(leg.completion_status || '').trim().toUpperCase();
+    const isConnected = durSec > 0 && !['N', 'B', 'U', 'D', 'E'].includes(upperStatus);
+
+    if (startMs >= rangeStartMs && startMs < rangeEndMs) {
+      const { dateHourKey } = utcIsoToLocalDateHour(new Date(startMs), tz);
+      const startBucket = getBucket(dateHourKey, leg.pbx_id, leg.pbx_name, trunkKey, trunkLabel);
+      startBucket.offeredCalls++;
+      if (isConnected) {
+        startBucket.connectedCalls++;
+      }
+    }
+
+    if (!isConnected) continue;
+
+    const clipStart = Math.max(startMs, rangeStartMs);
+    const clipEnd = Math.min(endMs, rangeEndMs);
+    if (clipEnd <= clipStart) continue;
+
+    let cursor = clipStart;
+    while (cursor < clipEnd) {
+      const cursorDate = new Date(cursor);
+      const zp = getZonedParts(cursorDate, tz);
+      const localDate = `${String(zp.year).padStart(4, '0')}-${String(zp.month).padStart(2, '0')}-${String(zp.day).padStart(2, '0')}`;
+      const dateHourKey = `${localDate} ${String(zp.hour).padStart(2, '0')}:00`;
+      const hourFloorMs = cursor - zp.minute * 60_000 - zp.second * 1000 - (cursor % 1000);
+      const nextHourMs = hourFloorMs + 3_600_000;
+      const segEnd = Math.min(clipEnd, nextHourMs);
+
+      const bucket = getBucket(dateHourKey, leg.pbx_id, leg.pbx_name, trunkKey, trunkLabel);
+      bucket.events.push({ time: cursor, delta: 1 });
+      bucket.events.push({ time: segEnd, delta: -1 });
+      bucket.talkSec += Math.round((segEnd - cursor) / 1000);
+      cursor = segEnd;
+    }
+  }
+
+  for (const ml of missingLegCalls) {
+    const startMs = new Date(ml.started_at).getTime();
+    if (!Number.isFinite(startMs)) continue;
+    const { tz, startMs: rangeStartMs, endMs: rangeEndMs } = getPbxBounds(ml.pbx_id);
+    if (startMs < rangeStartMs || startMs >= rangeEndMs) continue;
+    const { dateHourKey } = utcIsoToLocalDateHour(new Date(startMs), tz);
+    const cleanNum = (ml.trunk_identifier ?? '').trim();
+    const trunkKey =
+      ml.trunk_group_id != null
+        ? `TG:${ml.trunk_group_id}`
+        : cleanNum
+          ? `ID:${cleanNum.toUpperCase()}`
+          : 'MISSING';
+    const trunkLabel =
+      ml.trunk_group_id != null
+        ? `${ml.trunk_group_name || `Trunk Group #${ml.trunk_group_id}`}`
+        : cleanNum
+          ? `Trunk ${cleanNum.toUpperCase()}`
+          : 'Missing Leg Evidence';
+    const bucket = getBucket(dateHourKey, ml.pbx_id, ml.pbx_name, trunkKey, trunkLabel);
+    bucket.missingTrunkCalls++;
+  }
+
+  const sortedBuckets = Array.from(buckets.values()).sort(
+    (a, b) =>
+      a.dateHourKey.localeCompare(b.dateHourKey) ||
+      a.pbxName.localeCompare(b.pbxName) ||
+      a.trunkLabel.localeCompare(b.trunkLabel)
+  );
+
+  let overallPeak = 0;
+  let totalOffered = 0;
+  let totalConnected = 0;
+  let totalTalkSec = 0;
+  let totalMissing = 0;
+
+  const allRows: Array<Array<string | number>> = sortedBuckets.map((b) => {
+    b.events.sort((a, c) => a.time - c.time || a.delta - c.delta);
+    let active = 0;
+    let peak = 0;
+    for (const ev of b.events) {
+      active += ev.delta;
+      if (active > peak) peak = active;
+    }
+    if (peak > overallPeak) overallPeak = peak;
+    totalOffered += b.offeredCalls;
+    totalConnected += b.connectedCalls;
+    totalTalkSec += b.talkSec;
+    totalMissing += b.missingTrunkCalls;
+
+    return [
+      b.dateHourKey,
+      b.pbxName,
+      b.trunkLabel,
+      peak,
+      b.offeredCalls,
+      b.connectedCalls,
+      formatDuration(b.talkSec),
+      b.missingTrunkCalls,
+    ];
+  });
+
+  const maxRows = options?.maxRows != null && options.maxRows > 0 ? Math.floor(options.maxRows) : null;
+  const offset = options?.offset != null && options.offset >= 0 ? Math.floor(options.offset) : 0;
+  const slicedRows = maxRows != null ? allRows.slice(offset, offset + maxRows) : allRows;
+
+  return {
+    reportType: 'trunk_concurrency',
+    viewMode: 'standard',
+    title: def?.name ?? 'Trunk Concurrency Analysis',
+    priority: def?.priority ?? 'P2',
+    tierLabel: def?.tierLabel ?? 'Advanced',
+    groupBy: effectiveGroupBy,
+    totalCalls: reconciliation.totals.calls,
+    totalRows: allRows.length,
+    previewLimit: maxRows,
+    previewOffset: offset,
+    truncated: maxRows != null && offset + slicedRows.length < allRows.length,
+    columns: [
+      'Date / Hour (Local)',
+      'Controller',
+      'Trunk / Route',
+      'Peak Concurrent Channels',
+      'Offered Calls',
+      'Connected Calls',
+      'Talk Time',
+      'Missing Trunk Calls',
+    ],
+    rows: slicedRows,
+    footer:
+      allRows.length > 0
+        ? [
+            'Total (Peak Across Buckets)',
+            'All Controllers',
+            'All Trunks',
+            overallPeak,
+            totalOffered,
+            totalConnected,
+            formatDuration(totalTalkSec),
+            totalMissing,
+          ]
+        : null,
+    reconciliation,
+  };
+}
+
+export function buildReportDataset(
+  reportType: string,
+  filters: ReportFilterInput,
+  options?: ReportBuildOptions
+): ReportDatasetResult {
   const { whereSql, params } = buildReportWhereClause(reportType, filters);
   const viewMode: ReportViewMode =
     filters.viewMode === 'usage' || filters.viewMode === 'cost' ? filters.viewMode : 'standard';
@@ -735,9 +1113,20 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       : def?.defaultGroup ?? 'dept';
 
   const reconciliation = buildReconciliationData(reportType, filters, whereSql, params);
+  const maxRows = options?.maxRows != null && options.maxRows > 0 ? Math.floor(options.maxRows) : null;
+  const offset = options?.offset != null && options.offset >= 0 ? Math.floor(options.offset) : 0;
 
   if (viewMode === 'usage') {
     const t = reconciliation.totals;
+    const allUsageRows = reconciliation.combined.map((r) => [
+      r.siteName || 'Unknown Site',
+      r.trunkLabel || 'Internal / No Trunk',
+      r.destinationLabel || r.destinationType || '-',
+      r.calls,
+      r.answeredCalls,
+      formatDuration(r.durationSec),
+    ]);
+    const slicedUsageRows = maxRows != null ? allUsageRows.slice(offset, offset + maxRows) : allUsageRows;
     return {
       reportType,
       viewMode,
@@ -746,15 +1135,12 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       tierLabel,
       groupBy: effectiveGroupBy,
       totalCalls: t.calls,
+      totalRows: allUsageRows.length,
+      previewLimit: maxRows,
+      previewOffset: offset,
+      truncated: maxRows != null && offset + slicedUsageRows.length < allUsageRows.length,
       columns: ['Site', 'Trunk / Route', 'Destination', 'Calls', 'Answered', 'Talk time'],
-      rows: reconciliation.combined.map((r) => [
-        r.siteName || 'Unknown Site',
-        r.trunkLabel || 'Internal / No Trunk',
-        r.destinationLabel || r.destinationType || '-',
-        r.calls,
-        r.answeredCalls,
-        formatDuration(r.durationSec),
-      ]),
+      rows: slicedUsageRows,
       footer:
         reconciliation.combined.length > 0
           ? ['Total', 'All Trunks', 'All Destinations', t.calls, t.answeredCalls, formatDuration(t.durationSec)]
@@ -765,6 +1151,17 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
 
   if (viewMode === 'cost') {
     const t = reconciliation.totals;
+    const allCostRows = reconciliation.combined.map((r) => [
+      r.siteName || 'Unknown Site',
+      r.trunkLabel || 'Internal / No Trunk',
+      r.destinationLabel || r.destinationType || '-',
+      r.calls,
+      formatPhp(r.baseCostCentavos),
+      formatPhp(r.subscriberChargeCentavos),
+      formatPhp(r.taxCentavos),
+      formatPhp(r.totalWithTaxCentavos),
+    ]);
+    const slicedCostRows = maxRows != null ? allCostRows.slice(offset, offset + maxRows) : allCostRows;
     return {
       reportType,
       viewMode,
@@ -773,6 +1170,10 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       tierLabel,
       groupBy: effectiveGroupBy,
       totalCalls: t.calls,
+      totalRows: allCostRows.length,
+      previewLimit: maxRows,
+      previewOffset: offset,
+      truncated: maxRows != null && offset + slicedCostRows.length < allCostRows.length,
       columns: [
         'Site',
         'Trunk / Route',
@@ -783,16 +1184,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
         'VAT',
         'Total incl. VAT',
       ],
-      rows: reconciliation.combined.map((r) => [
-        r.siteName || 'Unknown Site',
-        r.trunkLabel || 'Internal / No Trunk',
-        r.destinationLabel || r.destinationType || '-',
-        r.calls,
-        formatPhp(r.baseCostCentavos),
-        formatPhp(r.subscriberChargeCentavos),
-        formatPhp(r.taxCentavos),
-        formatPhp(r.totalWithTaxCentavos),
-      ]),
+      rows: slicedCostRows,
       footer:
         reconciliation.combined.length > 0
           ? [
@@ -810,6 +1202,10 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     };
   }
 
+  if (reportType === 'trunk_concurrency' && viewMode === 'standard') {
+    return buildTrunkConcurrencyDataset(filters, def, effectiveGroupBy, reconciliation, options);
+  }
+
   if (effectiveGroupBy === 'call') {
     const countRow = db
       .prepare(
@@ -819,6 +1215,9 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
          WHERE ${whereSql}`
       )
       .get(...params) as { cnt: number };
+
+    const limitSql = maxRows != null ? 'LIMIT ? OFFSET ?' : '';
+    const queryParams = maxRows != null ? [...params, maxRows, offset] : params;
 
     const rawRows = db
       .prepare(
@@ -832,10 +1231,10 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
          JOIN pbx_systems p ON p.id = lc.pbx_id
          LEFT JOIN employees emp ON emp.id = lc.employee_id
          WHERE ${whereSql}
-         ORDER BY lc.started_at DESC
-         LIMIT 500`
+         ORDER BY lc.started_at DESC, lc.id DESC
+         ${limitSql}`
       )
-      .all(...params) as Array<
+      .all(...queryParams) as Array<
       ResolvableCallInput & {
         pbx_name: string;
         dialed_digits: string | null;
@@ -851,6 +1250,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     >;
 
     const rows = batchResolveCallParties(rawRows);
+    const totalCount = Number(countRow?.cnt ?? rows.length);
 
     return {
       reportType,
@@ -859,7 +1259,11 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       priority,
       tierLabel,
       groupBy: effectiveGroupBy,
-      totalCalls: countRow?.cnt ?? rows.length,
+      totalCalls: totalCount,
+      totalRows: totalCount,
+      previewLimit: maxRows,
+      previewOffset: offset,
+      truncated: maxRows != null && offset + rows.length < totalCount,
       columns: [
         'Time',
         'Controller',
@@ -898,23 +1302,30 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     ? 'group_key ASC'
     : 'base_c DESC, total_calls DESC, group_key ASC';
 
-  const groupKeyExpr =
-    effectiveGroupBy === 'ext'
-      ? "COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party, 'Trunk/System')"
-      : groupMeta.sqlExpr;
+  const extTokenExpr = "COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party, 'Trunk/System')";
+  let groupKeyExpr = groupMeta.sqlExpr;
+  let extraSelectExpr = "'' as meta_a, '' as meta_b, '' as meta_c, NULL as entity_id, 0 as emp_cnt";
+
+  if (effectiveGroupBy === 'emp') {
+    groupKeyExpr = "COALESCE('emp:' || lc.employee_id, 'emp:unassigned')";
+    extraSelectExpr = "MAX(emp.full_name) as meta_a, MAX(emp.employee_code) as meta_b, '' as meta_c, lc.employee_id as entity_id, COUNT(DISTINCT emp.id) as emp_cnt";
+  } else if (effectiveGroupBy === 'ext') {
+    groupKeyExpr = `(lc.pbx_id || ':' || ${extTokenExpr})`;
+    extraSelectExpr = `${extTokenExpr} as meta_a, MAX(p.name) as meta_b, MAX(emp.full_name) as meta_c, lc.pbx_id as entity_id, COUNT(DISTINCT emp.id) as emp_cnt`;
+  } else if (effectiveGroupBy === 'dept') {
+    groupKeyExpr = "COALESCE('dept:' || lc.department_id, 'dept:unassigned')";
+    extraSelectExpr = "MAX(d.name) as meta_a, MAX(COALESCE(NULLIF(TRIM(s.site_code), ''), s.name)) as meta_b, '' as meta_c, lc.department_id as entity_id, 0 as emp_cnt";
+  } else if (effectiveGroupBy === 'site') {
+    groupKeyExpr = "COALESCE('site:' || lc.site_id, 'site:unknown')";
+    extraSelectExpr = "MAX(s.name) as meta_a, MAX(s.site_code) as meta_b, '' as meta_c, lc.site_id as entity_id, 0 as emp_cnt";
+  } else if (effectiveGroupBy === 'day') {
+    groupKeyExpr = 'COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))';
+  }
 
   const groupedRows = db
     .prepare(
       `SELECT ${groupKeyExpr} as group_key,
-              ${
-                effectiveGroupBy === 'ext'
-                  ? "CASE WHEN COUNT(DISTINCT emp.id) = 1 AND MAX(emp.full_name) IS NOT NULL THEN MAX(emp.full_name) || ' (' || " +
-                    groupKeyExpr +
-                    " || ')' ELSE " +
-                    groupKeyExpr +
-                    ' END'
-                  : groupKeyExpr
-              } as display_label,
+              ${extraSelectExpr},
               COUNT(*) as total_calls,
               COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
               COALESCE(SUM(lc.total_duration_sec), 0) as total_sec,
@@ -934,7 +1345,11 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     )
     .all(...params) as Array<{
     group_key: string;
-    display_label: string;
+    meta_a: string | null;
+    meta_b: string | null;
+    meta_c: string | null;
+    entity_id: number | null;
+    emp_cnt: number;
     total_calls: number;
     answered_calls: number;
     total_sec: number;
@@ -942,6 +1357,59 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     sub_c: number;
     tax_c: number;
   }>;
+
+  // Detect colliding display names across distinct entity IDs or PBXs
+  const nameCounts = new Map<string, number>();
+  if (effectiveGroupBy === 'emp' || effectiveGroupBy === 'dept' || effectiveGroupBy === 'site' || effectiveGroupBy === 'ext') {
+    for (const r of groupedRows) {
+      const key = (r.meta_a ?? '').trim();
+      if (key) nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
+  }
+
+  const formatGroupedLabel = (r: (typeof groupedRows)[number]): string => {
+    if (effectiveGroupBy === 'emp') {
+      const fullName = (r.meta_a ?? '').trim();
+      if (!fullName) return 'Unassigned';
+      if ((nameCounts.get(fullName) ?? 0) > 1) {
+        const code = (r.meta_b ?? '').trim();
+        return code ? `${fullName} (${code})` : `${fullName} (#${r.entity_id})`;
+      }
+      return fullName;
+    }
+    if (effectiveGroupBy === 'ext') {
+      const extTok = (r.meta_a ?? '').trim() || 'Trunk/System';
+      const pbxName = (r.meta_b ?? '').trim();
+      const empName = (r.meta_c ?? '').trim();
+      const baseLabel =
+        r.emp_cnt === 1 && empName
+          ? `${empName} (${extTok})`
+          : r.emp_cnt > 1 && empName
+            ? `${extTok} (${empName} +${r.emp_cnt - 1})`
+            : extTok;
+      if ((nameCounts.get(extTok) ?? 0) > 1 && pbxName) {
+        return `${baseLabel} · ${pbxName}`;
+      }
+      return baseLabel;
+    }
+    if (effectiveGroupBy === 'dept') {
+      const deptName = (r.meta_a ?? '').trim();
+      if (!deptName) return 'Unassigned Department';
+      if ((nameCounts.get(deptName) ?? 0) > 1) {
+        const siteLabel = (r.meta_b ?? '').trim();
+        return siteLabel ? `${deptName} · ${siteLabel}` : `${deptName} (#${r.entity_id})`;
+      }
+      return deptName;
+    }
+    if (effectiveGroupBy === 'site') {
+      const siteName = (r.meta_a ?? '').trim() || 'Unknown Site';
+      if ((nameCounts.get(siteName) ?? 0) > 1 && r.meta_b) {
+        return `${siteName} (${r.meta_b})`;
+      }
+      return siteName;
+    }
+    return r.group_key;
+  };
 
   const totals = groupedRows.reduce(
     (acc, r) => ({
@@ -955,6 +1423,19 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     { calls: 0, answered: 0, sec: 0, base: 0, sub: 0, tax: 0 }
   );
 
+  const allGroupedRows = groupedRows.map((r) => [
+    formatGroupedLabel(r),
+    Number(r.total_calls || 0),
+    Number(r.answered_calls || 0),
+    formatDuration(Number(r.total_sec || 0)),
+    formatPhp(Number(r.base_c || 0)),
+    formatPhp(Number(r.sub_c || 0)),
+    formatPhp(Number(r.tax_c || 0)),
+    formatPhp(Number(r.sub_c || 0) + Number(r.tax_c || 0)),
+    formatPhp(Number(r.sub_c || 0) - Number(r.base_c || 0)),
+  ]);
+  const slicedGroupedRows = maxRows != null ? allGroupedRows.slice(offset, offset + maxRows) : allGroupedRows;
+
   return {
     reportType,
     viewMode,
@@ -963,6 +1444,10 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
     tierLabel,
     groupBy: effectiveGroupBy,
     totalCalls: totals.calls,
+    totalRows: allGroupedRows.length,
+    previewLimit: maxRows,
+    previewOffset: offset,
+    truncated: maxRows != null && offset + slicedGroupedRows.length < allGroupedRows.length,
     columns: [
       groupMeta.label,
       'Calls',
@@ -974,17 +1459,7 @@ export function buildReportDataset(reportType: string, filters: ReportFilterInpu
       'Total incl. VAT',
       'Margin',
     ],
-    rows: groupedRows.map((r) => [
-      r.display_label || r.group_key,
-      Number(r.total_calls || 0),
-      Number(r.answered_calls || 0),
-      formatDuration(Number(r.total_sec || 0)),
-      formatPhp(Number(r.base_c || 0)),
-      formatPhp(Number(r.sub_c || 0)),
-      formatPhp(Number(r.tax_c || 0)),
-      formatPhp(Number(r.sub_c || 0) + Number(r.tax_c || 0)),
-      formatPhp(Number(r.sub_c || 0) - Number(r.base_c || 0)),
-    ]),
+    rows: slicedGroupedRows,
     footer:
       groupedRows.length > 0
         ? [
@@ -1017,7 +1492,18 @@ export async function writeReportExportFile(params: {
   filters: ReportFilterInput;
   generatedBy: string;
 }): Promise<{ jobId: number; fileName: string; rowCount: number }> {
-  const dataset = buildReportDataset(params.reportType, params.filters);
+  // Always read the full uncapped dataset inside a single SQLite read-consistent transaction snapshot
+  const dataset = db.transaction(() => buildReportDataset(params.reportType, params.filters, { maxRows: null }))();
+  if (
+    dataset.viewMode === 'standard' &&
+    dataset.groupBy === 'call' &&
+    dataset.reportType !== 'trunk_concurrency' &&
+    dataset.rows.length !== dataset.totalCalls
+  ) {
+    throw new Error(
+      `Incomplete report export snapshot (${dataset.rows.length} of ${dataset.totalCalls} matching calls materialized).`
+    );
+  }
   const enterprise = db.prepare('SELECT name FROM enterprises ORDER BY id LIMIT 1').get() as
     | { name: string }
     | undefined;

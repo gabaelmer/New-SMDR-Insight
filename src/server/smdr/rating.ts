@@ -181,6 +181,7 @@ export function rateClassifiedCall(params: {
   normalizedDigits: string;
   patterns: RatingPatternRule[];
   localCallsFree?: boolean;
+  missingRateReason?: string | null;
 }): RatingTrace {
   if (params.outcome !== 'ANSWERED' || params.durationSec <= 0) {
     return {
@@ -301,7 +302,9 @@ export function rateClassifiedCall(params: {
   if (!matched) {
     return {
       status: 'UNRATED',
-      reason: `No active tariff rule matched destination type '${params.destinationType}' (${params.normalizedDigits || 'no digits'}). Marked Unrated to avoid silent mispricing.`,
+      reason:
+        params.missingRateReason ||
+        `No active tariff rule matched destination type '${params.destinationType}' (${params.normalizedDigits || 'no digits'}). Marked Unrated to avoid silent mispricing.`,
       matchedPatternId: null,
       matchedRateName: null,
       durationSec: params.durationSec,

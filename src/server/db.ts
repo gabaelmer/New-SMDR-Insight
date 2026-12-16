@@ -154,10 +154,30 @@ export function initSchema(): void {
       record_length INTEGER NOT NULL,
       detected_profile TEXT,
       parse_status TEXT NOT NULL DEFAULT 'pending',
+      correlation_status TEXT NOT NULL DEFAULT 'correlated',
+      correlation_attempts INTEGER NOT NULL DEFAULT 0,
+      correlation_error TEXT,
+      locked_period_id INTEGER,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_received ON raw_smdr_records(pbx_id, received_at);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_status ON raw_smdr_records(parse_status);
+
+    CREATE TABLE IF NOT EXISTS smdr_import_batches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pbx_id INTEGER NOT NULL REFERENCES pbx_systems(id) ON DELETE CASCADE,
+      file_name TEXT NOT NULL,
+      checksum TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'in_progress',
+      total_lines INTEGER NOT NULL DEFAULT 0,
+      processed_lines INTEGER NOT NULL DEFAULT 0,
+      imported_count INTEGER NOT NULL DEFAULT 0,
+      quarantined_count INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(pbx_id, checksum)
+    );
 
     CREATE TABLE IF NOT EXISTS smdr_parse_errors (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -443,10 +463,36 @@ export function initSchema(): void {
       frequency TEXT NOT NULL,
       format TEXT NOT NULL DEFAULT 'pdf',
       recipients TEXT NOT NULL,
+      timezone TEXT,
+      filters_json TEXT NOT NULL DEFAULT '{}',
       enabled INTEGER NOT NULL DEFAULT 1,
+      next_run_at TEXT,
       last_run_at TEXT,
+      last_run_status TEXT,
+      delivery_status TEXT,
+      last_error TEXT,
+      created_by TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS report_schedule_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      schedule_id INTEGER NOT NULL REFERENCES report_schedules(id) ON DELETE CASCADE,
+      idempotency_key TEXT NOT NULL,
+      scheduled_for_utc TEXT NOT NULL,
+      started_at TEXT,
+      completed_at TEXT,
+      status TEXT NOT NULL DEFAULT 'running',
+      attempt_count INTEGER NOT NULL DEFAULT 1,
+      next_retry_at TEXT,
+      report_job_id INTEGER REFERENCES report_jobs(id) ON DELETE SET NULL,
+      delivery_status TEXT NOT NULL DEFAULT 'pending',
+      delivery_message TEXT,
+      error_message TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(schedule_id, idempotency_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_schedule_runs_sched ON report_schedule_runs(schedule_id, created_at);
 
     CREATE TABLE IF NOT EXISTS report_jobs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -520,12 +566,12 @@ export function initSchema(): void {
   `);
 
   migrateToCarrierNeutralTariffs();
-  migrateToSingleHqTopology();
   migrateGlassThemeDefaults();
   migrateTariffVersioningFields();
   migrateSipTrunkFields();
   migrateAlertRuleDefaults();
   migrateUserSecurityFields();
+  migratePipelineAndSchedulerFields();
   migrateUnknownExtensionsRegistry();
 }
 
@@ -799,56 +845,57 @@ function migrateToCarrierNeutralTariffs(): void {
   }
 }
 
-function migrateToSingleHqTopology(): void {
-  const alreadyDone = db
-    .prepare("SELECT value FROM system_settings WHERE key = 'single_hq_topology_migrated'")
-    .get() as { value: string } | undefined;
-  if (alreadyDone?.value === '1') return;
-
-  db.transaction(() => {
-    const branchSites = db
-      .prepare("SELECT id FROM sites WHERE site_code IN ('CEB-BR', 'DVO-RG')")
-      .all() as Array<{ id: number }>;
-    const siteIds = branchSites.map((s) => s.id);
-
-    const pbxQuery =
-      siteIds.length > 0
-        ? `SELECT id FROM pbx_systems WHERE name IN ('MiVB-Cebu', 'MiVB-Davao (Legacy 90)') OR site_id IN (${siteIds.map(() => '?').join(',')})`
-        : `SELECT id FROM pbx_systems WHERE name IN ('MiVB-Cebu', 'MiVB-Davao (Legacy 90)')`;
-    const branchPbxes = db.prepare(pbxQuery).all(...siteIds) as Array<{ id: number }>;
-    const pbxIds = branchPbxes.map((p) => p.id);
-
-    if (pbxIds.length > 0) {
-      const pPh = pbxIds.map(() => '?').join(',');
-      db.prepare(`DELETE FROM alert_events WHERE pbx_id IN (${pPh}) OR logical_call_id IN (SELECT id FROM logical_calls WHERE pbx_id IN (${pPh}))`).run(...pbxIds, ...pbxIds);
-      db.prepare(`DELETE FROM call_legs WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM call_charges WHERE logical_call_id IN (SELECT id FROM logical_calls WHERE pbx_id IN (${pPh}))`).run(...pbxIds);
-      db.prepare(`DELETE FROM logical_calls WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM smdr_parse_errors WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM raw_smdr_records WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM pbx_connection_events WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM trunks WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM trunk_groups WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM extension_assignments WHERE extension_id IN (SELECT id FROM extensions WHERE pbx_id IN (${pPh}))`).run(...pbxIds);
-      db.prepare(`DELETE FROM extensions WHERE pbx_id IN (${pPh})`).run(...pbxIds);
-      db.prepare(`DELETE FROM pbx_systems WHERE id IN (${pPh})`).run(...pbxIds);
+function migratePipelineAndSchedulerFields(): void {
+  if (tableExists('pbx_systems') && !hasColumn('pbx_systems', 'timezone')) {
+    db.exec('ALTER TABLE pbx_systems ADD COLUMN timezone TEXT');
+  }
+  if (tableExists('raw_smdr_records')) {
+    if (!hasColumn('raw_smdr_records', 'correlation_status')) {
+      db.exec("ALTER TABLE raw_smdr_records ADD COLUMN correlation_status TEXT NOT NULL DEFAULT 'correlated'");
     }
-
-    if (siteIds.length > 0) {
-      const sPh = siteIds.map(() => '?').join(',');
-      db.prepare(`DELETE FROM alert_events WHERE logical_call_id IN (SELECT id FROM logical_calls WHERE site_id IN (${sPh}))`).run(...siteIds);
-      db.prepare(`DELETE FROM call_charges WHERE logical_call_id IN (SELECT id FROM logical_calls WHERE site_id IN (${sPh}))`).run(...siteIds);
-      db.prepare(`DELETE FROM logical_calls WHERE site_id IN (${sPh})`).run(...siteIds);
-      db.prepare(`DELETE FROM billing_adjustments WHERE department_id IN (SELECT id FROM departments WHERE site_id IN (${sPh})) OR employee_id IN (SELECT id FROM employees WHERE site_id IN (${sPh}))`).run(...siteIds, ...siteIds);
-      db.prepare(`DELETE FROM employees WHERE site_id IN (${sPh})`).run(...siteIds);
-      db.prepare(`DELETE FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id IN (${sPh}))`).run(...siteIds);
-      db.prepare(`DELETE FROM departments WHERE site_id IN (${sPh})`).run(...siteIds);
-      db.prepare(`DELETE FROM sites WHERE id IN (${sPh})`).run(...siteIds);
+    if (!hasColumn('raw_smdr_records', 'correlation_attempts')) {
+      db.exec('ALTER TABLE raw_smdr_records ADD COLUMN correlation_attempts INTEGER NOT NULL DEFAULT 0');
     }
-
-    db.prepare("UPDATE trunk_groups SET name = 'Inter-Office SIP Tie Trunk' WHERE name = 'MNL-CEB SIP Tie Trunk'").run();
-    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('single_hq_topology_migrated', '1')").run();
-  })();
+    if (!hasColumn('raw_smdr_records', 'correlation_error')) {
+      db.exec('ALTER TABLE raw_smdr_records ADD COLUMN correlation_error TEXT');
+    }
+    if (!hasColumn('raw_smdr_records', 'locked_period_id')) {
+      db.exec('ALTER TABLE raw_smdr_records ADD COLUMN locked_period_id INTEGER');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_raw_smdr_corr_status ON raw_smdr_records(correlation_status)');
+  }
+  if (tableExists('logical_calls')) {
+    if (!hasColumn('logical_calls', 'local_business_date')) {
+      db.exec('ALTER TABLE logical_calls ADD COLUMN local_business_date TEXT');
+    }
+    if (!hasColumn('logical_calls', 'correlation_ambiguous')) {
+      db.exec('ALTER TABLE logical_calls ADD COLUMN correlation_ambiguous INTEGER NOT NULL DEFAULT 0');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_logical_calls_local_date ON logical_calls(local_business_date)');
+  }
+  if (tableExists('report_schedules')) {
+    if (!hasColumn('report_schedules', 'timezone')) {
+      db.exec('ALTER TABLE report_schedules ADD COLUMN timezone TEXT');
+    }
+    if (!hasColumn('report_schedules', 'filters_json')) {
+      db.exec("ALTER TABLE report_schedules ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}'");
+    }
+    if (!hasColumn('report_schedules', 'next_run_at')) {
+      db.exec('ALTER TABLE report_schedules ADD COLUMN next_run_at TEXT');
+    }
+    if (!hasColumn('report_schedules', 'last_run_status')) {
+      db.exec('ALTER TABLE report_schedules ADD COLUMN last_run_status TEXT');
+    }
+    if (!hasColumn('report_schedules', 'delivery_status')) {
+      db.exec('ALTER TABLE report_schedules ADD COLUMN delivery_status TEXT');
+    }
+    if (!hasColumn('report_schedules', 'last_error')) {
+      db.exec('ALTER TABLE report_schedules ADD COLUMN last_error TEXT');
+    }
+    if (!hasColumn('report_schedules', 'created_by')) {
+      db.exec('ALTER TABLE report_schedules ADD COLUMN created_by TEXT');
+    }
+  }
 }
 
 function migrateGlassThemeDefaults(): void {

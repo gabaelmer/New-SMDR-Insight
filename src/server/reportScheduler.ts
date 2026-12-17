@@ -1,6 +1,7 @@
+import fs from 'fs';
 import path from 'path';
-import { db, REPORTS_DIR } from './db.ts';
-import { type ReportFilterInput, writeReportExportFile } from './reports.ts';
+import { db, initSchema, REPORTS_DIR } from './db.ts';
+import { normalizeReportFilters, type ReportFilterInput, writeReportExportFile } from './reports.ts';
 import {
   getEnterpriseDefaultTimeZone,
   getZonedParts,
@@ -23,6 +24,8 @@ export interface ReportDeliveryContext {
   filePath: string;
   rowCount: number;
   scheduledForUtc: string;
+  deliveryKey?: string;
+  attemptCount?: number;
 }
 
 export interface ReportDeliveryResult {
@@ -95,53 +98,168 @@ const WEEKDAY_NAMES: Record<string, number> = {
   saturday: 6,
 };
 
+function parseTimeToken(token: string, rawFrequency: string): { hour: number; minute: number } {
+  const m = token.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) {
+    throw new Error(`Invalid time "${token}" in schedule cadence "${rawFrequency}". Use HH:MM (00:00–23:59).`);
+  }
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) {
+    throw new Error(`Invalid time "${token}" in schedule cadence "${rawFrequency}". Use HH:MM (00:00–23:59).`);
+  }
+  return { hour, minute };
+}
+
+function parseDayOfMonthToken(token: string, rawFrequency: string): number {
+  const m = token.match(/^(\d+)(?:st|nd|rd|th)?$/);
+  if (!m) {
+    throw new Error(`Invalid day of month "${token}" in schedule cadence "${rawFrequency}". Expected 1–31.`);
+  }
+  const day = Number(m[1]);
+  if (!Number.isInteger(day) || day < 1 || day > 31) {
+    throw new Error(`Invalid day of month in schedule cadence "${rawFrequency}".`);
+  }
+  return day;
+}
+
 export function parseScheduleFrequency(rawFrequency: string): ParsedFrequency {
-  const text = String(rawFrequency ?? '').trim().toLowerCase();
+  const text = String(rawFrequency ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/,/g, ' ')
+    .replace(/\s+/g, ' ');
   if (!text) {
     throw new Error('Schedule cadence is required (e.g., "daily", "weekly", or "1st of month, 06:00").');
   }
 
-  let hour = 6;
-  let minute = 0;
-  const timeMatch = text.match(/\b(\d{1,2}):(\d{2})\b/);
-  if (timeMatch) {
-    hour = Number(timeMatch[1]);
-    minute = Number(timeMatch[2]);
-    if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) {
-      throw new Error(`Invalid time in schedule cadence "${rawFrequency}". Use HH:MM (00:00–23:59).`);
+  // 1. Daily expressions: "daily", "daily 06:00", "daily at 06:00", "every day", "every day at 08:30"
+  const dailyMatch = text.match(/^(?:daily|every day|everyday)(?:\s+(?:at\s+)?(\S+))?$/);
+  if (dailyMatch) {
+    const time = dailyMatch[1] ? parseTimeToken(dailyMatch[1], rawFrequency) : { hour: 6, minute: 0 };
+    return { kind: 'daily', hour: time.hour, minute: time.minute };
+  }
+
+  // 2. Weekly expressions: "weekly", "weekly mon", "weekly mon 06:00", "weekly on monday at 08:30", "every monday 06:00"
+  const weeklyPrefixMatch = text.match(/^(?:weekly|every week)(?:\s+(.*))?$/);
+  if (weeklyPrefixMatch) {
+    const tail = weeklyPrefixMatch[1]?.trim();
+    if (!tail) {
+      return { kind: 'weekly', weekday: 1, hour: 6, minute: 0 };
     }
-  }
+    const tokens = tail.split(' ');
+    let weekday = 1;
+    let time = { hour: 6, minute: 0 };
 
-  if (/\bdaily\b|\bevery\s*day\b/.test(text)) {
-    return { kind: 'daily', hour, minute };
-  }
-
-  if (/\bweekly\b|\bevery\s*(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(day|nesday|sday|day)?\b/.test(text)) {
-    let weekday = 1; // Default Monday
-    for (const [token, wd] of Object.entries(WEEKDAY_NAMES)) {
-      if (new RegExp(`\\b${token}\\b`).test(text)) {
-        weekday = wd;
-        break;
+    if (tokens.length === 1) {
+      if (Object.prototype.hasOwnProperty.call(WEEKDAY_NAMES, tokens[0])) {
+        weekday = WEEKDAY_NAMES[tokens[0]];
+      } else if (/^\d{1,2}:/.test(tokens[0])) {
+        time = parseTimeToken(tokens[0], rawFrequency);
+      } else {
+        throw new Error(`Invalid weekday or time "${tokens[0]}" in schedule cadence "${rawFrequency}".`);
       }
+    } else if (tokens.length === 2) {
+      if (tokens[0] === 'at') {
+        time = parseTimeToken(tokens[1], rawFrequency);
+      } else if (tokens[0] === 'on') {
+        if (!Object.prototype.hasOwnProperty.call(WEEKDAY_NAMES, tokens[1])) {
+          throw new Error(`Invalid weekday "${tokens[1]}" in schedule cadence "${rawFrequency}".`);
+        }
+        weekday = WEEKDAY_NAMES[tokens[1]];
+      } else {
+        if (!Object.prototype.hasOwnProperty.call(WEEKDAY_NAMES, tokens[0])) {
+          throw new Error(`Invalid weekday "${tokens[0]}" in schedule cadence "${rawFrequency}".`);
+        }
+        weekday = WEEKDAY_NAMES[tokens[0]];
+        time = parseTimeToken(tokens[1], rawFrequency);
+      }
+    } else if (tokens.length === 3 && tokens[1] === 'at') {
+      if (!Object.prototype.hasOwnProperty.call(WEEKDAY_NAMES, tokens[0])) {
+        throw new Error(`Invalid weekday "${tokens[0]}" in schedule cadence "${rawFrequency}".`);
+      }
+      weekday = WEEKDAY_NAMES[tokens[0]];
+      time = parseTimeToken(tokens[2], rawFrequency);
+    } else if (tokens.length === 3 && tokens[0] === 'on') {
+      if (!Object.prototype.hasOwnProperty.call(WEEKDAY_NAMES, tokens[1])) {
+        throw new Error(`Invalid weekday "${tokens[1]}" in schedule cadence "${rawFrequency}".`);
+      }
+      weekday = WEEKDAY_NAMES[tokens[1]];
+      time = parseTimeToken(tokens[2], rawFrequency);
+    } else if (tokens.length === 4 && tokens[0] === 'on' && tokens[2] === 'at') {
+      if (!Object.prototype.hasOwnProperty.call(WEEKDAY_NAMES, tokens[1])) {
+        throw new Error(`Invalid weekday "${tokens[1]}" in schedule cadence "${rawFrequency}".`);
+      }
+      weekday = WEEKDAY_NAMES[tokens[1]];
+      time = parseTimeToken(tokens[3], rawFrequency);
+    } else {
+      throw new Error(`Unsupported weekly cadence "${rawFrequency}". Use "weekly [Mon..Sun] [HH:MM]".`);
     }
-    return { kind: 'weekly', weekday, hour, minute };
+    return { kind: 'weekly', weekday, hour: time.hour, minute: time.minute };
   }
 
-  if (/\bmonthly\b|\bof\s+month\b|\bevery\s+month\b/.test(text)) {
+  const everyWeekdayMatch = text.match(/^every\s+(\S+)(?:\s+(?:at\s+)?(\S+))?$/);
+  if (everyWeekdayMatch && everyWeekdayMatch[1] !== 'month') {
+    if (!Object.prototype.hasOwnProperty.call(WEEKDAY_NAMES, everyWeekdayMatch[1])) {
+      throw new Error(`Invalid weekday "${everyWeekdayMatch[1]}" in schedule cadence "${rawFrequency}".`);
+    }
+    const weekday = WEEKDAY_NAMES[everyWeekdayMatch[1]];
+    const time = everyWeekdayMatch[2] ? parseTimeToken(everyWeekdayMatch[2], rawFrequency) : { hour: 6, minute: 0 };
+    return { kind: 'weekly', weekday, hour: time.hour, minute: time.minute };
+  }
+
+  // 3. Monthly expressions: "monthly", "monthly 15", "monthly 31 06:00", "1st of month, 06:00", "every month on 15th at 08:30"
+  const ordinalMonthlyMatch = text.match(/^(?:day\s+)?(\S+)\s+of\s+(?:the\s+)?month(?:\s+(?:at\s+)?(\S+))?$/);
+  if (ordinalMonthlyMatch) {
+    const dayOfMonth = parseDayOfMonthToken(ordinalMonthlyMatch[1], rawFrequency);
+    const time = ordinalMonthlyMatch[2]
+      ? parseTimeToken(ordinalMonthlyMatch[2], rawFrequency)
+      : { hour: 6, minute: 0 };
+    return { kind: 'monthly', dayOfMonth, hour: time.hour, minute: time.minute };
+  }
+
+  const monthlyPrefixMatch = text.match(/^(?:monthly|every month)(?:\s+(.*))?$/);
+  if (monthlyPrefixMatch) {
+    const tail = monthlyPrefixMatch[1]?.trim();
+    if (!tail) {
+      return { kind: 'monthly', dayOfMonth: 1, hour: 6, minute: 0 };
+    }
+    const tokens = tail.split(' ');
     let dayOfMonth = 1;
-    const strippedTime = text.replace(/\b\d{1,2}:\d{2}\b/, ' ');
-    const domMatch = strippedTime.match(/\b(\d{1,2})(?:st|nd|rd|th)?\b/);
-    if (domMatch) {
-      dayOfMonth = Number(domMatch[1]);
-      if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 31) {
-        throw new Error(`Invalid day of month in schedule cadence "${rawFrequency}".`);
+    let time = { hour: 6, minute: 0 };
+
+    if (tokens.length === 1) {
+      if (/^\d{1,2}:/.test(tokens[0])) {
+        time = parseTimeToken(tokens[0], rawFrequency);
+      } else {
+        dayOfMonth = parseDayOfMonthToken(tokens[0], rawFrequency);
       }
+    } else if (tokens.length === 2) {
+      if (tokens[0] === 'at') {
+        time = parseTimeToken(tokens[1], rawFrequency);
+      } else if (tokens[0] === 'on') {
+        dayOfMonth = parseDayOfMonthToken(tokens[1], rawFrequency);
+      } else {
+        dayOfMonth = parseDayOfMonthToken(tokens[0], rawFrequency);
+        time = parseTimeToken(tokens[1], rawFrequency);
+      }
+    } else if (tokens.length === 3 && tokens[1] === 'at') {
+      dayOfMonth = parseDayOfMonthToken(tokens[0], rawFrequency);
+      time = parseTimeToken(tokens[2], rawFrequency);
+    } else if (tokens.length === 3 && tokens[0] === 'on') {
+      dayOfMonth = parseDayOfMonthToken(tokens[1], rawFrequency);
+      time = parseTimeToken(tokens[2], rawFrequency);
+    } else if (tokens.length === 4 && tokens[0] === 'on' && tokens[2] === 'at') {
+      dayOfMonth = parseDayOfMonthToken(tokens[1], rawFrequency);
+      time = parseTimeToken(tokens[3], rawFrequency);
+    } else {
+      throw new Error(`Unsupported monthly cadence "${rawFrequency}". Use "monthly [1..31] [HH:MM]" or "1st of month, HH:MM".`);
     }
-    return { kind: 'monthly', dayOfMonth, hour, minute };
+    return { kind: 'monthly', dayOfMonth, hour: time.hour, minute: time.minute };
   }
 
   throw new Error(
-    `Unsupported schedule cadence "${rawFrequency}". Use "daily", "weekly [Mon..Sun] [HH:MM]", or "monthly [1..31] [HH:MM]".`
+    `Unsupported schedule cadence "${rawFrequency}". Use "daily [HH:MM]", "weekly [Mon..Sun] [HH:MM]", or "monthly [1..31] [HH:MM]".`
   );
 }
 
@@ -276,6 +394,7 @@ interface PendingRunRow {
   idempotency_key: string;
   scheduled_for_utc: string;
   attempt_count: number;
+  report_job_id: number | null;
 }
 
 function normalizeSqlTimestampToDate(ts: string | null | undefined, fallback: Date): Date {
@@ -298,8 +417,8 @@ function parseRecipients(raw: string): string[] {
 function parseScopedFilters(rawJson: string | null | undefined): ReportFilterInput {
   if (!rawJson) return {};
   try {
-    const parsed = JSON.parse(rawJson) as ReportFilterInput;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    return normalizeReportFilters(parsed, { includeDates: false });
   } catch {
     return {};
   }
@@ -327,6 +446,7 @@ async function executeClaimedRun(params: {
   attemptCount: number;
   idempotencyKey: string;
   scheduledForUtc: string;
+  existingReportJobId?: number | null;
   schedule: ScheduleRow;
   parsedFrequency: ParsedFrequency;
   timeZone: string;
@@ -340,7 +460,18 @@ async function executeClaimedRun(params: {
   fileName?: string;
   error?: string;
 }> {
-  const { schedule, runId, attemptCount, idempotencyKey, scheduledForUtc, parsedFrequency, timeZone, now, transport } = params;
+  const {
+    schedule,
+    runId,
+    attemptCount,
+    idempotencyKey,
+    scheduledForUtc,
+    existingReportJobId,
+    parsedFrequency,
+    timeZone,
+    now,
+    transport,
+  } = params;
   const nowIso = now.toISOString();
   const dueDate = new Date(scheduledForUtc);
   const windowDates = computeDueWindow(parsedFrequency, timeZone, Number.isNaN(dueDate.getTime()) ? now : dueDate);
@@ -349,18 +480,56 @@ async function executeClaimedRun(params: {
   try {
     const mergedFilters: ReportFilterInput = {
       ...savedFilters,
-      startDate: savedFilters.startDate || windowDates.startDate,
-      endDate: savedFilters.endDate || windowDates.endDate,
+      startDate: windowDates.startDate,
+      endDate: windowDates.endDate,
     };
 
-    const exported = await writeReportExportFile({
-      reportType: schedule.report_type,
-      format: (schedule.format === 'csv' || schedule.format === 'xlsx' || schedule.format === 'pdf'
+    const exportFormat = (
+      schedule.format === 'csv' || schedule.format === 'xlsx' || schedule.format === 'pdf'
         ? schedule.format
-        : 'pdf') as 'csv' | 'xlsx' | 'pdf',
-      filters: mergedFilters,
-      generatedBy: `scheduler:${schedule.name}`,
-    });
+        : 'pdf'
+    ) as 'csv' | 'xlsx' | 'pdf';
+
+    let exported: { jobId: number; fileName: string; rowCount: number } | null = null;
+    let regenerationReason: string | null = null;
+
+    if (existingReportJobId) {
+      const existingJob = db
+        .prepare('SELECT id, file_name, row_count FROM report_jobs WHERE id = ?')
+        .get(existingReportJobId) as { id: number; file_name: string; row_count: number } | undefined;
+      if (existingJob?.file_name) {
+        const existingPath = path.resolve(REPORTS_DIR, path.basename(existingJob.file_name));
+        if (existingPath.startsWith(REPORTS_DIR + path.sep) && fs.existsSync(existingPath)) {
+          exported = {
+            jobId: existingJob.id,
+            fileName: existingJob.file_name,
+            rowCount: existingJob.row_count,
+          };
+        } else {
+          regenerationReason = `Existing archive file "${existingJob.file_name}" (job #${existingJob.id}) was missing on disk; regenerated export for retry attempt ${attemptCount}.`;
+        }
+      } else {
+        regenerationReason = `Referenced report job #${existingReportJobId} was missing; regenerated export for retry attempt ${attemptCount}.`;
+      }
+    }
+
+    if (!exported) {
+      exported = await writeReportExportFile({
+        reportType: schedule.report_type,
+        format: exportFormat,
+        filters: mergedFilters,
+        generatedBy: `scheduler:${schedule.name}`,
+      });
+
+      // Persist report_job_id immediately before delivery so any delivery failure/retry reuses this exact artifact
+      db.prepare('UPDATE report_schedule_runs SET report_job_id = ? WHERE id = ?').run(exported.jobId, runId);
+
+      if (regenerationReason) {
+        db.prepare(
+          "INSERT INTO audit_logs (username, action, entity_type, entity_id, details) VALUES ('scheduler', 'REGENERATE_REPORT_ARTIFACT', 'report_schedules', ?, ?)"
+        ).run(String(schedule.id), `Schedule "${schedule.name}" (${idempotencyKey}): ${regenerationReason}`);
+      }
+    }
 
     const delivery = await transport.deliver({
       scheduleId: schedule.id,
@@ -372,7 +541,13 @@ async function executeClaimedRun(params: {
       filePath: path.join(REPORTS_DIR, exported.fileName),
       rowCount: exported.rowCount,
       scheduledForUtc,
+      deliveryKey: `${schedule.id}:${idempotencyKey}`,
+      attemptCount,
     });
+
+    const finalDeliveryMessage = regenerationReason
+      ? `${delivery.message} (${regenerationReason})`
+      : delivery.message;
 
     const nextCycle = computeNextRunAfter(
       parsedFrequency,
@@ -392,7 +567,7 @@ async function executeClaimedRun(params: {
              error_message = NULL,
              next_retry_at = NULL
          WHERE id = ?`
-      ).run(nowIso, exported.jobId, delivery.mode, delivery.message, runId);
+      ).run(nowIso, exported.jobId, delivery.mode, finalDeliveryMessage, runId);
 
       db.prepare(
         `UPDATE report_schedules
@@ -408,7 +583,7 @@ async function executeClaimedRun(params: {
         "INSERT INTO audit_logs (username, action, entity_type, entity_id, details) VALUES ('scheduler', 'RUN_REPORT_SCHEDULE', 'report_schedules', ?, ?)"
       ).run(
         String(schedule.id),
-        `Schedule "${schedule.name}" (${idempotencyKey}) generated ${exported.fileName} (${exported.rowCount} rows) — ${delivery.mode}`
+        `Schedule "${schedule.name}" (${idempotencyKey}) delivered ${exported.fileName} (${exported.rowCount} rows) — ${delivery.mode}`
       );
     })();
 
@@ -462,6 +637,17 @@ async function executeClaimedRun(params: {
   }
 }
 
+function ensureReportSchedulerSchema(): void {
+  const existing = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('report_schedules', 'report_schedule_runs', 'report_jobs', 'audit_logs')"
+    )
+    .all() as Array<{ name: string }>;
+  if (existing.length < 4) {
+    initSchema();
+  }
+}
+
 export async function processDueReportSchedules(options?: {
   now?: Date;
   transport?: ReportDeliveryTransport;
@@ -469,6 +655,8 @@ export async function processDueReportSchedules(options?: {
   maxAttempts?: number;
   retryDelayMs?: number;
 }): Promise<ProcessDueSchedulesResult> {
+  ensureReportSchedulerSchema();
+
   const now = options?.now ?? new Date();
   const nowIso = now.toISOString();
   const transport = options?.transport ?? activeDeliveryTransport;
@@ -485,41 +673,100 @@ export async function processDueReportSchedules(options?: {
     runs: [],
   };
 
-  // 1. Recover interrupted 'running' locks from process crashes/restarts
+  // 1. Recover interrupted 'running' locks from process crashes/restarts atomically
   const staleCutoffIso = new Date(now.getTime() - staleLockMs).toISOString();
   const staleRuns = db
     .prepare(
-      `SELECT r.id, r.schedule_id, r.attempt_count, r.idempotency_key
+      `SELECT r.id, r.schedule_id, r.attempt_count, r.idempotency_key, r.scheduled_for_utc,
+              s.frequency, s.timezone, s.next_run_at
        FROM report_schedule_runs r
+       JOIN report_schedules s ON s.id = r.schedule_id
        WHERE r.status = 'running' AND COALESCE(r.started_at, r.created_at) <= ?`
     )
-    .all(staleCutoffIso) as Array<{ id: number; schedule_id: number; attempt_count: number; idempotency_key: string }>;
+    .all(staleCutoffIso) as Array<{
+    id: number;
+    schedule_id: number;
+    attempt_count: number;
+    idempotency_key: string;
+    scheduled_for_utc: string;
+    frequency: string;
+    timezone: string | null;
+    next_run_at: string | null;
+  }>;
 
   for (const stale of staleRuns) {
-    const canRetry = stale.attempt_count < maxAttempts;
-    const recoveredStatus = canRetry ? 'retry_pending' : 'failed';
-    db.prepare(
-      `UPDATE report_schedule_runs
-       SET status = ?,
-           next_retry_at = ?,
-           delivery_status = 'failed',
-           error_message = COALESCE(error_message, 'Recovered stale run lock after worker restart')
-       WHERE id = ? AND status = 'running'`
-    ).run(recoveredStatus, canRetry ? nowIso : null, stale.id);
+    db.transaction(() => {
+      const canRetry = stale.attempt_count < maxAttempts;
+      const recoveredStatus = canRetry ? 'retry_pending' : 'failed';
+      const errMsg = 'Recovered stale run lock after worker restart';
 
-    db.prepare(
-      `UPDATE report_schedules
-       SET last_run_status = ?,
-           delivery_status = 'failed',
-           last_error = COALESCE(last_error, 'Recovered stale run lock after worker restart')
-       WHERE id = ?`
-    ).run(recoveredStatus, stale.schedule_id);
+      const claim = db
+        .prepare(
+          `UPDATE report_schedule_runs
+           SET status = ?,
+               completed_at = CASE WHEN ? = 'failed' THEN COALESCE(completed_at, ?) ELSE completed_at END,
+               next_retry_at = ?,
+               delivery_status = 'failed',
+               error_message = COALESCE(error_message, ?)
+           WHERE id = ? AND status = 'running'`
+        )
+        .run(recoveredStatus, recoveredStatus, nowIso, canRetry ? nowIso : null, errMsg, stale.id);
+
+      if (claim.changes === 0) {
+        return;
+      }
+
+      if (canRetry) {
+        db.prepare(
+          `UPDATE report_schedules
+           SET last_run_status = 'retry_pending',
+               delivery_status = 'failed',
+               last_error = COALESCE(last_error, ?)
+           WHERE id = ?`
+        ).run(errMsg, stale.schedule_id);
+        return;
+      }
+
+      // Final attempt crashed: finalize failure and advance matching schedule cadence
+      let parsedFreq: ParsedFrequency;
+      try {
+        parsedFreq = parseScheduleFrequency(stale.frequency);
+      } catch {
+        parsedFreq = { kind: 'daily', hour: 6, minute: 0 };
+      }
+      const tz = isValidIanaTimeZone(stale.timezone) ? stale.timezone.trim() : getEnterpriseDefaultTimeZone();
+      const staleDue = new Date(stale.scheduled_for_utc);
+      const anchor = Number.isNaN(staleDue.getTime()) ? now : staleDue;
+      const nextCycle = computeNextRunAfter(parsedFreq, tz, anchor, false).toISOString();
+
+      db.prepare(
+        `UPDATE report_schedules
+         SET last_run_at = COALESCE(last_run_at, ?),
+             last_run_status = 'failed',
+             delivery_status = 'failed',
+             last_error = COALESCE(last_error, ?),
+             next_run_at = CASE
+               WHEN next_run_at IS NULL OR next_run_at = ? OR next_run_at = ? OR next_run_at = ?
+               THEN ?
+               ELSE next_run_at
+             END
+         WHERE id = ?`
+      ).run(
+        nowIso,
+        errMsg,
+        stale.scheduled_for_utc,
+        staleDue.toISOString(),
+        stale.next_run_at ?? stale.scheduled_for_utc,
+        nextCycle,
+        stale.schedule_id
+      );
+    })();
   }
 
   // 2. Retry eligible failed runs (retry_pending whose next_retry_at <= now)
   const retryCandidates = db
     .prepare(
-      `SELECT r.id, r.schedule_id, r.idempotency_key, r.scheduled_for_utc, r.attempt_count
+      `SELECT r.id, r.schedule_id, r.idempotency_key, r.scheduled_for_utc, r.attempt_count, r.report_job_id
        FROM report_schedule_runs r
        JOIN report_schedules s ON s.id = r.schedule_id
        WHERE s.enabled = 1
@@ -565,6 +812,7 @@ export async function processDueReportSchedules(options?: {
       attemptCount: retryRow.attempt_count + 1,
       idempotencyKey: retryRow.idempotency_key,
       scheduledForUtc: retryRow.scheduled_for_utc,
+      existingReportJobId: retryRow.report_job_id,
       schedule,
       parsedFrequency: parsedFreq,
       timeZone: tz,
@@ -621,21 +869,57 @@ export async function processDueReportSchedules(options?: {
       continue;
     }
 
-    const { idempotencyKey } = computeDueWindow(parsedFreq, tz, dueUtc);
-    const dueUtcIso = dueUtc.toISOString();
+    let activeDueUtc = dueUtc;
+    let activeDueIso = activeDueUtc.toISOString();
+    let { idempotencyKey } = computeDueWindow(parsedFreq, tz, activeDueUtc);
+
+    const claimStmt = db.prepare(
+      `INSERT OR IGNORE INTO report_schedule_runs (
+        schedule_id, idempotency_key, scheduled_for_utc, started_at, status, attempt_count, delivery_status
+      ) VALUES (?, ?, ?, ?, 'running', 1, 'pending')`
+    );
 
     // Atomic claim: UNIQUE(schedule_id, idempotency_key) prevents duplicate execution across concurrent workers
-    const insertClaim = db
-      .prepare(
-        `INSERT OR IGNORE INTO report_schedule_runs (
-          schedule_id, idempotency_key, scheduled_for_utc, started_at, status, attempt_count, delivery_status
-        ) VALUES (?, ?, ?, ?, 'running', 1, 'pending')`
-      )
-      .run(schedule.id, idempotencyKey, dueUtcIso, nowIso);
+    let insertClaim = claimStmt.run(schedule.id, idempotencyKey, activeDueIso, nowIso);
 
     if (insertClaim.changes === 0) {
-      result.skipped++;
-      continue;
+      const existingRun = db
+        .prepare('SELECT id, status, scheduled_for_utc FROM report_schedule_runs WHERE schedule_id = ? AND idempotency_key = ?')
+        .get(schedule.id, idempotencyKey) as { id: number; status: string; scheduled_for_utc: string } | undefined;
+
+      if (existingRun && (existingRun.status === 'completed' || existingRun.status === 'failed')) {
+        // Reconcile previously stranded terminal occurrence while preserving active/retry_pending claims elsewhere
+        let candidate = computeNextRunAfter(parsedFreq, tz, activeDueUtc, false);
+        if (candidate.getTime() <= now.getTime()) {
+          let guard = 0;
+          while (guard < 400) {
+            const following = computeNextRunAfter(parsedFreq, tz, candidate, false);
+            if (following.getTime() > now.getTime()) break;
+            candidate = following;
+            guard++;
+          }
+        }
+        const reconciledNextIso = candidate.toISOString();
+        const adv = db
+          .prepare(
+            `UPDATE report_schedules
+             SET next_run_at = ?
+             WHERE id = ? AND (next_run_at IS NULL OR next_run_at = ? OR next_run_at = ?)`
+          )
+          .run(reconciledNextIso, schedule.id, activeDueIso, schedule.next_run_at ?? activeDueIso);
+
+        if (adv.changes > 0 && candidate.getTime() <= now.getTime()) {
+          activeDueUtc = candidate;
+          activeDueIso = reconciledNextIso;
+          idempotencyKey = computeDueWindow(parsedFreq, tz, activeDueUtc).idempotencyKey;
+          insertClaim = claimStmt.run(schedule.id, idempotencyKey, activeDueIso, nowIso);
+        }
+      }
+
+      if (insertClaim.changes === 0) {
+        result.skipped++;
+        continue;
+      }
     }
 
     const runId = Number(insertClaim.lastInsertRowid);
@@ -643,7 +927,8 @@ export async function processDueReportSchedules(options?: {
       runId,
       attemptCount: 1,
       idempotencyKey,
-      scheduledForUtc: dueUtcIso,
+      scheduledForUtc: activeDueIso,
+      existingReportJobId: null,
       schedule,
       parsedFrequency: parsedFreq,
       timeZone: tz,

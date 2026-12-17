@@ -1,317 +1,608 @@
-import { AlertTriangle, Check, Eye, EyeOff, Loader2, Lock, User } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  Eye,
+  EyeOff,
+  HelpCircle,
+  Loader2,
+  Lock,
+  PhoneCall,
+  RefreshCw,
+  ShieldCheck,
+  User,
+  WifiOff,
+} from 'lucide-react';
 import { motion } from 'motion/react';
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
+import type { FormEvent, RefObject } from 'react';
 import type { AuthSequencePhase } from '../../hooks/useTelephoneState.ts';
 
+export interface AreaCodeOption {
+  area_code: string;
+  area_name: string;
+  region?: string;
+  subscriber_length: number;
+}
+
 interface LoginFormProps {
+  mode: 'login' | 'bootstrap';
+  needsBootstrap: boolean;
+  envPasscodeActive?: boolean;
+  enterpriseName?: string;
+  sessionNotice?: string;
+  availableAreaCodes: AreaCodeOption[];
   username: string;
   password: string;
+  confirmPassword: string;
   rememberMe: boolean;
-  darkScreen: boolean;
-  reducedMotion: boolean;
+  showPassword: boolean;
+  showConfirmPassword: boolean;
+  forgotOpen: boolean;
+  capsLockOn: boolean;
+  fullName: string;
+  email: string;
+  entName: string;
+  pbxLocation: string;
+  pbxHomeAreaCode: string;
+  pbxIpAddress: string;
+  pbxSmdrPort: string;
+  clearSampleCalls: boolean;
   authPhase: AuthSequencePhase;
   submitting: boolean;
   error: string;
-  shakeKey: number;
-  sessionNotice?: string;
-  needsBootstrap: boolean;
-  onUsernameChange: (value: string) => void;
-  onPasswordChange: (value: string) => void;
+  connectionFailed: boolean;
+  reducedMotion: boolean;
+  formRef: RefObject<HTMLFormElement | null>;
+  usernameInputRef: RefObject<HTMLInputElement | null>;
+  passwordInputRef: RefObject<HTMLInputElement | null>;
+  onModeChange: (mode: 'login' | 'bootstrap') => void;
+  onUsernameChange: (val: string) => void;
+  onPasswordChange: (val: string) => void;
+  onConfirmPasswordChange: (val: string) => void;
   onRememberMeChange: (checked: boolean) => void;
+  onToggleShowPassword: () => void;
+  onToggleShowConfirmPassword: () => void;
+  onToggleForgot: () => void;
+  onCapsLockChange: (active: boolean) => void;
+  onFullNameChange: (val: string) => void;
+  onEmailChange: (val: string) => void;
+  onEntNameChange: (val: string) => void;
+  onPbxLocationChange: (val: string) => void;
+  onPbxHomeAreaCodeChange: (val: string) => void;
+  onPbxIpAddressChange: (val: string) => void;
+  onPbxSmdrPortChange: (val: string) => void;
+  onClearSampleCallsChange: (checked: boolean) => void;
   onInputFocusChange: (focused: boolean) => void;
-  onOpenForgot: () => void;
-  onOpenBootstrap?: () => void;
+  onActivity: () => void;
+  onRetry: () => void;
   onSubmit: (e: FormEvent) => void;
 }
 
 export function LoginForm({
+  mode,
+  needsBootstrap,
+  envPasscodeActive = false,
+  enterpriseName = '',
+  sessionNotice,
+  availableAreaCodes,
   username,
   password,
+  confirmPassword,
   rememberMe,
-  darkScreen,
-  reducedMotion,
+  showPassword,
+  showConfirmPassword,
+  forgotOpen,
+  capsLockOn,
+  fullName,
+  email,
+  entName,
+  pbxLocation,
+  pbxHomeAreaCode,
+  pbxIpAddress,
+  pbxSmdrPort,
+  clearSampleCalls,
   authPhase,
   submitting,
   error,
-  shakeKey,
-  sessionNotice,
-  needsBootstrap,
+  connectionFailed,
+  reducedMotion,
+  formRef,
+  usernameInputRef,
+  passwordInputRef,
+  onModeChange,
   onUsernameChange,
   onPasswordChange,
+  onConfirmPasswordChange,
   onRememberMeChange,
+  onToggleShowPassword,
+  onToggleShowConfirmPassword,
+  onToggleForgot,
+  onCapsLockChange,
+  onFullNameChange,
+  onEmailChange,
+  onEntNameChange,
+  onPbxLocationChange,
+  onPbxHomeAreaCodeChange,
+  onPbxIpAddressChange,
+  onPbxSmdrPortChange,
+  onClearSampleCallsChange,
   onInputFocusChange,
-  onOpenForgot,
-  onOpenBootstrap,
+  onActivity,
+  onRetry,
   onSubmit,
 }: LoginFormProps) {
-  const [showPassword, setShowPassword] = useState(false);
-  const [capsLockOn, setCapsLockOn] = useState(false);
-
-  useEffect(() => {
-    const handleWindowKey = (e: globalThis.KeyboardEvent) => {
-      if (typeof e.getModifierState === 'function') {
-        setCapsLockOn(e.getModifierState('CapsLock'));
-      }
-    };
-    window.addEventListener('keydown', handleWindowKey);
-    window.addEventListener('keyup', handleWindowKey);
-    return () => {
-      window.removeEventListener('keydown', handleWindowKey);
-      window.removeEventListener('keyup', handleWindowKey);
-    };
-  }, []);
-
-  function updateCapsLock(e: KeyboardEvent<HTMLInputElement>) {
-    if (typeof e.getModifierState === 'function') {
-      setCapsLockOn(e.getModifierState('CapsLock'));
-    }
-  }
-
   const isSuccess = authPhase === 'success';
+  const isAuthenticating = authPhase === 'authenticating';
   const isBusy = submitting || isSuccess;
 
-  const inputBaseClass = darkScreen
-    ? 'w-full py-2.5 text-sm text-slate-100 bg-slate-900/90 border border-slate-700 rounded-xl shadow-xs placeholder:text-slate-500 focus:outline-none focus:border-[#14B8A6] focus:ring-2 focus:ring-[#14B8A6]/25 transition-colors'
-    : 'w-full py-2.5 text-sm text-[#102033] bg-white border border-slate-300 rounded-xl shadow-xs placeholder:text-slate-400 focus:outline-none focus:border-[#008F8C] focus:ring-2 focus:ring-[#008F8C]/20 transition-colors';
-
   return (
-    <motion.div
-      key={shakeKey}
-      animate={
-        shakeKey > 0 && !reducedMotion
-          ? { x: [0, -7, 7, -5, 5, -2, 2, 0] }
-          : { x: 0 }
-      }
-      transition={{ duration: 0.42, ease: 'easeInOut' }}
-      className="ui-view-enter"
-    >
-      <div className="mb-5">
-        <h1
-          className={`font-display text-[28px] leading-tight font-bold tracking-tight ${
-            darkScreen ? 'text-slate-100' : 'text-[#102033]'
-          }`}
-        >
-          Sign in
-        </h1>
-      </div>
+    <div className="px-5 py-4 md:py-5 flex flex-col justify-center min-w-0">
+      {mode === 'bootstrap' ? (
+        <div className="mb-4 p-3 rounded-xl glass-notice">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
+            <ShieldCheck
+              className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0"
+              aria-hidden="true"
+            />
+            <span>First-Time Administrator &amp; MiVB Setup</span>
+          </div>
+          <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+            Configure your company profile, primary MiVoice Business IP &amp; location, and Super
+            Administrator credentials to commission this server.
+          </p>
+        </div>
+      ) : (
+        <div className="mb-4">
+          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display">
+            Sign in{enterpriseName ? ` to ${enterpriseName}` : ''}
+          </h2>
+          {envPasscodeActive && (
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+              Server configured with environment administrator credentials.
+            </p>
+          )}
+        </div>
+      )}
 
-      {sessionNotice && !error && (
+      {mode === 'login' && sessionNotice && !error && (
         <div
-          className={`mb-4 text-xs rounded-xl px-3.5 py-2.5 border ${
-            darkScreen
-              ? 'text-amber-200 bg-amber-950/60 border-amber-700/60'
-              : 'text-amber-900 bg-amber-50 border-amber-200'
-          }`}
+          role="status"
+          className="mb-3.5 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2"
         >
           {sessionNotice}
         </div>
       )}
 
-      <form onSubmit={onSubmit} className="space-y-4">
-        {/* Username */}
+      <form ref={formRef} onSubmit={onSubmit} className="space-y-3.5">
+        {mode === 'bootstrap' && (
+          <>
+            <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Company &amp; MiVoice Business Endpoint
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Company Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={entName}
+                    onFocus={() => onInputFocusChange(true)}
+                    onBlur={() => onInputFocusChange(false)}
+                    onChange={(e) => {
+                      onActivity();
+                      onEntNameChange(e.target.value);
+                    }}
+                    placeholder="e.g. Acme Holdings Corp."
+                    className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    MiVoice Business Location
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pbxLocation}
+                    onFocus={() => onInputFocusChange(true)}
+                    onBlur={() => onInputFocusChange(false)}
+                    onChange={(e) => {
+                      onActivity();
+                      onPbxLocationChange(e.target.value);
+                    }}
+                    placeholder="e.g. Manila HQ or Cebu Branch"
+                    className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Location PH Area Code (Local vs. NDD Classification)
+                </label>
+                <select
+                  value={pbxHomeAreaCode}
+                  onFocus={() => onInputFocusChange(true)}
+                  onBlur={() => onInputFocusChange(false)}
+                  onChange={(e) => onPbxHomeAreaCodeChange(e.target.value)}
+                  className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                >
+                  {availableAreaCodes.map((a) => (
+                    <option key={a.area_code} value={a.area_code}>
+                      {a.area_code} — {a.area_name} ({a.subscriber_length}-digit local)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    MiVoice Business IP Address
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pbxIpAddress}
+                    onFocus={() => onInputFocusChange(true)}
+                    onBlur={() => onInputFocusChange(false)}
+                    onChange={(e) => {
+                      onActivity();
+                      onPbxIpAddressChange(e.target.value);
+                    }}
+                    placeholder="e.g. 192.168.10.10"
+                    className="glass-input w-full px-3 py-2 text-xs font-mono rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    SMDR Port
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={65535}
+                    value={pbxSmdrPort}
+                    onFocus={() => onInputFocusChange(true)}
+                    onBlur={() => onInputFocusChange(false)}
+                    onChange={(e) => {
+                      onActivity();
+                      onPbxSmdrPortChange(e.target.value);
+                    }}
+                    className="glass-input w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                MiVoice Business controllers typically stream SMDR on TCP port 1752.
+              </p>
+
+              <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={clearSampleCalls}
+                  onChange={(e) => onClearSampleCallsChange(e.target.checked)}
+                  className="mt-0.5 rounded accent-[var(--accent-primary)]"
+                />
+                <span>
+                  Start clean for production (clear sample calls, demo departments, employees,
+                  extensions, and trunks while keeping tariff plans &amp; area codes)
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onFocus={() => onInputFocusChange(true)}
+                  onBlur={() => onInputFocusChange(false)}
+                  onChange={(e) => {
+                    onActivity();
+                    onFullNameChange(e.target.value);
+                  }}
+                  placeholder="e.g. Juan Dela Cruz"
+                  className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onFocus={() => onInputFocusChange(true)}
+                  onBlur={() => onInputFocusChange(false)}
+                  onChange={(e) => {
+                    onActivity();
+                    onEmailChange(e.target.value);
+                  }}
+                  placeholder="e.g. admin@company.com"
+                  className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                />
+              </div>
+            </div>
+          </>
+        )}
+
         <div>
           <label
             htmlFor="smdr-login-username"
-            className={`block text-sm font-medium mb-1.5 ${
-              darkScreen ? 'text-slate-200' : 'text-slate-800'
-            }`}
+            className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
           >
             Username
           </label>
           <div className="relative">
             <User
-              className={`w-[18px] h-[18px] pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 ${
-                darkScreen ? 'text-slate-500' : 'text-slate-400'
-              }`}
+              className="pointer-events-none absolute z-10 left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
               aria-hidden="true"
             />
             <input
               id="smdr-login-username"
+              ref={usernameInputRef}
               type="text"
               required
               autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
               value={username}
               disabled={isBusy}
               onFocus={() => onInputFocusChange(true)}
               onBlur={() => onInputFocusChange(false)}
-              onChange={(e) => onUsernameChange(e.target.value)}
+              onChange={(e) => {
+                onActivity();
+                onUsernameChange(e.target.value);
+              }}
               placeholder="Enter username"
-              className={`${inputBaseClass} pl-11 pr-3.5`}
+              className="glass-input w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
             />
           </div>
         </div>
 
-        {/* Password */}
-        <div>
-          <label
-            htmlFor="smdr-login-password"
-            className={`block text-sm font-medium mb-1.5 ${
-              darkScreen ? 'text-slate-200' : 'text-slate-800'
-            }`}
-          >
-            Password
-          </label>
-          <div className="relative">
-            <Lock
-              className={`w-[18px] h-[18px] pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 ${
-                darkScreen ? 'text-slate-500' : 'text-slate-400'
-              }`}
-              aria-hidden="true"
-            />
-            <input
-              id="smdr-login-password"
-              type={showPassword ? 'text' : 'password'}
-              required
-              autoComplete="current-password"
-              value={password}
-              disabled={isBusy}
-              onFocus={() => onInputFocusChange(true)}
-              onBlur={() => onInputFocusChange(false)}
-              onKeyDown={updateCapsLock}
-              onKeyUp={updateCapsLock}
-              onChange={(e) => onPasswordChange(e.target.value)}
-              placeholder="Enter password"
-              className={`${inputBaseClass} pl-11 pr-11`}
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword((s) => !s)}
-              disabled={isBusy}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-              className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#008F8C] ${
-                darkScreen
-                  ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-                  : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
-              }`}
+        <div className={mode === 'bootstrap' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : ''}>
+          <div>
+            <label
+              htmlFor="smdr-login-password"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              {showPassword ? (
-                <EyeOff className="w-[18px] h-[18px]" />
-              ) : (
-                <Eye className="w-[18px] h-[18px]" />
-              )}
-            </button>
+              Password
+            </label>
+            <div className="relative">
+              <Lock
+                className="pointer-events-none absolute z-10 left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
+                aria-hidden="true"
+              />
+              <input
+                id="smdr-login-password"
+                ref={passwordInputRef}
+                onKeyDown={(e) => onCapsLockChange(e.getModifierState('CapsLock'))}
+                onKeyUp={(e) => onCapsLockChange(e.getModifierState('CapsLock'))}
+                type={showPassword ? 'text' : 'password'}
+                required
+                autoComplete={mode === 'bootstrap' ? 'new-password' : 'current-password'}
+                value={password}
+                disabled={isBusy}
+                onFocus={() => onInputFocusChange(true)}
+                onBlur={() => onInputFocusChange(false)}
+                onChange={(e) => {
+                  onActivity();
+                  onPasswordChange(e.target.value);
+                }}
+                placeholder={mode === 'bootstrap' ? 'Minimum 8 characters' : 'Enter password'}
+                className="glass-input w-full pl-9 pr-10 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+              />
+              <button
+                type="button"
+                onClick={onToggleShowPassword}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute z-10 right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
+              >
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            {capsLockOn && (
+              <p
+                role="status"
+                className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+              >
+                Caps Lock is on
+              </p>
+            )}
           </div>
 
-          {capsLockOn && (
-            <div
-              role="status"
-              className={`mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium ${
-                darkScreen ? 'text-amber-300' : 'text-amber-700'
-              }`}
-            >
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>Caps Lock is on</span>
+          {mode === 'bootstrap' && (
+            <div>
+              <label
+                htmlFor="smdr-login-confirm-password"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+              >
+                Confirm Password
+              </label>
+              <div className="relative">
+                <Lock
+                  className="pointer-events-none absolute z-10 left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
+                  aria-hidden="true"
+                />
+                <input
+                  id="smdr-login-confirm-password"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  disabled={isBusy}
+                  onFocus={() => onInputFocusChange(true)}
+                  onBlur={() => onInputFocusChange(false)}
+                  onChange={(e) => {
+                    onActivity();
+                    onConfirmPasswordChange(e.target.value);
+                  }}
+                  placeholder="Repeat password"
+                  className="glass-input w-full pl-9 pr-10 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={onToggleShowConfirmPassword}
+                  aria-label={
+                    showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                  }
+                  className="absolute z-10 right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
+                >
+                  {showConfirmPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Remember Me & Forgot Password */}
-        <div className="flex items-center justify-between gap-3 pt-0.5">
-          <label
-            className={`inline-flex items-center gap-2 text-sm cursor-pointer select-none ${
-              darkScreen ? 'text-slate-300' : 'text-slate-700'
-            }`}
-          >
-            <span className="relative inline-flex items-center justify-center">
+        {mode === 'login' && (
+          <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+            <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={rememberMe}
-                disabled={isBusy}
                 onChange={(e) => onRememberMeChange(e.target.checked)}
-                className="peer sr-only"
+                className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer"
               />
-              <span
-                className={`w-4 h-4 rounded border flex items-center justify-center transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[#008F8C]/40 ${
-                  rememberMe
-                    ? 'bg-[#008F8C] border-[#008F8C]'
-                    : darkScreen
-                      ? 'border-slate-600 bg-slate-900'
-                      : 'border-slate-300 bg-white'
-                }`}
-              >
-                {rememberMe && (
-                  <motion.span
-                    initial={reducedMotion ? false : { scale: 0.5, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    transition={{ duration: 0.14 }}
-                  >
-                    <Check className="w-3 h-3 text-white stroke-[3]" />
-                  </motion.span>
-                )}
-              </span>
-            </span>
-            <span>Remember me</span>
-          </label>
+              <span>Remember username</span>
+            </label>
+            <button
+              type="button"
+              onClick={onToggleForgot}
+              aria-expanded={forgotOpen}
+              className="text-xs font-medium text-[var(--dashboard-accent)] hover:underline cursor-pointer whitespace-nowrap"
+            >
+              Forgot password?
+            </button>
+          </div>
+        )}
 
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onOpenForgot}
-            className={`relative text-sm font-medium transition-colors cursor-pointer whitespace-nowrap after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-[1.5px] after:bg-current after:scale-x-0 hover:after:scale-x-100 after:origin-left after:transition-transform after:duration-200 ${
-              darkScreen
-                ? 'text-[#14B8A6] hover:text-teal-300'
-                : 'text-[#008F8C] hover:text-[#006F6D]'
-            }`}
+        {mode === 'login' && forgotOpen && (
+          <div
+            role="note"
+            className="flex items-start gap-2 rounded-xl glass-notice px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300"
           >
-            Forgot password?
-          </button>
-        </div>
+            <HelpCircle
+              className="w-3.5 h-3.5 text-[var(--dashboard-accent)] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <span>
+              Contact your SMDR Insight Super Administrator to reset your credentials under{' '}
+              <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                Administration → Users
+              </strong>
+              .
+            </span>
+          </div>
+        )}
 
-        {/* Accessible Inline Error Message */}
         {error && (
           <div
             role="alert"
             aria-live="assertive"
-            className={`text-xs font-medium rounded-xl px-3.5 py-2.5 border ${
-              darkScreen
-                ? 'text-red-200 bg-red-950/70 border-red-700/70'
-                : 'text-red-700 bg-red-50 border-red-200'
+            className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${
+              connectionFailed
+                ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200'
+                : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'
             }`}
           >
-            {error}
+            <div className="flex items-center gap-2 min-w-0">
+              {connectionFailed ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Server unreachable</span>
+                </span>
+              ) : (
+                <>
+                  <AlertCircle
+                    className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400"
+                    aria-hidden="true"
+                  />
+                  <span>{error}</span>
+                </>
+              )}
+            </div>
+            {connectionFailed && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            )}
           </div>
         )}
 
-        {/* Coordinated Sign-In Button */}
+        {connectionFailed && error && (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {error} Verify the SMDR Insight service is running and try again.
+          </p>
+        )}
+
         <button
           type="submit"
           disabled={isBusy}
-          className={`w-full py-3 px-4 rounded-xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14B8A6] ${
+          className={`w-full py-2.5 px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-all duration-200 ${
             isSuccess
-              ? 'bg-emerald-600 shadow-[0_8px_20px_-6px_rgba(34,197,94,0.55)]'
-              : 'bg-[#008F8C] hover:bg-[#007674] active:scale-[0.99] disabled:opacity-75 shadow-[0_8px_20px_-6px_rgba(0,143,140,0.55)]'
+              ? 'bg-emerald-600 text-white border border-emerald-500 shadow-[0_0_24px_rgba(20,184,166,0.38)]'
+              : 'glass-btn-primary disabled:opacity-65 disabled:cursor-not-allowed'
           }`}
         >
           {isSuccess ? (
-            <>
-              <Check className="w-4 h-4 stroke-[2.75]" />
+            <motion.span
+              role="status"
+              aria-live="polite"
+              className="inline-flex items-center gap-2"
+              initial={!reducedMotion ? { scale: 0.78, opacity: 0 } : false}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ duration: reducedMotion ? 0.01 : 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <Check className="w-4 h-4 stroke-[2.6]" aria-hidden="true" />
               <span>Connected</span>
-            </>
-          ) : submitting ? (
+            </motion.span>
+          ) : isAuthenticating ? (
             <>
-              <Loader2 className={`w-4 h-4 ${reducedMotion ? '' : 'animate-spin'}`} />
-              <span>Connecting…</span>
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Connecting...</span>
             </>
+          ) : mode === 'bootstrap' ? (
+            <span>Claim Super Administrator &amp; Launch</span>
           ) : (
             <span>Sign in</span>
           )}
         </button>
 
-        {needsBootstrap && onOpenBootstrap && (
+        {needsBootstrap && (
           <button
             type="button"
-            disabled={isBusy}
-            onClick={onOpenBootstrap}
-            className={`w-full text-xs font-medium pt-1 transition-colors cursor-pointer ${
-              darkScreen
-                ? 'text-slate-400 hover:text-slate-200'
-                : 'text-slate-500 hover:text-slate-900'
-            }`}
+            onClick={() => onModeChange(mode === 'bootstrap' ? 'login' : 'bootstrap')}
+            className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors"
           >
-            Back to first-time commissioning wizard
+            {mode === 'bootstrap' ? 'Already have an account? Sign in' : 'Back to first-time setup'}
           </button>
         )}
       </form>
-    </motion.div>
+    </div>
   );
 }

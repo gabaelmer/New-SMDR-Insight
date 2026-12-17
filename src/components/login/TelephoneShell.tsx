@@ -1,283 +1,253 @@
-import { Phone, PhoneOff } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { AuthSequencePhase, TelephoneLedState } from '../../hooks/useTelephoneState.ts';
 import { AnimatedWaveform } from './AnimatedWaveform.tsx';
 import { StatusLED } from './StatusLED.tsx';
-import { TelephoneCord, type HandsetMotionOffset } from './TelephoneCord.tsx';
 import { TelephoneCradle } from './TelephoneCradle.tsx';
 import { TelephoneHandset } from './TelephoneHandset.tsx';
-import { TouchscreenDisplay } from './TouchscreenDisplay.tsx';
-import { UtilityControls } from './UtilityControls.tsx';
+import { TelephoneKeypad, type PhysicalKeypadState } from './TelephoneKeypad.tsx';
 
 interface TelephoneShellProps {
-  darkMode: boolean;
+  mode: 'login' | 'bootstrap';
   offHook: boolean;
+  hovered: boolean;
   authPhase: AuthSequencePhase;
   ledState: TelephoneLedState;
-  isSleeping: boolean;
-  canSleep: boolean;
-  soundEnabled: boolean;
-  keypadOpen: boolean;
-  isInputFocused: boolean;
+  connectionFailed?: boolean;
+  shakeTick: number;
   reducedMotion: boolean;
-  waveEnergyRef: React.MutableRefObject<number>;
-  keypadButtonRef: RefObject<HTMLButtonElement | null>;
-  screenSurfaceRef?: RefObject<HTMLDivElement | null>;
   transitioningToDashboard?: boolean;
   enteringFromLogout?: boolean;
-  onToggleHook: () => void;
-  onToggleSound: () => void;
-  onToggleColorMode?: () => void;
-  onToggleKeypad: () => void;
-  onToggleSleep: () => void;
-  onWake: () => void;
-  onHandsetDragMotion?: () => void;
+  keypad: PhysicalKeypadState;
+  onHoverChange: (hovered: boolean) => void;
+  onToggleOffHook: () => void;
   children: ReactNode;
 }
 
 export function TelephoneShell({
-  darkMode,
+  mode,
   offHook,
+  hovered,
   authPhase,
   ledState,
-  isSleeping,
-  canSleep,
-  soundEnabled,
-  keypadOpen,
-  isInputFocused,
+  connectionFailed = false,
+  shakeTick,
   reducedMotion,
-  waveEnergyRef,
-  keypadButtonRef,
-  screenSurfaceRef,
   transitioningToDashboard = false,
   enteringFromLogout = false,
-  onToggleHook,
-  onToggleSound,
-  onToggleColorMode,
-  onToggleKeypad,
-  onToggleSleep,
-  onWake,
-  onHandsetDragMotion,
+  keypad,
+  onHoverChange,
+  onToggleOffHook,
   children,
 }: TelephoneShellProps) {
-  const [tilt, setTilt] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
-  const chassisRef = useRef<HTMLDivElement | null>(null);
-  const handsetOffsetRef = useRef<HandsetMotionOffset>({ x: 0, y: 0, rotate: 0 });
+  const [spot, setSpot] = useState({ x: 50, y: 20 });
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const [zoom, setZoom] = useState(1);
 
-  function handleStagePointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    if (
-      e.pointerType === 'touch' ||
-      reducedMotion ||
-      isInputFocused ||
-      isSleeping ||
-      transitioningToDashboard ||
-      !chassisRef.current
-    ) {
-      return;
-    }
-    const rect = chassisRef.current.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const dx = Math.max(-1, Math.min(1, (e.clientX - cx) / Math.max(rect.width / 2, 1)));
-    const dy = Math.max(-1, Math.min(1, (e.clientY - cy) / Math.max(rect.height / 2, 1)));
-    setTilt({
-      rx: Number((-dy * 2.0).toFixed(2)),
-      ry: Number((dx * 3.0).toFixed(2)),
-    });
-  }
-
-  function handleStagePointerLeave() {
-    setTilt({ rx: 0, ry: 0 });
-  }
-
-  const hardwareExitStyle = transitioningToDashboard
-    ? {
-        opacity: 0,
-        scale: reducedMotion ? 1 : 0.965,
+  useLayoutEffect(() => {
+    function updateZoom() {
+      const el = shellRef.current;
+      if (!el || mode !== 'login' || window.innerWidth < 768) {
+        setZoom(1);
+        return;
       }
-    : {
-        opacity: 1,
-        scale: 1,
-      };
+      setZoom(Math.max(0.72, Math.min(1, (window.innerHeight - 100) / (el.offsetHeight + 40))));
+    }
+    updateZoom();
+    window.addEventListener('resize', updateZoom);
+    return () => window.removeEventListener('resize', updateZoom);
+  }, [mode]);
 
-  const hardwareTransition = reducedMotion
-    ? { duration: 0.18 }
-    : transitioningToDashboard
-      ? { duration: 0.36, delay: 0.14, ease: [0.22, 1, 0.36, 1] as const }
-      : { duration: 0.48, ease: [0.22, 1, 0.36, 1] as const };
+  useEffect(() => {
+    if (reducedMotion || transitioningToDashboard) {
+      setSpot({ x: 50, y: 20 });
+    }
+  }, [reducedMotion, transitioningToDashboard]);
+
+  const hardwareOpacity = transitioningToDashboard ? 0 : 1;
+  const hardwareTransition = transitioningToDashboard
+    ? reducedMotion
+      ? { duration: 0.16, ease: 'easeOut' as const }
+      : { duration: 0.35, delay: 0.15, ease: [0.22, 1, 0.36, 1] as const }
+    : enteringFromLogout
+      ? reducedMotion
+        ? { duration: 0.16, ease: 'easeOut' as const }
+        : { duration: 0.36, delay: 0.46, ease: [0.16, 1, 0.3, 1] as const }
+      : { duration: 0.25, ease: 'easeOut' as const };
+
+  const stageAnimate = transitioningToDashboard
+    ? reducedMotion
+      ? { opacity: 0 }
+      : { opacity: [1, 1, 0] }
+    : { opacity: 1 };
+
+  const stageTransition = transitioningToDashboard
+    ? reducedMotion
+      ? { duration: 0.16, ease: 'easeOut' as const }
+      : { duration: 0.92, times: [0, 0.7, 1], ease: 'easeOut' as const }
+    : enteringFromLogout
+      ? { duration: 0.16, ease: 'easeOut' as const }
+      : { duration: 0.2 };
+
+  function handleMouseMove(e: React.MouseEvent<HTMLDivElement>) {
+    if (reducedMotion || transitioningToDashboard) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.round(((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100);
+    const y = Math.round(((e.clientY - rect.top) / Math.max(rect.height, 1)) * 100);
+    setSpot({ x, y });
+  }
 
   return (
-    <div
-      onPointerMove={handleStagePointerMove}
-      onPointerLeave={handleStagePointerLeave}
-      className="voip-login-stage relative min-h-screen w-full flex flex-col items-center justify-center px-3.5 py-6 sm:px-6 sm:py-8 overflow-x-hidden select-none"
+    <motion.div
+      aria-hidden={transitioningToDashboard ? true : undefined}
+      className={`${
+        transitioningToDashboard || enteringFromLogout
+          ? 'fixed inset-0 z-40 pointer-events-none'
+          : 'relative min-h-screen w-full'
+      } overflow-x-hidden flex items-center justify-center px-3 py-4 sm:px-6 sm:py-3`}
+      animate={stageAnimate}
+      transition={stageTransition}
     >
-      {/* Reactive Acoustic Backdrop Waveform */}
-      <motion.div
-        initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
-        animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
-        transition={
-          reducedMotion
-            ? { duration: 0.18 }
-            : { duration: 0.38, delay: transitioningToDashboard ? 0.12 : 0.18 }
-        }
-        className="pointer-events-none fixed inset-0"
+      <AnimatedWaveform
+        offHook={offHook}
+        authPhase={authPhase}
+        reducedMotion={reducedMotion}
+        transitioningToDashboard={transitioningToDashboard}
+        enteringFromLogout={enteringFromLogout}
+      />
+
+      <main
+        aria-label="SMDR Insight IP Phone Login"
+        className="relative z-10 w-full flex flex-col items-center justify-center"
       >
-        <AnimatedWaveform
-          energyRef={waveEnergyRef}
-          offHook={offHook}
-          authPhase={authPhase}
-          isSleeping={isSleeping}
-          darkMode={darkMode}
-          reducedMotion={reducedMotion}
-        />
-      </motion.div>
-
-      {/* Sculptural Matte-Graphite Enterprise IP Desk Phone */}
-      <div
-        ref={chassisRef}
-        style={
-          reducedMotion || isInputFocused || isSleeping || transitioningToDashboard
-            ? undefined
-            : {
-                transform: `perspective(1500px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
-                transition: 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1)',
-              }
-        }
-        className="relative z-10 w-full max-w-[940px] ui-card-enter"
-      >
-        <div className="relative rounded-[28px] sm:rounded-[38px] p-3.5 sm:p-6 md:p-7">
-          {/* Physical Matte-Graphite Phone Chassis Background Layer (fades out cleanly while touchscreen stays anchored) */}
-          <motion.div
-            aria-hidden="true"
-            initial={enteringFromLogout && !reducedMotion ? { opacity: 0, scale: 0.965 } : false}
-            animate={hardwareExitStyle}
-            transition={hardwareTransition}
-            className="voip-chassis pointer-events-none absolute inset-0 rounded-[28px] sm:rounded-[38px]"
-          />
-
-          {/* Top Hardware Bezel Controls & Status LED */}
-          <motion.div
-            initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
-            animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
-            transition={hardwareTransition}
-            className="relative z-30 flex items-center justify-between gap-3 mb-3 md:mb-0 md:absolute md:top-4 md:left-6 md:right-6 pointer-events-none"
-          >
-            <UtilityControls
-              ref={keypadButtonRef}
-              soundEnabled={soundEnabled}
-              onToggleSound={onToggleSound}
-              darkMode={darkMode}
-              onToggleColorMode={onToggleColorMode}
-              keypadOpen={keypadOpen}
-              onToggleKeypad={onToggleKeypad}
-              isSleeping={isSleeping}
-              onToggleSleep={onToggleSleep}
-              canSleep={canSleep}
-              reducedMotion={reducedMotion}
-            />
-
-            <StatusLED state={ledState} reducedMotion={reducedMotion} />
-          </motion.div>
-
-          {/* Mobile Compact Handset Action Strip (< md) */}
-          <motion.div
-            initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
-            animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
-            transition={hardwareTransition}
-            className="relative z-10 flex md:hidden items-center justify-between gap-2 mb-3 px-3 py-2 rounded-2xl bg-black/35 border border-white/[0.08]"
-          >
-            <button
-              type="button"
-              onClick={onToggleHook}
-              aria-pressed={offHook}
-              className="flex items-center gap-2.5 text-xs font-medium text-slate-200 cursor-pointer whitespace-nowrap"
-            >
-              <span
-                className={`w-7 h-7 rounded-full flex items-center justify-center border transition-colors ${
-                  offHook
-                    ? 'bg-teal-500/20 border-teal-400/50 text-teal-300'
-                    : 'bg-white/5 border-white/15 text-slate-300'
-                }`}
-              >
-                {offHook ? <PhoneOff className="w-3.5 h-3.5" /> : <Phone className="w-3.5 h-3.5" />}
-              </span>
-              <span>{offHook ? 'Place handset down' : 'Lift handset'}</span>
-            </button>
-            <span className="text-[11px] font-medium text-slate-400 tracking-wide">
-              {offHook ? 'Off-hook' : 'On cradle'}
-            </span>
-          </motion.div>
-
-          {/* Desktop/Tablet Two-Zone Chassis: Cradle + Handset + Cord | Recessed Touchscreen */}
-          <div className="relative z-10 grid grid-cols-1 md:grid-cols-[192px_minmax(0,1fr)] lg:grid-cols-[208px_minmax(0,1fr)] gap-5 md:gap-6 items-center">
-            {/* Left Hardware Cradle Zone */}
+        <motion.div
+          onMouseMove={handleMouseMove}
+          ref={shellRef}
+          style={{ zoom }}
+          className="relative w-full mx-auto max-w-[900px] md:mt-10"
+          initial={
+            reducedMotion || enteringFromLogout ? false : { opacity: 0, y: 18, scale: 0.985 }
+          }
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.48, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <div className="relative rounded-[22px] p-3 sm:p-4 md:p-5 overflow-visible">
+            {/* Dark Graphite Desk Phone Chassis */}
             <motion.div
-              initial={enteringFromLogout && !reducedMotion ? { opacity: 0, scale: 0.96 } : false}
-              animate={hardwareExitStyle}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-[22px] overflow-hidden"
+              initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+              animate={{ opacity: hardwareOpacity }}
               transition={hardwareTransition}
-              className="hidden md:flex flex-col items-center justify-center pt-7 pb-2"
+              style={{
+                background:
+                  'linear-gradient(172deg, #30353D 0%, #1D2127 16%, #16191E 70%, #0E1014 100%)',
+                boxShadow:
+                  '0 32px 64px -18px rgba(15, 23, 42, 0.45), 0 12px 26px -10px rgba(15, 23, 42, 0.30), inset 0 1px 1px rgba(255, 255, 255, 0.14), inset 0 -2px 4px rgba(0, 0, 0, 0.65)',
+              }}
             >
-              <div className="relative w-[164px] h-[396px] flex items-center justify-center">
-                <TelephoneCradle offHook={offHook} />
-                <div className="absolute inset-0 pointer-events-none">
-                  <TelephoneCord
-                    offsetRef={handsetOffsetRef}
-                    offHook={offHook}
-                    reducedMotion={reducedMotion}
-                  />
-                </div>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <TelephoneHandset
-                    offHook={offHook}
-                    onToggleHook={onToggleHook}
-                    onDragMotion={onHandsetDragMotion}
-                    offsetRef={handsetOffsetRef}
-                    reducedMotion={reducedMotion}
-                  />
-                </div>
+              <div
+                className="pointer-events-none absolute inset-0 transition-opacity duration-300"
+                style={{
+                  background: `radial-gradient(520px circle at ${spot.x}% ${spot.y}%, rgba(255,255,255,0.06), transparent 60%)`,
+                }}
+              />
+              <div className="pointer-events-none absolute inset-[2px] rounded-[20px] border border-white/[0.06]" />
+            </motion.div>
+
+            {/* Top Bar: Mobile Compact Handset + Desktop Top-Right Status LED */}
+            <motion.div
+              className="relative z-20 flex items-center justify-between mb-3 md:mb-0 md:block md:h-4"
+              initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+              animate={{ opacity: hardwareOpacity }}
+              transition={hardwareTransition}
+            >
+              <div className="w-full mr-3 md:hidden">
+                <TelephoneHandset
+                  authPhase={authPhase}
+                  hovered={hovered}
+                  offHook={offHook}
+                  shakeTick={shakeTick}
+                  reducedMotion={reducedMotion}
+                  compact={true}
+                  onHoverChange={onHoverChange}
+                  onToggleOffHook={onToggleOffHook}
+                />
+              </div>
+              <div className="md:absolute md:top-1.5 md:right-7">
+                <StatusLED
+                  state={ledState}
+                  connectionFailed={connectionFailed}
+                  reducedMotion={reducedMotion}
+                />
               </div>
             </motion.div>
 
-            {/* Right Recessed Capacitive Touchscreen */}
-            <div className="md:mt-6">
-              <TouchscreenDisplay
-                darkScreen={darkMode}
-                offHook={offHook}
-                authPhase={authPhase}
-                isSleeping={isSleeping}
-                onWake={onWake}
-                reducedMotion={reducedMotion}
-                screenSurfaceRef={screenSurfaceRef}
-                transitioningToDashboard={transitioningToDashboard}
+            {/* Main Hardware Layout: Left Handset/Cradle + Right Touchscreen & Keypad */}
+            <div className="relative z-10 flex flex-col md:flex-row items-stretch gap-3 md:pt-1">
+              <motion.div
+                className="hidden md:block relative w-[164px] lg:w-[176px] shrink-0 -mt-[76px] z-20"
+                initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+                animate={{ opacity: hardwareOpacity }}
+                transition={hardwareTransition}
               >
-                {children}
-              </TouchscreenDisplay>
+                <TelephoneCradle
+                  hovered={hovered}
+                  offHook={offHook}
+                  reducedMotion={reducedMotion}
+                >
+                  <TelephoneHandset
+                    authPhase={authPhase}
+                    hovered={hovered}
+                    offHook={offHook}
+                    shakeTick={shakeTick}
+                    reducedMotion={reducedMotion}
+                    onHoverChange={onHoverChange}
+                    onToggleOffHook={onToggleOffHook}
+                  />
+                </TelephoneCradle>
+              </motion.div>
+
+              <div className="flex-1 min-w-0 flex flex-col gap-3">
+                <div className="flex">{children}</div>
+                {mode === 'login' && (
+                  <motion.div
+                    className="hidden md:block"
+                    initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+                    animate={{ opacity: hardwareOpacity }}
+                    transition={hardwareTransition}
+                  >
+                    <TelephoneKeypad
+                      muted={keypad.muted}
+                      held={keypad.held}
+                      speaker={offHook}
+                      onDigit={keypad.pressDigit}
+                      onKey={keypad.pressKey}
+                    />
+                  </motion.div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      </div>
+        </motion.div>
 
-      {/* Subtle Grounded Attribution Under Studio Hardware */}
-      <motion.div
-        initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
-        animate={{ opacity: transitioningToDashboard ? 0 : 1 }}
-        transition={hardwareTransition}
-        className="relative z-10 mt-8 md:mt-14 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400"
-      >
-        <span>Mitel MiVoice Business Call Accounting</span>
-        <span aria-hidden="true" className="hidden md:inline">
-          ·
-        </span>
-        <button
-          type="button"
-          onClick={onToggleHook}
-          className="hidden md:inline hover:text-[#008F8C] dark:hover:text-[#14B8A6] transition-colors cursor-pointer"
+        <motion.p
+          initial={enteringFromLogout ? { opacity: 0 } : false}
+          animate={{ opacity: hardwareOpacity }}
+          transition={hardwareTransition}
+          className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
         >
-          {offHook ? 'Place handset on cradle' : 'Lift handset'}
-        </button>
-      </motion.div>
-    </div>
+          Developed by{' '}
+          <a
+            href="https://elmertech.work"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-2 hover:text-[var(--dashboard-accent)]"
+          >
+            elmertech.work
+          </a>
+        </motion.p>
+      </main>
+    </motion.div>
   );
 }

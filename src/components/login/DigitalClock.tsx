@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   formatEnterpriseClock,
   readPreferredClockFormat,
@@ -8,116 +8,112 @@ import {
 } from '../../lib/clock.ts';
 
 interface DigitalClockProps {
-  darkScreen: boolean;
   reducedMotion: boolean;
 }
 
-export function DigitalClock({ darkScreen, reducedMotion }: DigitalClockProps) {
+function msUntilNextMinute(now: Date): number {
+  const ms = (60 - now.getSeconds()) * 1000 - now.getMilliseconds() + 30;
+  return Math.max(250, Math.min(60500, ms));
+}
+
+export const DigitalClock = memo(function DigitalClock({ reducedMotion }: DigitalClockProps) {
   const [now, setNow] = useState(() => new Date());
   const [hourFormat, setHourFormat] = useState<ClockHourFormat>(() => readPreferredClockFormat());
 
   useEffect(() => {
-    let intervalId: ReturnType<typeof setInterval> | null = null;
+    let timerId: number | null = null;
+    let mounted = true;
 
-    // Align updates to the exact second boundary so minute ticks happen right on time
-    const msUntilNextSecond = 1000 - (Date.now() % 1000);
-    const alignTimer = setTimeout(() => {
+    const schedule = () => {
+      if (!mounted) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      const cur = new Date();
+      timerId = window.setTimeout(() => {
+        if (mounted) {
+          setNow(new Date());
+          schedule();
+        }
+      }, msUntilNextMinute(cur));
+    };
+
+    const resync = () => {
+      if (!mounted || (typeof document !== 'undefined' && document.hidden)) return;
       setNow(new Date());
-      intervalId = setInterval(() => {
-        setNow(new Date());
-      }, 1000);
-    }, msUntilNextSecond);
+      schedule();
+    };
+
+    schedule();
+    document.addEventListener('visibilitychange', resync);
+    window.addEventListener('focus', resync);
+    window.addEventListener('pageshow', resync);
 
     return () => {
-      clearTimeout(alignTimer);
-      if (intervalId) clearInterval(intervalId);
+      mounted = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', resync);
+      window.removeEventListener('focus', resync);
+      window.removeEventListener('pageshow', resync);
     };
   }, []);
 
-  function toggleHourFormat() {
-    setHourFormat((prev) => {
-      const next: ClockHourFormat = prev === '12h' ? '24h' : '12h';
-      savePreferredClockFormat(next);
-      return next;
-    });
+  const formatted = useMemo(() => formatEnterpriseClock(now, hourFormat), [now, hourFormat]);
+
+  function handleToggleFormat() {
+    const next: ClockHourFormat = hourFormat === '12h' ? '24h' : '12h';
+    setHourFormat(next);
+    savePreferredClockFormat(next);
   }
 
-  const { timeDigits, dayPeriod, dateLabel } = formatEnterpriseClock(now, hourFormat);
-  const chars = Array.from(timeDigits);
-
   return (
-    <div className="flex flex-col items-end text-right select-none shrink-0">
-      <div className="inline-flex items-baseline justify-end gap-1.5">
-        <button
-          type="button"
-          onClick={toggleHourFormat}
-          aria-label={`Local time ${timeDigits}${dayPeriod ? ` ${dayPeriod}` : ''}. Click to switch to ${
-            hourFormat === '12h' ? '24-hour' : '12-hour'
-          } format`}
-          title={`Switch to ${hourFormat === '12h' ? '24-hour' : '12-hour'} clock`}
-          className={`group inline-flex items-baseline gap-1 rounded-lg px-1.5 py-0.5 -mr-1.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#008F8C] ${
-            darkScreen
-              ? 'hover:bg-slate-800/75 text-slate-100'
-              : 'hover:bg-slate-100/80 text-[#102033]'
-          }`}
-        >
-          <span
-            className="font-display text-lg sm:text-[22px] font-bold tracking-tight tabular-nums leading-none inline-flex items-baseline"
-            aria-live="off"
-          >
-            {chars.map((char, idx) => {
-              const isColon = char === ':';
-              if (reducedMotion || isColon) {
-                return (
-                  <span
-                    key={`${idx}-${isColon ? 'colon' : 'static'}`}
-                    className={isColon ? 'px-[0.5px] opacity-80' : 'inline-block min-w-[0.56em] text-center'}
-                  >
-                    {char}
-                  </span>
-                );
-              }
-              return (
-                <span
-                  key={idx}
-                  className="relative inline-flex justify-center min-w-[0.56em] overflow-hidden"
-                >
-                  <AnimatePresence mode="popLayout" initial={false}>
-                    <motion.span
-                      key={char}
-                      initial={{ y: 5, opacity: 0 }}
-                      animate={{ y: 0, opacity: 1 }}
-                      exit={{ y: -5, opacity: 0 }}
-                      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                      className="inline-block"
-                    >
-                      {char}
-                    </motion.span>
-                  </AnimatePresence>
-                </span>
-              );
-            })}
-          </span>
+    <div
+      className="flex flex-col items-center gap-1 shrink-0 select-none"
+      aria-live="off"
+      aria-atomic="false"
+    >
+      <span className="order-last text-[12px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
+        {formatted.dateLabel}
+      </span>
 
-          {dayPeriod && (
-            <span
-              className={`text-[11px] font-semibold tracking-wide uppercase ${
-                darkScreen ? 'text-teal-300/90' : 'text-[#008F8C]'
-              }`}
-            >
-              {dayPeriod}
+      <div className="flex items-baseline justify-end gap-1.5">
+        <time
+          dateTime={now.toISOString()}
+          className="inline-flex items-baseline gap-1 font-display tabular-nums tracking-tight text-slate-900 dark:text-slate-100"
+        >
+          {reducedMotion ? (
+            <span className="text-[30px] md:text-[40px] font-semibold leading-none">
+              {formatted.timeDigits}
+            </span>
+          ) : (
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.span
+                key={formatted.timeDigits}
+                initial={{ opacity: 0.45, y: 2 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -2 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                className="text-[30px] md:text-[40px] font-semibold leading-none"
+              >
+                {formatted.timeDigits}
+              </motion.span>
+            </AnimatePresence>
+          )}
+          {formatted.dayPeriod && (
+            <span className="text-[11px] font-semibold tracking-wide text-slate-600 dark:text-slate-300 leading-none">
+              {formatted.dayPeriod}
             </span>
           )}
+        </time>
+
+        <button
+          type="button"
+          onClick={handleToggleFormat}
+          aria-label={`Switch to ${hourFormat === '12h' ? '24-hour' : '12-hour'} clock format`}
+          title={`Clock format: ${hourFormat === '12h' ? '12-hour' : '24-hour'} (click to switch)`}
+          className="text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer whitespace-nowrap shrink-0 px-1 py-0.5 rounded focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+        >
+          {hourFormat === '12h' ? '12H' : '24H'}
         </button>
       </div>
-
-      <p
-        className={`mt-0.5 text-[11px] font-medium tracking-tight leading-tight ${
-          darkScreen ? 'text-slate-400' : 'text-slate-500'
-        }`}
-      >
-        {dateLabel}
-      </p>
     </div>
   );
-}
+});

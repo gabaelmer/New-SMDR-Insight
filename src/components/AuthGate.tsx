@@ -1,22 +1,14 @@
-import { ArrowLeft, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useIdleDetection } from '../hooks/useIdleDetection.ts';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useReducedMotion } from '../hooks/useReducedMotion.ts';
 import { useTelephoneAudio } from '../hooks/useTelephoneAudio.ts';
 import { useTelephoneState, type AuthSequencePhase } from '../hooks/useTelephoneState.ts';
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
-import { LoginForm } from './login/LoginForm.tsx';
+import { LoginForm, type AreaCodeOption } from './login/LoginForm.tsx';
 import type { ScreenRectSnapshot } from './login/LoginDashboardTransition.tsx';
-import { TelephoneKeypad } from './login/TelephoneKeypad.tsx';
+import { usePhysicalKeypad } from './login/TelephoneKeypad.tsx';
 import { TelephoneShell } from './login/TelephoneShell.tsx';
-
-interface AreaCodeOption {
-  area_code: string;
-  area_name: string;
-  region?: string;
-  subscriber_length: number;
-}
+import { TouchscreenDisplay } from './login/TouchscreenDisplay.tsx';
 
 const FALLBACK_PH_AREA_CODES: AreaCodeOption[] = [
   { area_code: '02', area_name: 'Metro Manila / NCR, Rizal, Bacoor, San Pedro', subscriber_length: 8 },
@@ -109,6 +101,9 @@ function inferAreaCodeFromLocation(location: string): string | null {
 
 function readRememberedUsername(): { username: string; remembered: boolean } {
   try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { username: '', remembered: false };
+    }
     const saved = window.localStorage.getItem(REMEMBERED_USERNAME_KEY);
     if (saved && saved.trim().length > 0) {
       return { username: saved.trim(), remembered: true };
@@ -119,18 +114,53 @@ function readRememberedUsername(): { username: string; remembered: boolean } {
   return { username: '', remembered: false };
 }
 
-function formatAuthError(err: unknown): string {
-  if (err instanceof TypeError) {
-    return 'Unable to connect to the server. Please try again.';
-  }
-  if (err instanceof Error) {
-    const msg = err.message.trim();
-    if (!msg || /failed to fetch|networkerror|load failed|network request failed/i.test(msg)) {
-      return 'Unable to connect to the server. Please try again.';
+function saveRememberedUsername(username: string, remembered: boolean): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (remembered && username.trim()) {
+      window.localStorage.setItem(REMEMBERED_USERNAME_KEY, username.trim());
+    } else {
+      window.localStorage.removeItem(REMEMBERED_USERNAME_KEY);
     }
-    return msg;
+  } catch {
+    // Ignore storage errors
   }
-  return 'Authentication failed.';
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'TypeError') return true;
+  const msg = err.message.toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('unable to connect') ||
+    msg.includes('request failed (502)') ||
+    msg.includes('request failed (503)') ||
+    msg.includes('request failed (504)')
+  );
+}
+
+function measureScreenRect(el: HTMLDivElement | null): ScreenRectSnapshot | null {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  try {
+    const rect = el.getBoundingClientRect();
+    if (
+      !Number.isFinite(rect.top) ||
+      !Number.isFinite(rect.left) ||
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return null;
+    }
+    return { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
+  } catch {
+    return null;
+  }
 }
 
 export interface AuthGateProps {
@@ -154,10 +184,9 @@ export interface AuthGateProps {
   ) => void;
 }
 
-type ScreenView = 'login' | 'bootstrap' | 'forgot' | 'dialer';
-
 export function AuthGate({
   needsBootstrap,
+  envPasscodeActive = false,
   enterpriseName = '',
   defaultPbxLocation,
   defaultPbxHomeAreaCode,
@@ -171,17 +200,21 @@ export function AuthGate({
   onToggleColorMode,
   onAuthenticated,
 }: AuthGateProps) {
-  const availableAreaCodes = areaCodes && areaCodes.length > 0 ? areaCodes : FALLBACK_PH_AREA_CODES;
+  const availableAreaCodes =
+    areaCodes && areaCodes.length > 0 ? areaCodes : FALLBACK_PH_AREA_CODES;
   const initialRemembered = readRememberedUsername();
 
-  const [screenView, setScreenView] = useState<ScreenView>(needsBootstrap ? 'bootstrap' : 'login');
-  const [bootstrapStep, setBootstrapStep] = useState<1 | 2>(1);
-
+  const [mode, setMode] = useState<'login' | 'bootstrap'>(needsBootstrap ? 'bootstrap' : 'login');
   const [username, setUsername] = useState(initialRemembered.username);
   const [rememberMe, setRememberMe] = useState(initialRemembered.remembered);
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [capsLockOn, setCapsLockOn] = useState(false);
 
-  // First-time commissioning wizard state (only active when needsBootstrap === true)
+  // Commissioning wizard fields
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [entName, setEntName] = useState(needsBootstrap ? '' : enterpriseName);
@@ -191,39 +224,56 @@ export function AuthGate({
   const [pbxIpAddress, setPbxIpAddress] = useState(defaultPbxIpAddress || '192.168.10.10');
   const [pbxSmdrPort, setPbxSmdrPort] = useState(String(defaultPbxSmdrPort || 1752));
   const [clearSampleCalls, setClearSampleCalls] = useState(false);
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showBootstrapPassword, setShowBootstrapPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
+  // Hardware & Auth feedback state
   const [error, setError] = useState('');
+  const [connectionFailed, setConnectionFailed] = useState(false);
   const [shakeKey, setShakeKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [authPhase, setAuthPhase] = useState<AuthSequencePhase>('idle');
-
   const [offHook, setOffHook] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
+  const [activityTick, setActivityTick] = useState(0);
 
-  const keypadButtonRef = useRef<HTMLButtonElement | null>(null);
-  const screenSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const touchscreenRef = useRef<HTMLDivElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const usernameInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const submittingRef = useRef(false);
   const errorResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reducedMotion = useReducedMotion();
   const audio = useTelephoneAudio();
 
-  const hasEnteredCredentials =
-    username.trim().length > 0 || password.length > 0 || submitting || authPhase === 'authenticating';
-
-  // Optional Display Sleep Mode (auto-idle disabled by default; manual standby available when fields are empty)
-  const { isSleeping, wake, triggerSleep } = useIdleDetection({
-    enabled: false,
-    suppressed: hasEnteredCredentials || isInputFocused || screenView === 'bootstrap',
-  });
-
-  const { ledState, waveEnergyRef, pulseInteraction } = useTelephoneState({
+  const { ledState, pulseInteraction } = useTelephoneState({
     offHook,
-    isSleeping,
+    isSleeping: false,
     authPhase,
   });
+
+  useEffect(() => {
+    if (
+      mode === 'login' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(pointer: fine)').matches
+    ) {
+      (initialRemembered.remembered ? passwordInputRef : usernameInputRef).current?.focus({
+        preventScroll: true,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    setForgotOpen(false);
+  }, [mode]);
+
+  useEffect(() => {
+    if (offHook) {
+      usernameInputRef.current?.focus();
+    }
+  }, [offHook]);
 
   useEffect(() => {
     return () => {
@@ -231,101 +281,76 @@ export function AuthGate({
     };
   }, []);
 
-  function triggerErrorFeedback(message: string) {
-    setError(message);
-    setAuthPhase('error');
-    setShakeKey((k) => k + 1);
-    audio.playAuthError();
-    if (errorResetTimerRef.current) clearTimeout(errorResetTimerRef.current);
-    errorResetTimerRef.current = setTimeout(() => {
-      setAuthPhase((cur) => (cur === 'error' ? 'idle' : cur));
-    }, 1500);
-  }
-
-  function handleToggleHook() {
-    const next = !offHook;
-    setOffHook(next);
-    if (isSleeping) wake();
-    pulseInteraction(0.65);
-    if (next) {
-      audio.playPickup();
-    } else {
-      audio.playReturn();
-    }
-  }
-
-  function handleToggleKeypad() {
-    if (isSleeping) wake();
-    audio.playTouchClick();
-    pulseInteraction(0.45);
+  const clearErrorState = useCallback(() => {
     setError('');
-    setScreenView((prev) => (prev === 'dialer' ? (needsBootstrap ? 'bootstrap' : 'login') : 'dialer'));
-  }
+    setConnectionFailed(false);
+    setAuthPhase((cur) => (cur === 'error' ? 'idle' : cur));
+  }, []);
 
-  function handleCloseKeypad() {
-    audio.playTouchClick();
-    setScreenView(needsBootstrap ? 'bootstrap' : 'login');
-    requestAnimationFrame(() => {
-      keypadButtonRef.current?.focus();
+  const triggerError = useCallback(
+    (message: string, isConnFailure = false) => {
+      setError(message);
+      setConnectionFailed(isConnFailure);
+      setAuthPhase('error');
+      setShakeKey((k) => k + 1);
+      audio.playAuthError();
+      if (errorResetTimerRef.current) clearTimeout(errorResetTimerRef.current);
+      if (!isConnFailure) {
+        errorResetTimerRef.current = setTimeout(() => {
+          setAuthPhase((cur) => (cur === 'error' ? 'idle' : cur));
+        }, 1800);
+      }
+    },
+    [audio]
+  );
+
+  const handleToggleOffHook = useCallback(() => {
+    setOffHook((prev) => {
+      const next = !prev;
+      if (next) {
+        audio.playPickup();
+      } else {
+        audio.playReturn();
+      }
+      return next;
     });
-  }
+    pulseInteraction(0.65);
+  }, [audio, pulseInteraction]);
 
-  function handleToggleSleep() {
-    audio.playTouchClick();
-    if (isSleeping) {
-      wake();
-    } else if (!hasEnteredCredentials) {
-      triggerSleep();
-    }
-  }
+  const keypad = usePhysicalKeypad({
+    offHook,
+    soundEnabled: audio.soundEnabled,
+    onToggleOffHook: handleToggleOffHook,
+    onInteraction: pulseInteraction,
+  });
 
-  function handleAdvanceBootstrapStep() {
-    setError('');
-    if (!entName.trim() || entName.trim().length < 2) {
-      triggerErrorFeedback('Please enter your company or organization name.');
-      return;
-    }
-    if (!pbxLocation.trim() || pbxLocation.trim().length < 2) {
-      triggerErrorFeedback('Please enter the primary MiVoice Business site location.');
-      return;
-    }
-    if (!pbxIpAddress.trim() || pbxIpAddress.trim().length < 3) {
-      triggerErrorFeedback('Please enter a valid MiVoice Business IP address or hostname.');
-      return;
-    }
-    const parsedPort = Number(pbxSmdrPort);
-    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      triggerErrorFeedback('SMDR port must be between 1 and 65535.');
-      return;
-    }
-    pulseInteraction(0.45);
-    setBootstrapStep(2);
-  }
+  const handleActivity = useCallback(() => {
+    setActivityTick((t) => t + 1);
+    pulseInteraction(0.18);
+  }, [pulseInteraction]);
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (submitting || authPhase === 'success') return;
-
-    setError('');
+  const executeAuthSubmit = useCallback(async () => {
+    if (submittingRef.current || authPhase === 'success') return;
+    clearErrorState();
     if (errorResetTimerRef.current) clearTimeout(errorResetTimerRef.current);
-    pulseInteraction(0.6);
 
-    if (screenView === 'bootstrap') {
+    if (mode === 'bootstrap') {
       if (password !== confirmPassword) {
-        triggerErrorFeedback('Passwords do not match.');
+        triggerError('Passwords do not match.');
         return;
       }
       if (password.length < 8) {
-        triggerErrorFeedback('Password must be at least 8 characters.');
+        triggerError('Password must be at least 8 characters.');
         return;
       }
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setAuthPhase('authenticating');
 
     try {
-      if (screenView === 'bootstrap') {
+      if (mode === 'bootstrap') {
         const res = await apiFetch<{ token: string; user: SessionUser; enterpriseName?: string }>(
           '/api/v1/auth/bootstrap',
           {
@@ -344,526 +369,207 @@ export function AuthGate({
             }),
           }
         );
-        const rect = screenSurfaceRef.current?.getBoundingClientRect();
-        const screenRect: ScreenRectSnapshot | null =
-          rect && rect.width > 0 && rect.height > 0
-            ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
-            : null;
+        const screenRect = measureScreenRect(touchscreenRef.current);
         setAuthToken(res.token);
         setAuthPhase('success');
         audio.playAuthSuccess();
         onAuthenticated(res.user, res.enterpriseName ?? entName, screenRect);
       } else {
+        saveRememberedUsername(username, rememberMe);
         const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/login', {
           method: 'POST',
           body: JSON.stringify({ username, password, rememberMe }),
         });
-        try {
-          if (rememberMe && username.trim()) {
-            window.localStorage.setItem(REMEMBERED_USERNAME_KEY, username.trim());
-          } else {
-            window.localStorage.removeItem(REMEMBERED_USERNAME_KEY);
-          }
-        } catch {
-          // Ignore storage errors
-        }
-        const rect = screenSurfaceRef.current?.getBoundingClientRect();
-        const screenRect: ScreenRectSnapshot | null =
-          rect && rect.width > 0 && rect.height > 0
-            ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
-            : null;
+        const screenRect = measureScreenRect(touchscreenRef.current);
         setAuthToken(res.token);
         setAuthPhase('success');
         audio.playAuthSuccess();
         onAuthenticated(res.user, undefined, screenRect);
       }
     } catch (err) {
-      triggerErrorFeedback(formatAuthError(err));
+      submittingRef.current = false;
+      if (isNetworkFailure(err)) {
+        triggerError('Unable to connect to the server. Please try again.', true);
+      } else {
+        const fallback = mode === 'bootstrap' ? 'Setup failed.' : 'Invalid credentials.';
+        const msg = err instanceof Error && err.message.trim() ? err.message.trim() : fallback;
+        triggerError(msg, false);
+      }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
+  }, [
+    authPhase,
+    clearErrorState,
+    mode,
+    password,
+    confirmPassword,
+    triggerError,
+    username,
+    fullName,
+    email,
+    entName,
+    pbxLocation,
+    pbxHomeAreaCode,
+    pbxIpAddress,
+    pbxSmdrPort,
+    clearSampleCalls,
+    rememberMe,
+    audio,
+    onAuthenticated,
+  ]);
+
+  function handleFormSubmit(e: FormEvent) {
+    e.preventDefault();
+    void executeAuthSubmit();
   }
 
-  const bootstrapInputClass = darkMode
-    ? 'w-full px-3 py-2 text-xs text-slate-100 bg-slate-900/90 border border-slate-700 rounded-xl focus:outline-none focus:border-[#14B8A6]'
-    : 'w-full px-3 py-2 text-xs text-[#102033] bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#008F8C]';
+  function handleSoftkeyClear() {
+    setUsername('');
+    setPassword('');
+    setConfirmPassword('');
+    clearErrorState();
+    audio.playTouchClick();
+    usernameInputRef.current?.focus();
+  }
 
-  const bootstrapLabelClass = darkMode
-    ? 'block text-xs font-medium text-slate-300 mb-1'
-    : 'block text-xs font-medium text-slate-700 mb-1';
+  function handleSoftkeyHelp() {
+    audio.playTouchClick();
+    setForgotOpen((prev) => !prev);
+  }
+
+  function handleSoftkeyTogglePassword() {
+    audio.playTouchClick();
+    setShowPassword((prev) => !prev);
+  }
 
   return (
     <TelephoneShell
-      darkMode={darkMode}
+      mode={mode}
       offHook={offHook}
+      hovered={hovered}
       authPhase={transitioningToDashboard ? 'success' : authPhase}
       ledState={transitioningToDashboard ? 'success' : ledState}
-      isSleeping={isSleeping}
-      canSleep={!hasEnteredCredentials && screenView !== 'bootstrap'}
-      soundEnabled={audio.soundEnabled}
-      keypadOpen={screenView === 'dialer'}
-      isInputFocused={isInputFocused}
+      connectionFailed={connectionFailed}
+      shakeTick={shakeKey}
       reducedMotion={reducedMotion}
-      waveEnergyRef={waveEnergyRef}
-      keypadButtonRef={keypadButtonRef}
-      screenSurfaceRef={screenSurfaceRef}
       transitioningToDashboard={transitioningToDashboard}
       enteringFromLogout={enteringFromLogout}
-      onToggleHook={handleToggleHook}
-      onToggleSound={audio.toggleSound}
-      onToggleColorMode={
-        onToggleColorMode
-          ? () => {
-              audio.playTouchClick();
-              onToggleColorMode();
-            }
-          : undefined
-      }
-      onToggleKeypad={handleToggleKeypad}
-      onToggleSleep={handleToggleSleep}
-      onWake={wake}
-      onHandsetDragMotion={() => pulseInteraction(0.28)}
+      keypad={keypad}
+      onHoverChange={setHovered}
+      onToggleOffHook={handleToggleOffHook}
     >
-      {/* VIEW 1: STANDARD SIGN IN */}
-      {screenView === 'login' && (
+      <TouchscreenDisplay
+        mode={mode}
+        authPhase={transitioningToDashboard ? 'success' : authPhase}
+        connectionFailed={connectionFailed}
+        offHook={offHook}
+        isInputFocused={isInputFocused}
+        activityTick={activityTick}
+        shakeTick={shakeKey}
+        submitting={submitting}
+        showPassword={showPassword}
+        soundEnabled={audio.soundEnabled}
+        darkMode={darkMode}
+        keyStatus={keypad.status}
+        reducedMotion={reducedMotion}
+        touchscreenRef={touchscreenRef}
+        transitioningToDashboard={transitioningToDashboard}
+        enteringFromLogout={enteringFromLogout}
+        onToggleSound={audio.toggleSound}
+        onToggleColorMode={
+          onToggleColorMode
+            ? () => {
+                audio.playTouchClick();
+                onToggleColorMode();
+              }
+            : undefined
+        }
+        onSoftkeySubmit={() => formRef.current?.requestSubmit()}
+        onSoftkeyTogglePassword={handleSoftkeyTogglePassword}
+        onSoftkeyClear={handleSoftkeyClear}
+        onSoftkeyHelp={handleSoftkeyHelp}
+      >
         <LoginForm
+          mode={mode}
+          needsBootstrap={needsBootstrap}
+          envPasscodeActive={envPasscodeActive}
+          enterpriseName={enterpriseName}
+          sessionNotice={sessionNotice}
+          availableAreaCodes={availableAreaCodes}
           username={username}
           password={password}
+          confirmPassword={confirmPassword}
           rememberMe={rememberMe}
-          darkScreen={darkMode}
-          reducedMotion={reducedMotion}
-          authPhase={authPhase}
+          showPassword={showPassword}
+          showConfirmPassword={showConfirmPassword}
+          forgotOpen={forgotOpen}
+          capsLockOn={capsLockOn}
+          fullName={fullName}
+          email={email}
+          entName={entName}
+          pbxLocation={pbxLocation}
+          pbxHomeAreaCode={pbxHomeAreaCode}
+          pbxIpAddress={pbxIpAddress}
+          pbxSmdrPort={pbxSmdrPort}
+          clearSampleCalls={clearSampleCalls}
+          authPhase={transitioningToDashboard ? 'success' : authPhase}
           submitting={submitting}
           error={error}
-          shakeKey={shakeKey}
-          sessionNotice={sessionNotice}
-          needsBootstrap={needsBootstrap}
+          connectionFailed={connectionFailed}
+          reducedMotion={reducedMotion}
+          formRef={formRef}
+          usernameInputRef={usernameInputRef}
+          passwordInputRef={passwordInputRef}
+          onModeChange={(nextMode) => {
+            clearErrorState();
+            setMode(nextMode);
+          }}
           onUsernameChange={(val) => {
+            clearErrorState();
             setUsername(val);
-            if (error) setError('');
-            pulseInteraction(0.16);
           }}
           onPasswordChange={(val) => {
-            // Strictly silent on password input (no DTMF/audio cues)
+            clearErrorState();
             setPassword(val);
-            if (error) setError('');
-            pulseInteraction(0.16);
+          }}
+          onConfirmPasswordChange={(val) => {
+            clearErrorState();
+            setConfirmPassword(val);
           }}
           onRememberMeChange={(checked) => {
             audio.playTouchClick();
             setRememberMe(checked);
-            pulseInteraction(0.2);
+            saveRememberedUsername(username, checked);
           }}
+          onToggleShowPassword={() => setShowPassword((prev) => !prev)}
+          onToggleShowConfirmPassword={() => setShowConfirmPassword((prev) => !prev)}
+          onToggleForgot={() => setForgotOpen((prev) => !prev)}
+          onCapsLockChange={setCapsLockOn}
+          onFullNameChange={setFullName}
+          onEmailChange={setEmail}
+          onEntNameChange={setEntName}
+          onPbxLocationChange={(val) => {
+            setPbxLocation(val);
+            if (!areaCodeTouched) {
+              const inferred = inferAreaCodeFromLocation(val);
+              if (inferred) setPbxHomeAreaCode(inferred);
+            }
+          }}
+          onPbxHomeAreaCodeChange={(val) => {
+            setAreaCodeTouched(true);
+            setPbxHomeAreaCode(val);
+          }}
+          onPbxIpAddressChange={setPbxIpAddress}
+          onPbxSmdrPortChange={setPbxSmdrPort}
+          onClearSampleCallsChange={setClearSampleCalls}
           onInputFocusChange={setIsInputFocused}
-          onOpenForgot={() => {
-            audio.playTouchClick();
-            setError('');
-            pulseInteraction(0.35);
-            setScreenView('forgot');
-          }}
-          onOpenBootstrap={
-            needsBootstrap
-              ? () => {
-                  audio.playTouchClick();
-                  setError('');
-                  setScreenView('bootstrap');
-                }
-              : undefined
-          }
-          onSubmit={handleSubmit}
+          onActivity={handleActivity}
+          onRetry={() => void executeAuthSubmit()}
+          onSubmit={handleFormSubmit}
         />
-      )}
-
-      {/* VIEW 2: CREDENTIAL RECOVERY (NO SENSITIVE SERVER DETAILS) */}
-      {screenView === 'forgot' && (
-        <div className="ui-view-enter space-y-4">
-          <div className="flex items-center gap-2">
-            <KeyRound className={`w-5 h-5 ${darkMode ? 'text-[#14B8A6]' : 'text-[#008F8C]'}`} />
-            <h1
-              className={`font-display text-xl font-bold ${
-                darkMode ? 'text-slate-100' : 'text-[#102033]'
-              }`}
-            >
-              Password Assistance
-            </h1>
-          </div>
-
-          <p
-            className={`text-xs leading-relaxed ${
-              darkMode ? 'text-slate-300' : 'text-slate-600'
-            }`}
-          >
-            SMDR Insight manages user accounts locally on your organization&apos;s appliance and does not send password reset links over external networks.
-          </p>
-
-          <div
-            className={`space-y-2 rounded-xl border p-3.5 text-xs ${
-              darkMode
-                ? 'bg-slate-900/75 border-slate-700/80 text-slate-300'
-                : 'bg-slate-50 border-slate-200 text-slate-700'
-            }`}
-          >
-            <p className={`font-semibold ${darkMode ? 'text-slate-100' : 'text-[#102033]'}`}>
-              Need access restored?
-            </p>
-            <p className="leading-relaxed">
-              Contact your designated System Administrator or IT helpdesk to reset your account credentials.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              audio.playTouchClick();
-              setScreenView('login');
-            }}
-            className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              darkMode
-                ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700'
-                : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-            }`}
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back to sign in</span>
-          </button>
-        </div>
-      )}
-
-      {/* VIEW 3: INTERACTIVE TELEPHONE KEYPAD */}
-      {screenView === 'dialer' && (
-        <TelephoneKeypad
-          darkScreen={darkMode}
-          reducedMotion={reducedMotion}
-          onDigitPress={(digit) => {
-            audio.playDtmf(digit);
-            pulseInteraction(0.55);
-          }}
-          onApplyToUsername={(digits) => {
-            setUsername(digits);
-            setError('');
-          }}
-          onClose={handleCloseKeypad}
-        />
-      )}
-
-      {/* VIEW 4: FIRST-TIME COMMISSIONING WIZARD (ONLY ON UNCOMMISSIONED INSTALL) */}
-      {screenView === 'bootstrap' && (
-        <div className="ui-view-enter">
-          <div className="flex items-start justify-between gap-2 mb-3">
-            <div>
-              <div
-                className={`flex items-center gap-1.5 text-xs font-semibold ${
-                  darkMode ? 'text-[#14B8A6]' : 'text-[#008F8C]'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>First-Time Commissioning</span>
-              </div>
-              <h1
-                className={`font-display text-xl font-bold mt-0.5 ${
-                  darkMode ? 'text-slate-100' : 'text-[#102033]'
-                }`}
-              >
-                {bootstrapStep === 1 ? 'Site & MiVoice Business' : 'Super Administrator'}
-              </h1>
-            </div>
-            <span
-              className={`text-xs font-medium tabular-nums shrink-0 pt-0.5 ${
-                darkMode ? 'text-slate-400' : 'text-slate-500'
-              }`}
-            >
-              Step {bootstrapStep} of 2
-            </span>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-3">
-            {bootstrapStep === 1 ? (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className={bootstrapLabelClass}>Company Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={entName}
-                      onFocus={() => setIsInputFocused(true)}
-                      onBlur={() => setIsInputFocused(false)}
-                      onChange={(e) => {
-                        setEntName(e.target.value);
-                        pulseInteraction(0.15);
-                      }}
-                      placeholder="Acme Holdings Corp."
-                      className={bootstrapInputClass}
-                    />
-                  </div>
-                  <div>
-                    <label className={bootstrapLabelClass}>PBX Site Location</label>
-                    <input
-                      type="text"
-                      required
-                      value={pbxLocation}
-                      onFocus={() => setIsInputFocused(true)}
-                      onBlur={() => setIsInputFocused(false)}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPbxLocation(val);
-                        pulseInteraction(0.15);
-                        if (!areaCodeTouched) {
-                          const inferred = inferAreaCodeFromLocation(val);
-                          if (inferred) setPbxHomeAreaCode(inferred);
-                        }
-                      }}
-                      placeholder="Manila HQ"
-                      className={bootstrapInputClass}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className={bootstrapLabelClass}>PH Home Area Code (Local vs. NDD)</label>
-                  <select
-                    value={pbxHomeAreaCode}
-                    onChange={(e) => {
-                      setAreaCodeTouched(true);
-                      setPbxHomeAreaCode(e.target.value);
-                    }}
-                    className={bootstrapInputClass}
-                  >
-                    {availableAreaCodes.map((a) => (
-                      <option key={a.area_code} value={a.area_code}>
-                        {a.area_code} — {a.area_name} ({a.subscriber_length}-digit)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div className="col-span-2">
-                    <label className={bootstrapLabelClass}>MiVoice Business IP</label>
-                    <input
-                      type="text"
-                      required
-                      value={pbxIpAddress}
-                      onFocus={() => setIsInputFocused(true)}
-                      onBlur={() => setIsInputFocused(false)}
-                      onChange={(e) => setPbxIpAddress(e.target.value)}
-                      placeholder="192.168.10.10"
-                      className={`${bootstrapInputClass} font-mono`}
-                    />
-                  </div>
-                  <div>
-                    <label className={bootstrapLabelClass}>SMDR Port</label>
-                    <input
-                      type="number"
-                      required
-                      min={1}
-                      max={65535}
-                      value={pbxSmdrPort}
-                      onFocus={() => setIsInputFocused(true)}
-                      onBlur={() => setIsInputFocused(false)}
-                      onChange={(e) => setPbxSmdrPort(e.target.value)}
-                      className={`${bootstrapInputClass} font-mono tabular-nums`}
-                    />
-                  </div>
-                </div>
-
-                <label
-                  className={`flex items-start gap-2 text-[11px] cursor-pointer select-none pt-0.5 leading-snug ${
-                    darkMode ? 'text-slate-300' : 'text-slate-600'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={clearSampleCalls}
-                    onChange={(e) => setClearSampleCalls(e.target.checked)}
-                    className="mt-0.5 rounded accent-[#008F8C]"
-                  />
-                  <span>
-                    Start clean for production (clear demo calls &amp; sample directory while keeping tariffs &amp; PH area codes)
-                  </span>
-                </label>
-
-                {error && (
-                  <div
-                    role="alert"
-                    className={`text-xs font-medium rounded-xl px-3 py-2 border ${
-                      darkMode
-                        ? 'text-red-200 bg-red-950/70 border-red-700/70'
-                        : 'text-red-700 bg-red-50 border-red-200'
-                    }`}
-                  >
-                    {error}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleAdvanceBootstrapStep}
-                  className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold text-white bg-[#008F8C] hover:bg-[#007674] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  Continue to Admin Account
-                </button>
-              </>
-            ) : (
-              <>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className={bootstrapLabelClass}>Full Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={fullName}
-                      onFocus={() => setIsInputFocused(true)}
-                      onBlur={() => setIsInputFocused(false)}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Juan Dela Cruz"
-                      className={bootstrapInputClass}
-                    />
-                  </div>
-                  <div>
-                    <label className={bootstrapLabelClass}>Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onFocus={() => setIsInputFocused(true)}
-                      onBlur={() => setIsInputFocused(false)}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="admin@company.com"
-                      className={bootstrapInputClass}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className={bootstrapLabelClass}>Username</label>
-                  <input
-                    type="text"
-                    required
-                    value={username}
-                    onFocus={() => setIsInputFocused(true)}
-                    onBlur={() => setIsInputFocused(false)}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Choose administrator username"
-                    className={bootstrapInputClass}
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className={bootstrapLabelClass}>Password</label>
-                    <div className="relative">
-                      <input
-                        type={showBootstrapPassword ? 'text' : 'password'}
-                        required
-                        value={password}
-                        onFocus={() => setIsInputFocused(true)}
-                        onBlur={() => setIsInputFocused(false)}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Min. 8 chars"
-                        className={`${bootstrapInputClass} pr-9`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowBootstrapPassword((s) => !s)}
-                        aria-label={showBootstrapPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        {showBootstrapPassword ? (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className={bootstrapLabelClass}>Confirm Password</label>
-                    <div className="relative">
-                      <input
-                        type={showConfirmPassword ? 'text' : 'password'}
-                        required
-                        value={confirmPassword}
-                        onFocus={() => setIsInputFocused(true)}
-                        onBlur={() => setIsInputFocused(false)}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        className={`${bootstrapInputClass} pr-9`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword((s) => !s)}
-                        aria-label={
-                          showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
-                        }
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        {showConfirmPassword ? (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {error && (
-                  <div
-                    role="alert"
-                    className={`text-xs font-medium rounded-xl px-3 py-2 border ${
-                      darkMode
-                        ? 'text-red-200 bg-red-950/70 border-red-700/70'
-                        : 'text-red-700 bg-red-50 border-red-200'
-                    }`}
-                  >
-                    {error}
-                  </div>
-                )}
-
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError('');
-                      setBootstrapStep(1);
-                    }}
-                    className={`py-2.5 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                      darkMode
-                        ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting || authPhase === 'success'}
-                    className="flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold text-white bg-[#008F8C] hover:bg-[#007674] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {submitting ? 'Commissioning…' : 'Claim Admin & Launch'}
-                  </button>
-                </div>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setError('');
-                setScreenView('login');
-              }}
-              className={`w-full text-xs font-medium pt-0.5 transition-colors cursor-pointer ${
-                darkMode
-                  ? 'text-slate-400 hover:text-slate-200'
-                  : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Already have an account? Sign in
-            </button>
-          </form>
-        </div>
-      )}
+      </TouchscreenDisplay>
     </TelephoneShell>
   );
 }

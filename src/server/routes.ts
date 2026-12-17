@@ -59,6 +59,7 @@ import {
 import {
   buildReportDataset,
   escapeCsvCell,
+  normalizeReportFilters,
   queryReportDrilldownCalls,
   REPORT_CATALOG,
   REPORT_GROUP_OPTIONS,
@@ -83,7 +84,7 @@ import {
   RECOMMENDED_MIVB_SMDR_OPTIONS,
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
-import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
+import { calculateChargeFromRule, phpToCentavos, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import { resolveEffectiveRateVersion, resolveTariffContextForCall } from './smdr/tariffResolver.ts';
 import {
@@ -150,7 +151,11 @@ function getDepartmentScope(user?: { role: UserRole; departmentId: number | null
   scoped: boolean;
   departmentId: number | null;
 } {
-  if (user?.role === 'Department Manager' || user?.role === 'Employee') {
+  if (
+    user?.role === 'Department Manager' ||
+    user?.role === 'Employee' ||
+    (user?.role === 'Billing Administrator' && user.departmentId != null)
+  ) {
     return { scoped: true, departmentId: user.departmentId ?? null };
   }
   return { scoped: false, departmentId: null };
@@ -2519,15 +2524,15 @@ apiRouter.post('/rating/preview', requireAuth, (req, res) => {
   const d = parsed.data;
   const result = calculateChargeFromRule({
     durationSec: d.durationSec,
-    initialChargeCentavos: Math.round(d.initialChargePhp * 100),
+    initialChargeCentavos: phpToCentavos(d.initialChargePhp),
     initialIntervalSec: d.initialIntervalSec,
-    subsequentChargeCentavos: Math.round(d.subsequentChargePhp * 100),
+    subsequentChargeCentavos: phpToCentavos(d.subsequentChargePhp),
     subsequentIntervalSec: d.subsequentIntervalSec,
-    connectionFeeCentavos: Math.round(d.connectionFeePhp * 100),
-    minimumChargeCentavos: Math.round(d.minimumChargePhp * 100),
+    connectionFeeCentavos: phpToCentavos(d.connectionFeePhp),
+    minimumChargeCentavos: phpToCentavos(d.minimumChargePhp),
     minDurationSec: d.minDurationSec,
     subscriberMarkupPct: d.subscriberMarkupPct,
-    fixedFeeCentavos: Math.round(d.fixedFeePhp * 100),
+    fixedFeeCentavos: phpToCentavos(d.fixedFeePhp),
     roundingMode: d.roundingMode,
     taxPercent: d.taxPercent,
   });
@@ -3798,15 +3803,15 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
       d.callType,
       cleanPattern,
       d.priority,
-      Math.round(d.initialChargePhp * 100),
+      phpToCentavos(d.initialChargePhp),
       d.initialIntervalSec,
-      Math.round(d.subsequentChargePhp * 100),
+      phpToCentavos(d.subsequentChargePhp),
       d.subsequentIntervalSec,
-      Math.round(d.connectionFeePhp * 100),
-      Math.round(d.minimumChargePhp * 100),
+      phpToCentavos(d.connectionFeePhp),
+      phpToCentavos(d.minimumChargePhp),
       d.minDurationSec,
       d.subscriberMarkupPct,
-      Math.round(d.fixedFeePhp * 100),
+      phpToCentavos(d.fixedFeePhp),
       d.roundingMode,
       d.taxPercent,
       d.enabled ? 1 : 0
@@ -3897,15 +3902,15 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
     d.callType ?? existing.call_type,
     d.pattern?.trim() ?? existing.pattern,
     d.priority ?? existing.priority,
-    d.initialChargePhp !== undefined ? Math.round(d.initialChargePhp * 100) : existing.initial_charge_centavos,
+    d.initialChargePhp !== undefined ? phpToCentavos(d.initialChargePhp) : existing.initial_charge_centavos,
     d.initialIntervalSec ?? existing.initial_interval_sec,
-    d.subsequentChargePhp !== undefined ? Math.round(d.subsequentChargePhp * 100) : existing.subsequent_charge_centavos,
+    d.subsequentChargePhp !== undefined ? phpToCentavos(d.subsequentChargePhp) : existing.subsequent_charge_centavos,
     d.subsequentIntervalSec ?? existing.subsequent_interval_sec,
-    d.connectionFeePhp !== undefined ? Math.round(d.connectionFeePhp * 100) : existing.connection_fee_centavos,
-    d.minimumChargePhp !== undefined ? Math.round(d.minimumChargePhp * 100) : (existing.minimum_charge_centavos ?? 0),
+    d.connectionFeePhp !== undefined ? phpToCentavos(d.connectionFeePhp) : existing.connection_fee_centavos,
+    d.minimumChargePhp !== undefined ? phpToCentavos(d.minimumChargePhp) : (existing.minimum_charge_centavos ?? 0),
     d.minDurationSec ?? existing.min_duration_sec,
     d.subscriberMarkupPct ?? existing.subscriber_markup_pct,
-    d.fixedFeePhp !== undefined ? Math.round(d.fixedFeePhp * 100) : (existing.fixed_fee_centavos ?? 0),
+    d.fixedFeePhp !== undefined ? phpToCentavos(d.fixedFeePhp) : (existing.fixed_fee_centavos ?? 0),
     d.roundingMode ?? existing.rounding_mode,
     d.taxPercent ?? existing.tax_percent,
     d.enabled !== undefined ? (d.enabled ? 1 : 0) : existing.enabled,
@@ -4445,7 +4450,7 @@ apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Admi
     .run(
       parsed.data.billingPeriodId,
       parsed.data.departmentId ?? null,
-      Math.round(parsed.data.amountPhp * 100),
+      phpToCentavos(parsed.data.amountPhp),
       parsed.data.reason,
       req.user!.username
     );
@@ -6889,8 +6894,8 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
     ? allJobs.filter((j) => {
         if (!deptScope.departmentId) return false;
         try {
-          const parsedFilters = JSON.parse(j.filters_json) as { departmentId?: number };
-          return parsedFilters.departmentId === deptScope.departmentId;
+          const parsedFilters = JSON.parse(j.filters_json) as { departmentId?: number; departmentUnassigned?: boolean };
+          return !parsedFilters.departmentUnassigned && parsedFilters.departmentId === deptScope.departmentId;
         } catch {
           return false;
         }
@@ -6899,19 +6904,24 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
   const allSchedules = db.prepare('SELECT * FROM report_schedules ORDER BY id DESC').all() as Array<{
     id: number;
     filters_json?: string;
+    filters_verified?: number;
     [key: string]: unknown;
   }>;
-  const schedules = deptScope.scoped
+  const filteredSchedules = deptScope.scoped
     ? allSchedules.filter((s) => {
         if (!deptScope.departmentId) return false;
         try {
-          const parsed = JSON.parse(s.filters_json || '{}') as { departmentId?: number };
-          return parsed.departmentId === deptScope.departmentId;
+          const parsed = JSON.parse(s.filters_json || '{}') as { departmentId?: number; departmentUnassigned?: boolean };
+          return !parsed.departmentUnassigned && parsed.departmentId === deptScope.departmentId;
         } catch {
           return false;
         }
       })
     : allSchedules;
+  const schedules = filteredSchedules.map((s) => ({
+    ...s,
+    needsFilterReview: Number(s.filters_verified ?? 0) === 0,
+  }));
   const sites = db.prepare('SELECT id, name, site_code FROM sites ORDER BY id ASC').all();
   const departments = deptScope.scoped
     ? deptScope.departmentId
@@ -6935,22 +6945,6 @@ apiRouter.post('/reports/preview', requireAuth, (req, res) => {
     res.status(400).json({ error: `Unsupported report type "${reportType}".` });
     return;
   }
-  const rawSiteId = req.body?.siteId;
-  const siteId = rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' ? parsePositiveInt(rawSiteId) : undefined;
-  if (rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' && !siteId) {
-    res.status(400).json({ error: 'Invalid siteId filter.' });
-    return;
-  }
-  const rawDeptId = req.body?.departmentId;
-  const departmentUnassigned = rawDeptId === 'unassigned';
-  const parsedDeptId =
-    !departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== ''
-      ? parsePositiveInt(rawDeptId)
-      : undefined;
-  if (!departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
-    res.status(400).json({ error: 'Invalid departmentId filter.' });
-    return;
-  }
   const rawStartDate = req.body?.startDate;
   if (rawStartDate !== undefined && rawStartDate !== null && rawStartDate !== '' && !isValidIsoDate(rawStartDate)) {
     res.status(400).json({ error: 'Invalid startDate filter (expected YYYY-MM-DD).' });
@@ -6961,21 +6955,6 @@ apiRouter.post('/reports/preview', requireAuth, (req, res) => {
     res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
     return;
   }
-  const rawGroupBy = req.body?.groupBy;
-  if (rawGroupBy !== undefined && rawGroupBy !== null && rawGroupBy !== '' && !REPORT_GROUP_SET.has(String(rawGroupBy))) {
-    res.status(400).json({ error: `Unsupported groupBy dimension "${String(rawGroupBy)}".` });
-    return;
-  }
-  const rawViewMode = typeof req.body?.viewMode === 'string' ? req.body.viewMode : 'standard';
-  if (!['standard', 'usage', 'cost'].includes(rawViewMode)) {
-    res.status(400).json({ error: `Unsupported viewMode "${rawViewMode}".` });
-    return;
-  }
-  const rawDirection = typeof req.body?.direction === 'string' ? req.body.direction.toUpperCase() : undefined;
-  const rawDestinationType = typeof req.body?.destinationType === 'string' ? req.body.destinationType.toUpperCase() : undefined;
-  const rawTrunkKey = typeof req.body?.trunkKey === 'string' && req.body.trunkKey ? req.body.trunkKey : undefined;
-  const rawSearch = typeof req.body?.search === 'string' ? req.body.search.slice(0, 80) : undefined;
-
   const rawLimit = req.body?.limit;
   let previewLimit = 200;
   if (rawLimit !== undefined && rawLimit !== null && rawLimit !== '') {
@@ -6998,24 +6977,20 @@ apiRouter.post('/reports/preview', requireAuth, (req, res) => {
   }
 
   const deptScope = getDepartmentScope(req.user);
-  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsedDeptId;
-  const dataset = buildReportDataset(
-    reportType,
-    {
-      startDate: typeof rawStartDate === 'string' && rawStartDate ? rawStartDate : undefined,
-      endDate: typeof rawEndDate === 'string' && rawEndDate ? rawEndDate : undefined,
-      siteId: siteId ?? undefined,
-      departmentId: scopedDepartmentId ?? undefined,
-      departmentUnassigned: deptScope.scoped ? false : departmentUnassigned,
-      direction: rawDirection || undefined,
-      destinationType: rawDestinationType || undefined,
-      trunkKey: rawTrunkKey,
-      search: rawSearch || undefined,
-      groupBy: rawGroupBy ? (String(rawGroupBy) as ReportGroupBy) : undefined,
-      viewMode: rawViewMode as ReportViewMode,
-    },
-    { maxRows: previewLimit, offset: previewOffset }
-  );
+  let normalizedFilters;
+  try {
+    normalizedFilters = normalizeReportFilters(req.body as Record<string, unknown>, {
+      includeDates: true,
+      departmentScoped: deptScope.scoped,
+      forcedDepartmentId: deptScope.departmentId,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid report filter criteria.';
+    res.status(msg.includes('Department-scoped users') ? 403 : 400).json({ error: msg });
+    return;
+  }
+
+  const dataset = buildReportDataset(reportType, normalizedFilters, { maxRows: previewLimit, offset: previewOffset });
   res.json(dataset);
 });
 
@@ -7023,22 +6998,6 @@ apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
   const reportType = String(req.body?.reportType || 'detailed_calls');
   if (!REPORT_ID_SET.has(reportType)) {
     res.status(400).json({ error: `Unsupported report type "${reportType}".` });
-    return;
-  }
-  const rawSiteId = req.body?.siteId;
-  const siteId = rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' ? parsePositiveInt(rawSiteId) : undefined;
-  if (rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' && !siteId) {
-    res.status(400).json({ error: 'Invalid siteId filter.' });
-    return;
-  }
-  const rawDeptId = req.body?.departmentId;
-  const departmentUnassigned = rawDeptId === 'unassigned' || Boolean(req.body?.departmentUnassigned);
-  const parsedDeptId =
-    !departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== ''
-      ? parsePositiveInt(rawDeptId)
-      : undefined;
-  if (!departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
-    res.status(400).json({ error: 'Invalid departmentId filter.' });
     return;
   }
   const rawStartDate = req.body?.startDate;
@@ -7049,11 +7008,6 @@ apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
   const rawEndDate = req.body?.endDate;
   if (rawEndDate !== undefined && rawEndDate !== null && rawEndDate !== '' && !isValidIsoDate(rawEndDate)) {
     res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
-    return;
-  }
-  const rawTrunkKey = typeof req.body?.trunkKey === 'string' && req.body.trunkKey ? req.body.trunkKey.trim() : undefined;
-  if (rawTrunkKey && rawTrunkKey !== 'NONE' && !/^TG:\d+$/.test(rawTrunkKey) && !rawTrunkKey.startsWith('ID:')) {
-    res.status(400).json({ error: 'Invalid trunkKey filter.' });
     return;
   }
   const rawTrunkGroupId = req.body?.trunkGroupId;
@@ -7090,25 +7044,25 @@ apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
   }
 
   const deptScope = getDepartmentScope(req.user);
-  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsedDeptId;
-  const rawDirection = typeof req.body?.direction === 'string' ? req.body.direction.toUpperCase() : undefined;
-  const rawDestinationType = typeof req.body?.destinationType === 'string' ? req.body.destinationType.toUpperCase() : undefined;
-  const rawSearch = typeof req.body?.search === 'string' ? req.body.search.slice(0, 80) : undefined;
+  let normalizedFilters;
+  try {
+    normalizedFilters = normalizeReportFilters(req.body as Record<string, unknown>, {
+      includeDates: true,
+      departmentScoped: deptScope.scoped,
+      forcedDepartmentId: deptScope.departmentId,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid drilldown filter criteria.';
+    res.status(msg.includes('Department-scoped users') ? 403 : 400).json({ error: msg });
+    return;
+  }
 
   const result = queryReportDrilldownCalls({
     reportType,
     filters: {
-      startDate: typeof rawStartDate === 'string' && rawStartDate ? rawStartDate : undefined,
-      endDate: typeof rawEndDate === 'string' && rawEndDate ? rawEndDate : undefined,
-      siteId: siteId ?? undefined,
-      departmentId: scopedDepartmentId ?? undefined,
-      departmentUnassigned: deptScope.scoped ? false : departmentUnassigned,
-      direction: rawDirection || undefined,
-      destinationType: rawDestinationType || undefined,
-      trunkKey: rawTrunkKey,
+      ...normalizedFilters,
       trunkGroupId: trunkGroupId ?? undefined,
       trunkIdentifier: rawTrunkIdentifier,
-      search: rawSearch || undefined,
     },
     page,
     limit,
@@ -7146,40 +7100,43 @@ apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) =
     res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
     return;
   }
-  if (parsed.data.groupBy && !REPORT_GROUP_SET.has(parsed.data.groupBy)) {
-    res.status(400).json({ error: `Unsupported groupBy dimension "${parsed.data.groupBy}".` });
+  const deptScope = getDepartmentScope(req.user);
+  let normalizedFilters;
+  try {
+    normalizedFilters = normalizeReportFilters(parsed.data as unknown as Record<string, unknown>, {
+      includeDates: true,
+      departmentScoped: deptScope.scoped,
+      forcedDepartmentId: deptScope.departmentId,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid report filter configuration.';
+    res.status(msg.includes('Department-scoped users') ? 403 : 400).json({ error: msg });
     return;
   }
-  const deptScope = getDepartmentScope(req.user);
-  const wantsUnassigned =
-    !deptScope.scoped &&
-    (parsed.data.departmentId === 'unassigned' || Boolean(parsed.data.departmentUnassigned));
-  const scopedDepartmentId = deptScope.scoped
-    ? (deptScope.departmentId ?? -1)
-    : typeof parsed.data.departmentId === 'number'
-      ? parsed.data.departmentId
-      : undefined;
+  if (!normalizedFilters.viewMode) {
+    normalizedFilters.viewMode = 'standard';
+  }
   const result = await writeReportExportFile({
     reportType: parsed.data.reportType,
     format: parsed.data.format,
-    filters: {
-      startDate: parsed.data.startDate || undefined,
-      endDate: parsed.data.endDate || undefined,
-      siteId: parsed.data.siteId,
-      departmentId: scopedDepartmentId,
-      departmentUnassigned: wantsUnassigned,
-      direction: parsed.data.direction ? parsed.data.direction.toUpperCase() : undefined,
-      destinationType: parsed.data.destinationType ? parsed.data.destinationType.toUpperCase() : undefined,
-      trunkKey: parsed.data.trunkKey || undefined,
-      search: parsed.data.search || undefined,
-      groupBy: parsed.data.groupBy ? (parsed.data.groupBy as ReportGroupBy) : undefined,
-      viewMode: parsed.data.viewMode || 'standard',
-    },
+    filters: normalizedFilters,
     generatedBy: req.user!.username,
   });
   logAudit(req.user!.username, 'GENERATE_REPORT', 'report_jobs', result.jobId, `Exported ${result.fileName} (${result.rowCount} rows)`);
   res.json(result);
 }));
+
+const scheduleFilterSchema = z.object({
+  siteId: z.number().int().positive().optional(),
+  departmentId: z.union([z.number().int().positive(), z.literal('unassigned')]).optional(),
+  departmentUnassigned: z.boolean().optional(),
+  direction: z.string().optional(),
+  destinationType: z.string().optional(),
+  trunkKey: z.string().optional(),
+  search: z.string().max(80).optional(),
+  groupBy: z.string().optional(),
+  viewMode: z.enum(['standard', 'usage', 'cost']).optional(),
+});
 
 apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {
   const schema = z.object({
@@ -7189,14 +7146,7 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
     format: z.enum(['csv', 'xlsx', 'pdf']).default('pdf'),
     recipients: z.string().trim().min(3).max(200),
     timezone: z.string().trim().min(2).max(80).optional(),
-    filters: z
-      .object({
-        siteId: z.number().int().positive().optional(),
-        departmentId: z.number().int().positive().optional(),
-        groupBy: z.string().optional(),
-        viewMode: z.enum(['standard', 'usage', 'cost']).optional(),
-      })
-      .optional(),
+    filters: scheduleFilterSchema.optional(),
     enabled: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
@@ -7219,11 +7169,18 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
   }
 
   const deptScope = getDepartmentScope(req.user);
-  const scopedFilters: Record<string, unknown> = {
-    ...(d.filters ?? {}),
-  };
-  if (deptScope.scoped) {
-    scopedFilters.departmentId = deptScope.departmentId ?? -1;
+  let scopedFilters;
+  try {
+    scopedFilters = normalizeReportFilters((d.filters ?? {}) as Record<string, unknown>, {
+      includeDates: false,
+      departmentScoped: deptScope.scoped,
+      forcedDepartmentId: deptScope.departmentId,
+      rejectScopedUnassigned: true,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid scheduled report filters.';
+    res.status(msg.includes('Department-scoped users') ? 403 : 400).json({ error: msg });
+    return;
   }
 
   const nextRunAt = computeNextRunAfter(parsedFrequency, resolvedTz, new Date(), false).toISOString();
@@ -7233,8 +7190,8 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
   const ins = db
     .prepare(
       `INSERT INTO report_schedules (
-        name, report_type, frequency, format, recipients, timezone, filters_json, enabled, next_run_at, delivery_status, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        name, report_type, frequency, format, recipients, timezone, filters_json, filters_verified, enabled, next_run_at, delivery_status, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
     )
     .run(
       d.name,
@@ -7254,6 +7211,9 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
   res.status(201).json({
     id: scheduleId,
     timezone: resolvedTz,
+    filters: scopedFilters,
+    filters_verified: 1,
+    needsFilterReview: false,
     next_run_at: nextRunAt,
     delivery_status: initialDeliveryStatus,
     schedulerStatus: deliveryStatusInfo,
@@ -7267,19 +7227,47 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
     return;
   }
   const existing = db
-    .prepare('SELECT id, name, frequency, timezone, enabled, next_run_at FROM report_schedules WHERE id = ?')
+    .prepare('SELECT id, name, frequency, timezone, filters_json, filters_verified, enabled, next_run_at FROM report_schedules WHERE id = ?')
     .get(id) as
-    | { id: number; name: string; frequency: string; timezone: string | null; enabled: number; next_run_at: string | null }
+    | {
+        id: number;
+        name: string;
+        frequency: string;
+        timezone: string | null;
+        filters_json: string | null;
+        filters_verified: number;
+        enabled: number;
+        next_run_at: string | null;
+      }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Report schedule not found.' });
     return;
   }
+  const deptScope = getDepartmentScope(req.user);
+  if (deptScope.scoped) {
+    let existingDeptId: number | null = null;
+    let existingUnassigned = false;
+    try {
+      const parsedExisting = JSON.parse(existing.filters_json || '{}') as { departmentId?: number; departmentUnassigned?: boolean };
+      existingDeptId = typeof parsedExisting.departmentId === 'number' ? parsedExisting.departmentId : null;
+      existingUnassigned = Boolean(parsedExisting.departmentUnassigned);
+    } catch {
+      existingDeptId = null;
+    }
+    if (!deptScope.departmentId || existingUnassigned || existingDeptId !== deptScope.departmentId) {
+      res.status(403).json({ error: 'Access denied to report schedule outside your department.' });
+      return;
+    }
+  }
+
   const schema = z.object({
     enabled: z.boolean().optional(),
     frequency: z.string().trim().min(2).max(80).optional(),
     recipients: z.string().trim().min(3).max(200).optional(),
     timezone: z.string().trim().min(2).max(80).optional(),
+    filters: scheduleFilterSchema.optional(),
+    verifyFilters: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -7300,6 +7288,28 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
     res.status(400).json({ error: `Invalid schedule timezone "${nextTz}".` });
     return;
   }
+
+  let nextFiltersJson = existing.filters_json ?? '{}';
+  let nextFiltersVerified = existing.filters_verified ?? 0;
+  if (d.filters !== undefined) {
+    try {
+      const normalized = normalizeReportFilters(d.filters as Record<string, unknown>, {
+        includeDates: false,
+        departmentScoped: deptScope.scoped,
+        forcedDepartmentId: deptScope.departmentId,
+        rejectScopedUnassigned: true,
+      });
+      nextFiltersJson = JSON.stringify(normalized);
+      nextFiltersVerified = 1;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid scheduled report filters.';
+      res.status(msg.includes('Department-scoped users') ? 403 : 400).json({ error: msg });
+      return;
+    }
+  } else if (d.verifyFilters === true) {
+    nextFiltersVerified = 1;
+  }
+
   const nextEnabled = d.enabled !== undefined ? (d.enabled ? 1 : 0) : existing.enabled;
   const nextRunAt =
     d.frequency !== undefined || d.timezone !== undefined || (!existing.next_run_at && nextEnabled === 1)
@@ -7307,8 +7317,8 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
       : existing.next_run_at;
 
   db.prepare(
-    'UPDATE report_schedules SET enabled = ?, frequency = ?, recipients = COALESCE(?, recipients), timezone = ?, next_run_at = ? WHERE id = ?'
-  ).run(nextEnabled, nextFrequency, d.recipients ?? null, nextTz, nextRunAt, id);
+    'UPDATE report_schedules SET enabled = ?, frequency = ?, recipients = COALESCE(?, recipients), timezone = ?, filters_json = ?, filters_verified = ?, next_run_at = ? WHERE id = ?'
+  ).run(nextEnabled, nextFrequency, d.recipients ?? null, nextTz, nextFiltersJson, nextFiltersVerified, nextRunAt, id);
   logAudit(
     req.user!.username,
     'UPDATE_REPORT_SCHEDULE',
@@ -7316,7 +7326,15 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
     id,
     `${existing.name} set to ${nextEnabled ? 'Active' : 'Paused'}`
   );
-  res.json({ ok: true, enabled: Boolean(nextEnabled), next_run_at: nextRunAt, timezone: nextTz });
+  res.json({
+    ok: true,
+    enabled: Boolean(nextEnabled),
+    next_run_at: nextRunAt,
+    timezone: nextTz,
+    filters_json: nextFiltersJson,
+    filters_verified: nextFiltersVerified,
+    needsFilterReview: nextFiltersVerified === 0,
+  });
 });
 
 apiRouter.get('/reports/schedules/:id/runs', requireAuth, (req, res) => {
@@ -7335,12 +7353,15 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, (req, res) => {
   const deptScope = getDepartmentScope(req.user);
   if (deptScope.scoped) {
     let schedDeptId: number | null = null;
+    let schedUnassigned = false;
     try {
-      schedDeptId = (JSON.parse(schedule.filters_json || '{}') as { departmentId?: number }).departmentId ?? null;
+      const parsed = JSON.parse(schedule.filters_json || '{}') as { departmentId?: number; departmentUnassigned?: boolean };
+      schedDeptId = parsed.departmentId ?? null;
+      schedUnassigned = Boolean(parsed.departmentUnassigned);
     } catch {
       schedDeptId = null;
     }
-    if (!deptScope.departmentId || schedDeptId !== deptScope.departmentId) {
+    if (!deptScope.departmentId || schedUnassigned || schedDeptId !== deptScope.departmentId) {
       res.status(403).json({ error: 'Access denied to report schedule run history outside your department.' });
       return;
     }
@@ -7387,13 +7408,15 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
   const deptScope = getDepartmentScope(req.user);
   if (deptScope.scoped) {
     let jobDeptId: number | null = null;
+    let jobUnassigned = false;
     try {
-      const parsedFilters = JSON.parse(job.filters_json) as { departmentId?: number };
+      const parsedFilters = JSON.parse(job.filters_json) as { departmentId?: number; departmentUnassigned?: boolean };
       jobDeptId = typeof parsedFilters.departmentId === 'number' ? parsedFilters.departmentId : null;
+      jobUnassigned = Boolean(parsedFilters.departmentUnassigned);
     } catch {
       jobDeptId = null;
     }
-    if (!deptScope.departmentId || jobDeptId !== deptScope.departmentId) {
+    if (!deptScope.departmentId || jobUnassigned || jobDeptId !== deptScope.departmentId) {
       res.status(403).json({ error: 'Insufficient permissions for this report artifact.' });
       return;
     }

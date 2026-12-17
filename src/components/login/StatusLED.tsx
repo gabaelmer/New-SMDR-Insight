@@ -1,114 +1,92 @@
+import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import type { TelephoneLedState } from '../../hooks/useTelephoneState.ts';
 
 interface StatusLEDProps {
   state: TelephoneLedState;
+  connectionFailed?: boolean;
   reducedMotion: boolean;
 }
 
-const LED_META: Record<
-  TelephoneLedState,
-  { label: string; description: string; dotClass: string; badgeTextClass: string }
-> = {
-  initializing: {
-    label: 'Initializing',
-    description: 'Terminal display waking up',
-    dotClass: 'voip-led-white',
-    badgeTextClass: 'text-slate-200',
-  },
-  ready: {
-    label: 'Ready',
-    description: 'Sign-in interface ready',
-    dotClass: 'voip-led-green-breathe',
-    badgeTextClass: 'text-emerald-300',
-  },
-  interacting: {
-    label: 'Active',
-    description: 'Handset or keypad active',
-    dotClass: 'voip-led-teal',
-    badgeTextClass: 'text-teal-300',
-  },
-  authenticating: {
-    label: 'Connecting',
-    description: 'Verifying credentials with server',
-    dotClass: 'voip-led-amber-pulse',
-    badgeTextClass: 'text-amber-300',
-  },
-  success: {
-    label: 'Connected',
-    description: 'Session authenticated',
-    dotClass: 'voip-led-green-double',
-    badgeTextClass: 'text-emerald-300',
-  },
-  error: {
-    label: 'Attention',
-    description: 'Authentication did not succeed',
-    dotClass: 'voip-led-red-triple',
-    badgeTextClass: 'text-red-300',
-  },
-  sleeping: {
-    label: 'Standby',
-    description: 'Display dimmed to save power',
-    dotClass: 'voip-led-off',
-    badgeTextClass: 'text-slate-400',
-  },
+type LedTone = 'amber' | 'green' | 'burgundy' | 'red';
+type LedPulse = 'boot' | 'slow' | 'blink' | 'fast' | 'solid';
+
+const TONE_COLORS: Record<LedTone, { core: string; glow: string }> = {
+  amber: { core: '#F59E0B', glow: 'rgba(245, 158, 11, 0.78)' },
+  green: { core: '#22C55E', glow: 'rgba(34, 197, 94, 0.78)' },
+  burgundy: { core: '#E11D48', glow: 'rgba(225, 29, 72, 0.84)' },
+  red: { core: '#EF4444', glow: 'rgba(239, 68, 68, 0.85)' },
 };
 
-export function StatusLED({ state, reducedMotion }: StatusLEDProps) {
-  const [popoverOpen, setPopoverOpen] = useState(false);
-  const meta = LED_META[state];
+const PULSE_DURATIONS: Record<LedPulse, number> = {
+  boot: 0.8,
+  slow: 2.8,
+  blink: 0.9,
+  fast: 0.55,
+  solid: 1,
+};
+
+function resolveLedMeta(
+  state: TelephoneLedState,
+  connectionFailed: boolean
+): { tone: LedTone; label: string; pulse: LedPulse } {
+  if (connectionFailed) {
+    return { tone: 'amber', label: 'Connection failed', pulse: 'blink' };
+  }
+  switch (state) {
+    case 'initializing':
+      return { tone: 'amber', label: 'Powering on', pulse: 'boot' };
+    case 'authenticating':
+      return { tone: 'amber', label: 'Connecting', pulse: 'fast' };
+    case 'success':
+      return { tone: 'green', label: 'Connected', pulse: 'solid' };
+    case 'error':
+      return { tone: 'red', label: 'Authentication failed', pulse: 'blink' };
+    case 'interacting':
+      return { tone: 'burgundy', label: 'Off hook', pulse: 'blink' };
+    case 'sleeping':
+      return { tone: 'amber', label: 'Standby', pulse: 'slow' };
+    case 'ready':
+    default:
+      return { tone: 'green', label: 'Ready', pulse: 'slow' };
+  }
+}
+
+export function StatusLED({ state, connectionFailed = false, reducedMotion }: StatusLEDProps) {
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === 'undefined' || !document.hidden
+  );
 
   useEffect(() => {
-    if (!popoverOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPopoverOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [popoverOpen]);
+    const onVisibility = () => setPageVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  const meta = resolveLedMeta(state, connectionFailed);
+  const colors = TONE_COLORS[meta.tone];
+  const shouldPulse = !reducedMotion && pageVisible && meta.pulse !== 'solid';
 
   return (
-    <div className="relative pointer-events-auto">
-      <button
-        type="button"
-        onClick={() => setPopoverOpen((prev) => !prev)}
-        aria-expanded={popoverOpen}
-        aria-label={`Terminal indicator: ${meta.label} — ${meta.description}`}
-        title={`Status indicator: ${meta.label}`}
-        className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
-      >
-        <span className="voip-led-housing w-[18px] h-[18px] rounded-full flex items-center justify-center">
-          <span
-            className={`block w-2.5 h-2.5 rounded-full transition-colors duration-200 ${meta.dotClass} ${
-              reducedMotion ? 'voip-led-static' : ''
-            }`}
-          />
-        </span>
-      </button>
-
-      {popoverOpen && (
-        <div
-          role="dialog"
-          aria-label="Terminal indicator legend"
-          className="absolute right-0 mt-2 w-64 rounded-2xl bg-[#181B20]/96 border border-white/14 shadow-2xl p-3.5 text-left text-xs text-slate-200 z-30 backdrop-blur-md"
-        >
-          <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/10">
-            <span className="font-semibold text-white">Terminal Status LED</span>
-            <button
-              type="button"
-              onClick={() => setPopoverOpen(false)}
-              className="text-[11px] text-slate-400 hover:text-white cursor-pointer px-1.5 py-0.5 rounded hover:bg-white/10"
-            >
-              Close
-            </button>
-          </div>
-          <div className="flex items-center justify-between gap-2 py-1">
-            <span className="text-slate-400">Current State</span>
-            <span className={`font-semibold ${meta.badgeTextClass}`}>{meta.label}</span>
-          </div>
-          <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">{meta.description}.</p>
-        </div>
-      )}
+    <div
+      role="status"
+      aria-label={`Phone status: ${meta.label}`}
+      title={`Phone status: ${meta.label}`}
+      className="w-8 h-2 rounded-sm bg-[#090B0E] p-[2px] shadow-[inset_0_1px_2px_rgba(0,0,0,0.9),0_1px_0_rgba(255,255,255,0.14)]"
+    >
+      <motion.span
+        className="block w-full h-full rounded-sm"
+        style={{
+          background: colors.core,
+          boxShadow: `0 0 10px 1px ${colors.glow}`,
+        }}
+        animate={{ opacity: shouldPulse ? [0.45, 1, 0.45] : 1 }}
+        transition={
+          shouldPulse
+            ? { duration: PULSE_DURATIONS[meta.pulse], repeat: Infinity, ease: 'easeInOut' }
+            : { duration: 0.1 }
+        }
+      />
     </div>
   );
 }

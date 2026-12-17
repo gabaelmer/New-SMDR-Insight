@@ -29,7 +29,12 @@ export function getCenteredFallbackRect(vw: number, vh: number): ScreenRectSnaps
   };
 }
 
-export function computeClipInset(rect: ScreenRectSnapshot, vw: number, vh: number, radiusPx: number): string {
+export function computeClipInset(
+  rect: ScreenRectSnapshot,
+  vw: number,
+  vh: number,
+  radiusPx: number
+): string {
   const top = Math.max(0, Math.round(rect.top));
   const left = Math.max(0, Math.round(rect.left));
   const right = Math.max(0, Math.round(vw - (rect.left + rect.width)));
@@ -37,10 +42,24 @@ export function computeClipInset(rect: ScreenRectSnapshot, vw: number, vh: numbe
   return `inset(${top}px ${right}px ${bottom}px ${left}px round ${radiusPx}px)`;
 }
 
+function computeMorphTransform(rect: ScreenRectSnapshot, vw: number, vh: number) {
+  const safeW = Math.max(vw, 1);
+  const safeH = Math.max(vh, 1);
+  const sx = Math.min(1, Math.max(0.05, rect.width / safeW));
+  const sy = Math.min(1, Math.max(0.05, rect.height / safeH));
+  const minScale = Math.min(sx, sy);
+  return {
+    tx: rect.left,
+    ty: rect.top,
+    sx,
+    sy,
+    scaledRadius: Math.round(18 / minScale),
+  };
+}
+
 export function LoginDashboardTransition({
   direction,
   originRect,
-  darkMode,
   reducedMotion,
   onComplete,
 }: LoginDashboardTransitionProps) {
@@ -57,102 +76,101 @@ export function LoginDashboardTransition({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Watchdog failsafe ensures animation errors or tab throttling never block dashboard or login access
   useEffect(() => {
-    const maxWaitMs = reducedMotion ? 280 : direction === 'entering-dashboard' ? 1050 : 820;
+    const maxWaitMs = reducedMotion ? 240 : direction === 'entering-dashboard' ? 980 : 860;
     const timer = setTimeout(() => {
       onComplete();
     }, maxWaitMs);
     return () => clearTimeout(timer);
   }, [direction, reducedMotion, onComplete]);
 
+  if (reducedMotion) {
+    return (
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-50">
+        {direction === 'entering-dashboard' ? (
+          <motion.div
+            className="fixed inset-0 glass-canvas"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: [0, 0.88, 0] }}
+            transition={{ duration: 0.18, times: [0, 0.4, 1], ease: 'easeOut' }}
+          />
+        ) : (
+          <motion.div
+            className="fixed inset-0 glass-canvas"
+            initial={{ opacity: 1 }}
+            animate={{ opacity: 0 }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
+          />
+        )}
+      </div>
+    );
+  }
+
   const effectiveRect =
     originRect && originRect.width > 80 && originRect.height > 80
       ? originRect
       : getCenteredFallbackRect(viewport.vw, viewport.vh);
 
-  const clippedShape = computeClipInset(effectiveRect, viewport.vw, viewport.vh, 24);
-  const fullViewportShape = 'inset(0px 0px 0px 0px round 0px)';
-
-  if (reducedMotion) {
-    return (
-      <motion.div
-        aria-hidden="true"
-        initial={{ opacity: direction === 'entering-dashboard' ? 0.92 : 1 }}
-        animate={{ opacity: 0 }}
-        transition={{ duration: 0.22, ease: 'easeOut' }}
-        className={`fixed inset-0 z-50 pointer-events-none ${
-          darkMode ? 'bg-[#0B1120]' : 'bg-[#EDF3F7]'
-        }`}
-      />
-    );
-  }
+  const morph = computeMorphTransform(effectiveRect, viewport.vw, viewport.vh);
+  const smallTransform = `translate3d(${morph.tx}px, ${morph.ty}px, 0) scale(${morph.sx}, ${morph.sy})`;
+  const fullTransform = 'translate3d(0px, 0px, 0) scale(1, 1)';
 
   if (direction === 'entering-dashboard') {
-    return (
-      <div aria-hidden="true" className="fixed inset-0 z-40 pointer-events-none overflow-hidden">
-        {/* Expanding Touchscreen Surface Morphing from Screen Rect to Full Viewport */}
+    if (!originRect) {
+      return (
         <motion.div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-50 glass-canvas"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: [0, 0.95, 0] }}
+          transition={{ duration: 0.45, delay: 0.25, times: [0, 0.45, 1], ease: 'easeOut' }}
+        />
+      );
+    }
+
+    return (
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
+        <motion.div
+          className="fixed top-0 left-0 w-screen h-[100dvh] origin-top-left glass-canvas border border-teal-400/20 will-change-transform"
           initial={{
-            clipPath: clippedShape,
+            transform: smallTransform,
+            borderRadius: morph.scaledRadius,
             opacity: 0,
+            boxShadow: '0 0 42px rgba(20, 184, 166, 0.24)',
           }}
           animate={{
-            clipPath: [
-              clippedShape,
-              clippedShape,
-              clippedShape,
-              fullViewportShape,
-              fullViewportShape,
+            transform: [smallTransform, smallTransform, fullTransform, fullTransform],
+            borderRadius: [morph.scaledRadius, morph.scaledRadius, 0, 0],
+            opacity: [0, 1, 1, 0],
+            boxShadow: [
+              '0 0 42px rgba(20, 184, 166, 0.26)',
+              '0 0 36px rgba(20, 184, 166, 0.18)',
+              '0 0 0px rgba(20, 184, 166, 0)',
+              '0 0 0px rgba(20, 184, 166, 0)',
             ],
-            opacity: [0, 0, 1, 1, 0],
           }}
-          transition={{
-            duration: 1.0,
-            times: [0, 0.16, 0.24, 0.76, 1],
-            ease: [0.22, 1, 0.36, 1],
-          }}
-          className={`absolute inset-0 ${
-            darkMode
-              ? 'bg-gradient-to-b from-[#0F172A] via-[#0B1120] to-[#080E1C]'
-              : 'bg-gradient-to-b from-[#FFFFFF] via-[#F4F8FB] to-[#EEF4F8]'
-          }`}
+          transition={{ duration: 0.96, times: [0, 0.3, 0.72, 1], ease: [0.22, 1, 0.36, 1] }}
         >
-          {/* Subtle Teal Illumination Pulse Across Expanding Surface */}
-          <motion.div
-            initial={{ opacity: 0.6 }}
-            animate={{ opacity: 0 }}
-            transition={{ duration: 0.68, delay: 0.2, ease: 'easeOut' }}
-            className="absolute inset-0 bg-[radial-gradient(circle_at_50%_40%,rgba(20,184,166,0.22),transparent_68%)]"
-          />
+          <div className="absolute inset-0 bg-gradient-to-br from-white/55 via-white/15 to-transparent dark:from-[#1b0f17]/70 dark:via-[#12090f]/45 dark:to-transparent" />
         </motion.div>
       </div>
     );
   }
 
-  // Complementary reverse transition upon intentional logout (sensitive dashboard content already cleared)
   return (
-    <div aria-hidden="true" className="fixed inset-0 z-40 pointer-events-none overflow-hidden">
+    <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
       <motion.div
-        initial={{
-          clipPath: fullViewportShape,
-          opacity: 1,
-        }}
+        className="fixed top-0 left-0 w-screen h-[100dvh] origin-top-left glass-canvas border border-white/15 will-change-transform"
+        initial={{ transform: fullTransform, borderRadius: 0, opacity: 0.92 }}
         animate={{
-          clipPath: [fullViewportShape, clippedShape, clippedShape],
-          opacity: [1, 0.94, 0],
+          transform: [fullTransform, fullTransform, smallTransform, smallTransform],
+          borderRadius: [0, 0, morph.scaledRadius, morph.scaledRadius],
+          opacity: [0.92, 0.98, 0.95, 0],
         }}
-        transition={{
-          duration: 0.76,
-          times: [0, 0.68, 1],
-          ease: [0.22, 1, 0.36, 1],
-        }}
-        className={`absolute inset-0 ${
-          darkMode
-            ? 'bg-gradient-to-b from-[#0B1120] via-[#0F172A] to-[#0B1120]'
-            : 'bg-gradient-to-b from-[#EDF3F7] via-[#F8FAFC] to-[#EDF3F7]'
-        }`}
-      />
+        transition={{ duration: 0.84, times: [0, 0.16, 0.72, 1], ease: [0.22, 1, 0.36, 1] }}
+      >
+        <div className="absolute inset-0 bg-gradient-to-br from-white/50 via-white/15 to-transparent dark:from-[#1b0f17]/75 dark:via-[#12090f]/45 dark:to-transparent" />
+      </motion.div>
     </div>
   );
 }

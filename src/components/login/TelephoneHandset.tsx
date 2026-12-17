@@ -1,209 +1,180 @@
 import { motion } from 'motion/react';
-import { useId, useRef, useState } from 'react';
-import type { HandsetMotionOffset } from './TelephoneCord.tsx';
+import { useId } from 'react';
+import type { AuthSequencePhase } from '../../hooks/useTelephoneState.ts';
 
 interface TelephoneHandsetProps {
+  authPhase: AuthSequencePhase;
+  hovered: boolean;
   offHook: boolean;
-  onToggleHook: () => void;
-  onDragMotion?: (offset: HandsetMotionOffset) => void;
-  onResetOffset?: () => void;
-  offsetRef: React.MutableRefObject<HandsetMotionOffset>;
+  shakeTick: number;
   reducedMotion: boolean;
+  compact?: boolean;
+  onHoverChange: (hovered: boolean) => void;
+  onToggleOffHook: () => void;
 }
 
 export function TelephoneHandset({
+  authPhase,
+  hovered,
   offHook,
-  onToggleHook,
-  onDragMotion,
-  offsetRef,
+  shakeTick,
   reducedMotion,
+  compact = false,
+  onHoverChange,
+  onToggleOffHook,
 }: TelephoneHandsetProps) {
-  const bodyGrad = useId();
-  const bevelGrad = useId();
-  const cupShadeGrad = useId();
-  const [hovered, setHovered] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const dragDistanceRef = useRef(0);
+  const idBase = useId().replace(/:/g, '');
+  const isError = authPhase === 'error';
+  const isAuthenticating = authPhase === 'authenticating';
 
-  const restPose = offHook
-    ? { x: -10, y: -18, rotate: -4.8, scale: 1.03 }
-    : hovered
-      ? { x: 0, y: -4, rotate: -2.8, scale: 1.01 }
-      : { x: 0, y: 0, rotate: 0, scale: 1 };
-
-  const transition = reducedMotion
-    ? { duration: 0.01 }
-    : offHook
-      ? { type: 'spring' as const, stiffness: 260, damping: 22, mass: 0.9 }
-      : { type: 'spring' as const, stiffness: 220, damping: 24, mass: 1.0 };
-
-  function handleButtonClick() {
-    if (dragDistanceRef.current > 6) {
-      dragDistanceRef.current = 0;
-      return;
-    }
-    onToggleHook();
+  if (compact) {
+    return (
+      <motion.button
+        type="button"
+        onClick={onToggleOffHook}
+        onMouseEnter={() => onHoverChange(true)}
+        onMouseLeave={() => onHoverChange(false)}
+        aria-pressed={offHook}
+        aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
+        className="group relative flex items-center justify-between w-full px-4 py-2.5 rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        style={{
+          background: 'linear-gradient(180deg, #2D333C 0%, #1D2228 60%, #15191E 100%)',
+          boxShadow: offHook
+            ? '0 10px 22px -6px rgba(190, 18, 60, 0.40), inset 0 1px 0 rgba(255,255,255,0.16)'
+            : '0 6px 14px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.12)',
+        }}
+        animate={
+          reducedMotion
+            ? undefined
+            : {
+                y: offHook ? -3 : hovered ? -1.5 : 0,
+                x: isError ? [0, -4, 4, -3, 3, 0] : 0,
+              }
+        }
+        transition={{ type: 'spring', stiffness: 320, damping: 22 }}
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="flex gap-1" aria-hidden="true">
+            <span className="w-1 h-1 rounded-full bg-slate-500/70" />
+            <span className="w-1 h-1 rounded-full bg-slate-500/70" />
+            <span className="w-1 h-1 rounded-full bg-slate-500/70" />
+          </span>
+          <span className="text-xs font-medium tracking-wide text-slate-200">
+            {offHook ? 'Handset Off Hook' : 'IP Desk Handset'}
+          </span>
+        </div>
+        <span
+          className={`text-[11px] font-medium px-2 py-0.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            offHook
+              ? 'bg-[#be123c]/30 text-[#fda4af]'
+              : 'bg-white/5 text-slate-400 group-hover:text-slate-200'
+          }`}
+        >
+          {offHook ? 'Place On Hook' : 'Pick Up'}
+        </span>
+      </motion.button>
+    );
   }
 
   return (
-    <motion.div
-      drag={!reducedMotion}
-      dragConstraints={{ left: -46, right: 14, top: -46, bottom: 26 }}
-      dragElastic={0.14}
-      dragMomentum={false}
-      dragSnapToOrigin={false}
-      animate={restPose}
-      transition={transition}
-      onDragStart={() => {
-        setDragging(true);
-        dragDistanceRef.current = 0;
-      }}
-      onDrag={(_e, info) => {
-        dragDistanceRef.current = Math.hypot(info.offset.x, info.offset.y);
-      }}
-      onDragEnd={() => {
-        setDragging(false);
-      }}
-      onUpdate={(latest) => {
-        const next: HandsetMotionOffset = {
-          x: typeof latest.x === 'number' ? latest.x : 0,
-          y: typeof latest.y === 'number' ? latest.y : 0,
-          rotate: typeof latest.rotate === 'number' ? latest.rotate : 0,
-        };
-        offsetRef.current = next;
-        onDragMotion?.(next);
-      }}
-      onHoverStart={() => setHovered(true)}
-      onHoverEnd={() => setHovered(false)}
-      className="relative z-20 flex flex-col items-center touch-none"
+    <motion.button
+      type="button"
+      onClick={onToggleOffHook}
+      onMouseEnter={() => onHoverChange(true)}
+      onMouseLeave={() => onHoverChange(false)}
+      aria-pressed={offHook}
+      aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
+      className="relative block w-full h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] rounded-[24px] select-none"
+      initial={!reducedMotion ? { y: -14, opacity: 0.4 } : false}
+      animate={
+        reducedMotion
+          ? { y: 0, x: 0, rotate: 0, scale: 1, opacity: 1 }
+          : {
+              y: offHook ? -14 : hovered ? -7 : 0,
+              x: isError ? [0, -4, 4, -3, 3, 0] : offHook ? -6 : 0,
+              rotate: offHook ? -3.2 : hovered ? -1.4 : 0,
+              scale: offHook ? 1.028 : hovered ? 1.015 : 1,
+              opacity: 1,
+            }
+      }
+      transition={
+        isError && shakeTick > 0
+          ? { duration: 0.36, ease: 'easeInOut' }
+          : { type: 'spring', stiffness: 260, damping: 22 }
+      }
     >
-      <button
-        type="button"
-        onClick={handleButtonClick}
-        aria-pressed={offHook}
-        aria-label={offHook ? 'Place handset back on cradle' : 'Lift handset'}
-        title={offHook ? 'Place handset on cradle' : 'Lift handset'}
-        className={`group relative flex flex-col items-center rounded-[36px] cursor-grab active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-teal-400 focus-visible:outline-offset-4 ${
-          dragging ? 'cursor-grabbing' : ''
-        }`}
+      <svg
+        viewBox="0 0 100 600"
+        preserveAspectRatio="none"
+        className="w-full h-full overflow-visible"
+        aria-hidden="true"
       >
-        <svg
-          viewBox="0 0 164 396"
-          className={`w-[156px] h-[388px] transition-[filter] duration-300 ${
-            offHook || dragging
-              ? 'drop-shadow-[14px_28px_24px_rgba(0,0,0,0.82)]'
-              : hovered
-                ? 'drop-shadow-[8px_18px_18px_rgba(0,0,0,0.76)]'
-                : 'drop-shadow-[4px_12px_14px_rgba(0,0,0,0.72)]'
-          }`}
-        >
-          <defs>
-            <linearGradient id={bodyGrad} x1="14%" y1="6%" x2="88%" y2="94%">
-              <stop offset="0%" stopColor="#3B4048" />
-              <stop offset="28%" stopColor="#262A30" />
-              <stop offset="68%" stopColor="#181B20" />
-              <stop offset="100%" stopColor="#0E1014" />
-            </linearGradient>
-            <linearGradient id={bevelGrad} x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#585F6B" stopOpacity="0.6" />
-              <stop offset="32%" stopColor="#292D33" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="#08090B" stopOpacity="0.88" />
-            </linearGradient>
-            <radialGradient id={cupShadeGrad} cx="44%" cy="34%" r="65%">
-              <stop offset="0%" stopColor="#464C56" stopOpacity="0.52" />
-              <stop offset="70%" stopColor="#1B1E23" stopOpacity="0.1" />
-              <stop offset="100%" stopColor="#090B0E" stopOpacity="0.62" />
-            </radialGradient>
-          </defs>
-
-          {/* Outer Sculpted Handset Silhouette */}
+        <defs>
+          <linearGradient id={`${idBase}-body`} x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="#40464F" />
+            <stop offset="9%" stopColor="#2B3037" />
+            <stop offset="50%" stopColor="#22262C" />
+            <stop offset="88%" stopColor="#1A1D22" />
+            <stop offset="100%" stopColor="#0E1013" />
+          </linearGradient>
+          <linearGradient id={`${idBase}-sheen`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#fff" stopOpacity="0.02" />
+            <stop offset="38%" stopColor="#fff" stopOpacity="0.09" />
+            <stop offset="100%" stopColor="#fff" stopOpacity="0" />
+          </linearGradient>
+          <filter id={`${idBase}-drop`} x="-40%" y="-10%" width="190%" height="130%">
+            <feDropShadow
+              dx={offHook ? 12 : 5}
+              dy={offHook ? 14 : 6}
+              stdDeviation={offHook ? 10 : 5}
+              floodColor="#000"
+              floodOpacity="0.6"
+            />
+          </filter>
+        </defs>
+        <g filter={`url(#${idBase}-drop)`}>
           <path
-            d="
-              M 82 14
-              C 112 14, 130 34, 130 68
-              C 130 98, 118 114, 112 136
-              C 106 162, 106 228, 112 254
-              C 118 276, 130 292, 130 322
-              C 130 356, 112 374, 82 374
-              C 52 374, 34 356, 34 322
-              C 34 292, 46 276, 52 254
-              C 58 228, 58 162, 52 136
-              C 46 114, 34 98, 34 68
-              C 34 34, 52 14, 82 14
-              Z
-            "
-            fill={`url(#${bodyGrad})`}
-            stroke="rgba(255,255,255,0.16)"
-            strokeWidth="1.2"
+            d="M7 20 C7 9 11 6 20 5 Q50 1 80 5 C89 6 94 9 94 20 C96 140 93 250 91 330 C90 420 89 500 88 572 C87 588 80 593 68 595 Q50 598 32 595 C20 593 13 588 12 572 C10 480 8 400 8 320 C7 220 6 120 7 20 Z"
+            fill={`url(#${idBase}-body)`}
+            stroke={offHook ? '#fb7185' : hovered ? '#8A95A6' : '#4A525D'}
+            strokeWidth={offHook ? 1.8 : 1}
+            vectorEffect="non-scaling-stroke"
           />
-
-          {/* Matte Contoured Ridge Highlight */}
+          <rect x="18" y="178" width="64" height="400" rx="20" fill={`url(#${idBase}-sheen)`} />
           <path
-            d="
-              M 82 20
-              C 106 20, 121 38, 121 68
-              C 121 95, 110 112, 105 135
-              C 99 162, 99 228, 105 255
-              C 110 278, 121 295, 121 322
-              C 121 350, 106 368, 82 368
-              C 58 368, 43 350, 43 322
-              C 43 295, 54 278, 59 255
-              C 65 228, 65 162, 59 135
-              C 54 112, 43 95, 43 68
-              C 43 38, 58 20, 82 20
-              Z
-            "
-            fill={`url(#${bevelGrad})`}
-          />
-
-          {/* Earpiece & Mouthpiece Acoustic Cups */}
-          <ellipse cx="82" cy="68" rx="38" ry="44" fill={`url(#${cupShadeGrad})`} />
-          <ellipse cx="82" cy="322" rx="38" ry="44" fill={`url(#${cupShadeGrad})`} />
-
-          {/* Precision Top-Left Specular Edge Glint */}
-          <path
-            d="M 50 42 C 41 64, 43 92, 54 124 C 62 156, 62 232, 54 264 C 43 296, 41 324, 50 346"
+            d="M16 14 C17 70 16 120 15 176 M85 14 C84 70 85 120 86 176"
             fill="none"
-            stroke="rgba(255,255,255,0.22)"
+            stroke="#fff"
+            strokeOpacity="0.14"
             strokeWidth="1.5"
-            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
           />
-
-          {/* Tactile Earpiece Acoustic Micro-Perforations */}
-          <g fill="rgba(255,255,255,0.11)">
-            <circle cx="76" cy="54" r="1.1" />
-            <circle cx="82" cy="54" r="1.1" />
-            <circle cx="88" cy="54" r="1.1" />
-            <circle cx="79" cy="60" r="1.1" />
-            <circle cx="85" cy="60" r="1.1" />
-          </g>
-
-          {/* Molded Strain-Relief Cord Boot */}
-          <rect
-            x="71"
-            y="371"
-            width="22"
-            height="19"
-            rx="5"
-            fill="#14161A"
-            stroke="rgba(255,255,255,0.14)"
-            strokeWidth="1"
-          />
-          <line x1="75" y1="378" x2="89" y2="378" stroke="rgba(255,255,255,0.2)" strokeWidth="1.4" strokeLinecap="round" />
-          <line x1="75" y1="383" x2="89" y2="383" stroke="rgba(255,255,255,0.16)" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
-
-        {/* Subtle Hardware Hint Tooltip */}
-        <span
-          className={`pointer-events-none absolute bottom-11 px-2.5 py-1 rounded-md text-[11px] font-medium tracking-wide bg-[#111318]/90 border shadow-lg backdrop-blur-xs transition-opacity duration-150 whitespace-nowrap ${
-            offHook
-              ? 'opacity-95 text-teal-300 border-teal-400/35'
-              : 'opacity-0 group-hover:opacity-95 group-focus-visible:opacity-95 text-slate-100 border-white/15'
-          }`}
-        >
-          {offHook ? 'Place handset down' : 'Lift handset'}
-        </span>
-      </button>
-    </motion.div>
+          {[0, 1, 2, 3, 4].map((slot) => (
+            <g key={slot}>
+              <rect x="21" y={40 + slot * 29} width="58" height="9" rx="2" fill="#07080A" />
+              <rect
+                x="21"
+                y={49 + slot * 29}
+                width="58"
+                height="2"
+                rx="1"
+                fill="#fff"
+                opacity="0.2"
+              />
+            </g>
+          ))}
+          {isAuthenticating && (
+            <circle cx="50" cy="20" r="3" fill="#F59E0B">
+              <animate
+                attributeName="opacity"
+                values="0.35;1;0.35"
+                dur="0.75s"
+                repeatCount="indefinite"
+              />
+            </circle>
+          )}
+        </g>
+      </svg>
+    </motion.button>
   );
 }

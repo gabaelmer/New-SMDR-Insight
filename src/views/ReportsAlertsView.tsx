@@ -124,6 +124,9 @@ interface ReportSchedule {
   format: string;
   recipients: string;
   timezone?: string | null;
+  filters_json?: string | null;
+  filters_verified?: number;
+  needsFilterReview?: boolean;
   enabled: number;
   next_run_at?: string | null;
   last_run_at?: string | null;
@@ -267,6 +270,53 @@ function getCallPresetForEvent(ev: AlertEvent): CallFilterPreset {
   }
   if (lower.includes('duration') || lower.includes('long')) return { direction: 'OUTBOUND' };
   return { direction: 'OUTBOUND' };
+}
+
+function summarizeScheduleFilters(
+  rawJson: string | null | undefined,
+  sites: ReportSiteOption[],
+  departments: ReportDepartmentOption[],
+  groupOptions: ReportGroupOption[]
+): string[] {
+  if (!rawJson) return [];
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object') return [];
+  const parts: string[] = [];
+  if (typeof parsed.siteId === 'number') {
+    const site = sites.find((s) => s.id === parsed.siteId);
+    parts.push(`Site: ${site ? site.name : `#${parsed.siteId}`}`);
+  }
+  if (parsed.departmentUnassigned === true || parsed.departmentId === 'unassigned') {
+    parts.push('Dept: Unassigned');
+  } else if (typeof parsed.departmentId === 'number') {
+    const dept = departments.find((d) => d.id === parsed.departmentId);
+    parts.push(`Dept: ${dept ? dept.name : `#${parsed.departmentId}`}`);
+  }
+  if (typeof parsed.direction === 'string' && parsed.direction) {
+    parts.push(`Dir: ${parsed.direction}`);
+  }
+  if (typeof parsed.destinationType === 'string' && parsed.destinationType) {
+    parts.push(`Dest: ${parsed.destinationType}`);
+  }
+  if (typeof parsed.trunkKey === 'string' && parsed.trunkKey) {
+    parts.push(`Trunk: ${parsed.trunkKey}`);
+  }
+  if (typeof parsed.search === 'string' && parsed.search) {
+    parts.push(`Search: "${parsed.search}"`);
+  }
+  if (typeof parsed.groupBy === 'string' && parsed.groupBy) {
+    const grp = groupOptions.find((g) => g.id === parsed.groupBy);
+    parts.push(`Group: ${grp ? grp.label : parsed.groupBy}`);
+  }
+  if (typeof parsed.viewMode === 'string' && parsed.viewMode !== 'standard') {
+    parts.push(`View: ${parsed.viewMode}`);
+  }
+  return parts;
 }
 
 export function ReportsAlertsView({
@@ -643,6 +693,19 @@ export function ReportsAlertsView({
       });
   }
 
+  function buildScheduleFilterPayload() {
+    return {
+      siteId: numericSiteId,
+      departmentId: departmentFilter && departmentFilter !== 'unassigned' ? Number(departmentFilter) : undefined,
+      departmentUnassigned: departmentFilter === 'unassigned' ? true : undefined,
+      direction: directionFilter || undefined,
+      destinationType: destinationFilter || undefined,
+      search: searchFilter.trim() || undefined,
+      groupBy: groupBy || undefined,
+      viewMode,
+    };
+  }
+
   async function handleToggleSchedule(s: ReportSchedule) {
     setErrorMsg('');
     setNotice('');
@@ -655,6 +718,27 @@ export function ReportsAlertsView({
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update scheduled report');
+    }
+  }
+
+  async function handleVerifyScheduleFilters(s: ReportSchedule, applyCurrentFilters: boolean) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/reports/schedules/${s.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(
+          applyCurrentFilters ? { filters: buildScheduleFilterPayload() } : { verifyFilters: true }
+        ),
+      });
+      setNotice(
+        applyCurrentFilters
+          ? `Applied active report filters to schedule "${s.name}".`
+          : `Confirmed saved filter criteria for schedule "${s.name}".`
+      );
+      await loadReports();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update schedule filters');
     }
   }
 
@@ -678,12 +762,7 @@ export function ReportsAlertsView({
           format: schedFormat,
           recipients: schedRecipients,
           timezone: schedTimezone.trim() || undefined,
-          filters: {
-            siteId: numericSiteId,
-            departmentId: departmentFilter && departmentFilter !== 'unassigned' ? Number(departmentFilter) : undefined,
-            groupBy: groupBy || undefined,
-            viewMode,
-          },
+          filters: buildScheduleFilterPayload(),
           enabled: true,
         }),
       });
@@ -2428,75 +2507,97 @@ export function ReportsAlertsView({
               )}
             </div>
 
-            {showAddSchedule && canManageSchedules && (
-              <form
-                onSubmit={handleCreateSchedule}
-                className="p-4 border-b border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-6 gap-3 text-xs items-end ui-notice-enter"
-              >
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Monthly Department Rollup"
-                    value={schedName}
-                    onChange={(e) => setSchedName(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Cadence</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder="daily 06:00 / weekly mon 06:00 / 1st of month, 06:00"
-                    value={schedFrequency}
-                    onChange={(e) => setSchedFrequency(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Timezone</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Asia/Manila"
-                    value={schedTimezone}
-                    onChange={(e) => setSchedTimezone(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Format</span>
-                  <select
-                    value={schedFormat}
-                    onChange={(e) => setSchedFormat(e.target.value as 'pdf' | 'xlsx' | 'csv')}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  >
-                    <option value="pdf">PDF</option>
-                    <option value="xlsx">Excel (.xlsx)</option>
-                    <option value="csv">CSV</option>
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Recipients</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder="finance@example.com"
-                    value={schedRecipients}
-                    onChange={(e) => setSchedRecipients(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+            {showAddSchedule && canManageSchedules && (() => {
+              const activeFilterSummary = summarizeScheduleFilters(
+                JSON.stringify(buildScheduleFilterPayload()),
+                reportSites,
+                departments,
+                groupOptions
+              );
+              const selectedReportDef = catalog.find((c) => c.id === selectedReport);
+              return (
+                <form
+                  onSubmit={handleCreateSchedule}
+                  className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-2.5 text-xs ui-notice-enter"
                 >
-                  Save schedule
-                </button>
-              </form>
-            )}
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Monthly Department Rollup"
+                        value={schedName}
+                        onChange={(e) => setSchedName(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Cadence</span>
+                      <input
+                        type="text"
+                        required
+                        placeholder="daily 06:00 / weekly mon 06:00 / 1st of month, 06:00"
+                        title='Accepted: "daily [HH:MM]", "weekly [Mon..Sun] [HH:MM]", "monthly [1..31] [HH:MM]", "1st of month, HH:MM"'
+                        value={schedFrequency}
+                        onChange={(e) => setSchedFrequency(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Timezone</span>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Asia/Manila"
+                        value={schedTimezone}
+                        onChange={(e) => setSchedTimezone(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Format</span>
+                      <select
+                        value={schedFormat}
+                        onChange={(e) => setSchedFormat(e.target.value as 'pdf' | 'xlsx' | 'csv')}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        <option value="pdf">PDF</option>
+                        <option value="xlsx">Excel (.xlsx)</option>
+                        <option value="csv">CSV</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Recipients</span>
+                      <input
+                        type="text"
+                        required
+                        placeholder="finance@example.com"
+                        value={schedRecipients}
+                        onChange={(e) => setSchedRecipients(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                    >
+                      Save schedule
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Captures template <strong className="text-slate-800 dark:text-slate-200">{selectedReportDef?.name || selectedReport}</strong>
+                      {activeFilterSummary.length > 0 ? ` · ${activeFilterSummary.join(' · ')}` : ' · All calls (no scope filters)'}
+                      {' '}(window dates computed automatically per run)
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Cadence syntax: daily [HH:MM], weekly [Mon..Sun] [HH:MM], monthly [1..31] [HH:MM]
+                    </span>
+                  </div>
+                </form>
+              );
+            })()}
 
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -2525,10 +2626,40 @@ export function ReportsAlertsView({
                           : s.delivery_status === 'failed'
                             ? 'Delivery failed'
                             : 'Saved only';
+                      const savedCriteria = summarizeScheduleFilters(s.filters_json, reportSites, departments, groupOptions);
+                      const templateTitle = catalog.find((c) => c.id === s.report_type)?.name || s.report_type;
+                      const needsReview = Boolean(s.needsFilterReview || s.filters_verified === 0);
                       return (
                         <tr key={s.id} className="hover:bg-[var(--glass-hover)]">
                           <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
                             <div>{s.name}</div>
+                            <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">
+                              {templateTitle}
+                              {savedCriteria.length > 0 ? ` · ${savedCriteria.join(' · ')}` : ' · All calls'}
+                            </div>
+                            {needsReview && (
+                              <div className="text-[11px] font-normal text-amber-700 dark:text-amber-300 mt-1 flex flex-wrap items-center gap-2">
+                                <span>Needs filter review (created prior to full filter persistence)</span>
+                                {canManageSchedules && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleVerifyScheduleFilters(s, false)}
+                                      className="font-medium underline hover:opacity-80"
+                                    >
+                                      Confirm current
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleVerifyScheduleFilters(s, true)}
+                                      className="font-medium underline hover:opacity-80"
+                                    >
+                                      Apply active filters
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
                             {s.last_error && (
                               <div className="text-[11px] font-normal text-rose-600 dark:text-rose-400 mt-0.5">
                                 Error: {s.last_error}

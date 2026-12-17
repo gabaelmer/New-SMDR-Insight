@@ -1,199 +1,317 @@
-import { ArrowLeft, CornerDownLeft, Delete } from 'lucide-react';
-import { motion } from 'motion/react';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  Clock,
+  Headphones,
+  MicOff,
+  Pause,
+  PhoneOff,
+  RotateCcw,
+  Settings,
+  User,
+  Voicemail,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-interface TelephoneKeypadProps {
-  darkScreen: boolean;
-  reducedMotion: boolean;
-  onDigitPress: (digit: string) => void;
-  onApplyToUsername?: (digits: string) => void;
-  onClose: () => void;
-}
+const DTMF_FREQS: Record<string, [number, number]> = {
+  '1': [697, 1209],
+  '2': [697, 1336],
+  '3': [697, 1477],
+  '4': [770, 1209],
+  '5': [770, 1336],
+  '6': [770, 1477],
+  '7': [852, 1209],
+  '8': [852, 1336],
+  '9': [852, 1477],
+  '*': [941, 1209],
+  '0': [941, 1336],
+  '#': [941, 1477],
+};
 
-const KEYPAD_KEYS: Array<{ digit: string; letters: string }> = [
-  { digit: '1', letters: '' },
-  { digit: '2', letters: 'ABC' },
-  { digit: '3', letters: 'DEF' },
-  { digit: '4', letters: 'GHI' },
-  { digit: '5', letters: 'JKL' },
-  { digit: '6', letters: 'MNO' },
-  { digit: '7', letters: 'PQRS' },
-  { digit: '8', letters: 'TUV' },
-  { digit: '9', letters: 'WXYZ' },
-  { digit: '*', letters: '' },
-  { digit: '0', letters: '+' },
-  { digit: '#', letters: '' },
+const DIAL_PAD_KEYS: Array<[string, string]> = [
+  ['1', ''],
+  ['2', 'ABC'],
+  ['3', 'DEF'],
+  ['4', 'GHI'],
+  ['5', 'JKL'],
+  ['6', 'MNO'],
+  ['7', 'PQRS'],
+  ['8', 'TUV'],
+  ['9', 'WXYZ'],
+  ['*', ''],
+  ['0', ''],
+  ['#', ''],
 ];
 
-export function TelephoneKeypad({
-  darkScreen,
-  reducedMotion,
-  onDigitPress,
-  onApplyToUsername,
-  onClose,
-}: TelephoneKeypadProps) {
-  const [digits, setDigits] = useState('');
-  const [activeKey, setActiveKey] = useState<string | null>(null);
+const KEY_BASE_CLASS =
+  'flex items-center justify-center gap-1 rounded-[5px] border-t border-white/15 bg-gradient-to-b from-[#3A4048] to-[#22262C] shadow-[0_3px_0_#0A0C0F] text-slate-200 cursor-pointer select-none touch-manipulation hover:from-[#474E58] active:translate-y-[3px] active:shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-gradient-end,#0d9488)]';
 
-  const triggerKey = useCallback(
-    (digit: string) => {
-      onDigitPress(digit);
-      setDigits((prev) => (prev.length >= 18 ? prev : `${prev}${digit}`));
-      setActiveKey(digit);
-      setTimeout(() => {
-        setActiveKey((cur) => (cur === digit ? null : cur));
-      }, 130);
-    },
-    [onDigitPress]
-  );
+export type PhysicalKeyId =
+  | 'contacts'
+  | 'history'
+  | 'voicemail'
+  | 'settings'
+  | 'volume-down'
+  | 'volume-up'
+  | 'goodbye'
+  | 'redial'
+  | 'hold'
+  | 'mute'
+  | 'speaker';
+
+export interface PhysicalKeypadState {
+  status: string;
+  muted: boolean;
+  held: boolean;
+  pressDigit: (digit: string) => void;
+  pressKey: (key: PhysicalKeyId) => void;
+}
+
+export function usePhysicalKeypad(options: {
+  offHook: boolean;
+  soundEnabled: boolean;
+  onToggleOffHook: () => void;
+  onInteraction?: (energy?: number) => void;
+}): PhysicalKeypadState {
+  const { offHook, soundEnabled, onToggleOffHook, onInteraction } = options;
+  const [dialed, setDialed] = useState('');
+  const [muted, setMuted] = useState(false);
+  const [held, setHeld] = useState(false);
+  const [volume, setVolume] = useState(3);
+  const [flashMsg, setFlashMsg] = useState('');
+  const lastDialedRef = useRef('');
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
-        return;
-      }
-      if (/^[0-9*#]$/.test(e.key)) {
-        e.preventDefault();
-        triggerKey(e.key);
-      } else if (e.key === 'Backspace') {
-        e.preventDefault();
-        setDigits((prev) => prev.slice(0, -1));
-      }
-    };
+    if (!flashMsg) return;
+    const timer = window.setTimeout(() => setFlashMsg(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [flashMsg]);
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, triggerKey]);
+  useEffect(() => {
+    return () => {
+      void audioCtxRef.current?.close().catch(() => undefined);
+    };
+  }, []);
+
+  const playKeypadTone = useCallback(
+    (freqs: number[], vol = volume) => {
+      if (muted || !soundEnabled || vol === 0 || typeof window === 'undefined') return;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        const ctx = (audioCtxRef.current ??= new AudioCtx());
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => undefined);
+        }
+        for (const freq of freqs) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.frequency.value = freq;
+          gain.gain.setValueAtTime(vol * 0.012, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16);
+          osc.connect(gain).connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.17);
+        }
+      } catch {
+        // Ignore browser AudioContext errors gracefully
+      }
+    },
+    [muted, soundEnabled, volume]
+  );
+
+  const pressDigit = useCallback(
+    (digit: string) => {
+      const freqs = DTMF_FREQS[digit];
+      if (freqs) playKeypadTone(freqs);
+      setFlashMsg('');
+      onInteraction?.(0.55);
+      setDialed((prev) => {
+        const next = (prev + digit).slice(-16);
+        lastDialedRef.current = next;
+        return next;
+      });
+    },
+    [playKeypadTone, onInteraction]
+  );
+
+  const pressKey = useCallback(
+    (key: PhysicalKeyId) => {
+      if (key !== 'mute') {
+        playKeypadTone([620]);
+      }
+      onInteraction?.(0.35);
+      switch (key) {
+        case 'contacts':
+          document.getElementById('smdr-login-username')?.focus();
+          setFlashMsg('Enter your username');
+          break;
+        case 'history':
+          setFlashMsg('Sign in to view call history');
+          break;
+        case 'voicemail':
+          setFlashMsg('No new voicemail');
+          break;
+        case 'settings':
+          setFlashMsg('Sign in to open settings');
+          break;
+        case 'volume-down':
+        case 'volume-up': {
+          const nextVol = Math.max(0, Math.min(5, volume + (key === 'volume-up' ? 1 : -1)));
+          setVolume(nextVol);
+          setFlashMsg(`Volume ${'▮'.repeat(nextVol)}${'▯'.repeat(5 - nextVol)}`);
+          break;
+        }
+        case 'goodbye':
+          setDialed('');
+          setHeld(false);
+          setFlashMsg('Call ended');
+          if (offHook) onToggleOffHook();
+          break;
+        case 'redial':
+          setDialed(lastDialedRef.current);
+          setFlashMsg(lastDialedRef.current ? '' : 'No number to redial');
+          break;
+        case 'hold':
+          setHeld((prev) => !prev);
+          setFlashMsg('');
+          break;
+        case 'mute':
+          setMuted((prev) => !prev);
+          setFlashMsg('');
+          break;
+        case 'speaker':
+          onToggleOffHook();
+          break;
+      }
+    },
+    [playKeypadTone, volume, offHook, onToggleOffHook, onInteraction]
+  );
+
+  const status =
+    flashMsg ||
+    [held ? 'On hold' : '', dialed ? `Dialing ${dialed}` : '', muted ? 'Muted' : '']
+      .filter(Boolean)
+      .join(' · ');
+
+  return {
+    status,
+    muted,
+    held,
+    pressDigit,
+    pressKey,
+  };
+}
+
+interface TelephoneKeypadProps {
+  muted: boolean;
+  held: boolean;
+  speaker: boolean;
+  onDigit: (digit: string) => void;
+  onKey: (key: PhysicalKeyId) => void;
+}
+
+export function TelephoneKeypad({
+  muted,
+  held,
+  speaker,
+  onDigit,
+  onKey,
+}: TelephoneKeypadProps) {
+  const iconCls = 'w-4 h-4';
+
+  const renderUtilKey = (
+    id: PhysicalKeyId,
+    label: string,
+    icon: React.ReactNode,
+    pressed?: boolean,
+    extraClass = ''
+  ) => (
+    <button
+      key={id}
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      onClick={() => onKey(id)}
+      className={`${KEY_BASE_CLASS} h-8 ${
+        pressed ? '!text-rose-400 ring-1 ring-rose-400/70' : ''
+      } ${extraClass}`}
+    >
+      {icon}
+    </button>
+  );
 
   return (
-    <motion.div
-      initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18 }}
-      className="space-y-3.5"
-      role="region"
-      aria-label="Interactive telephone keypad"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h1
-            className={`font-display text-lg font-bold tracking-tight ${
-              darkScreen ? 'text-slate-100' : 'text-[#102033]'
-            }`}
-          >
-            Telephone Keypad
-          </h1>
-          <p className={`text-xs ${darkScreen ? 'text-slate-400' : 'text-slate-500'}`}>
-            Numeric entry &amp; optional DTMF tone preview
-          </p>
+    <div role="group" aria-label="Phone keys" className="flex justify-between gap-4 px-2 pb-1">
+      {/* Left Function Keys & Rocker */}
+      <div className="w-16 flex flex-col justify-between gap-2">
+        {renderUtilKey('contacts', 'Contacts', <User className={iconCls} aria-hidden="true" />)}
+        {renderUtilKey('history', 'Call history', <Clock className={iconCls} aria-hidden="true" />)}
+        {renderUtilKey('voicemail', 'Voicemail', <Voicemail className={iconCls} aria-hidden="true" />)}
+        {renderUtilKey('settings', 'Settings', <Settings className={iconCls} aria-hidden="true" />)}
+        <div className="flex gap-px">
+          {renderUtilKey(
+            'volume-down',
+            'Volume down',
+            <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />,
+            undefined,
+            'flex-1'
+          )}
+          {renderUtilKey(
+            'volume-up',
+            'Volume up',
+            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />,
+            undefined,
+            'flex-1'
+          )}
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#008F8C] ${
-            darkScreen
-              ? 'bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Sign in</span>
-        </button>
       </div>
 
-      {/* Tactile LCD Readout */}
-      <div
-        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border ${
-          darkScreen
-            ? 'bg-[#090D16] border-slate-700/80 text-teal-300'
-            : 'bg-slate-900 border-slate-800 text-teal-300'
-        }`}
-      >
-        <span className="font-mono tabular-nums text-lg tracking-wider truncate min-h-[26px]">
-          {digits || 'Enter digits...'}
-        </span>
-        <button
-          type="button"
-          onClick={() => setDigits((prev) => prev.slice(0, -1))}
-          disabled={!digits}
-          aria-label="Backspace digit"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-35 transition-colors cursor-pointer shrink-0"
-        >
-          <Delete className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* 3x4 Tactile Dial Grid */}
-      <div className="grid grid-cols-3 gap-2">
-        {KEYPAD_KEYS.map((key) => {
-          const isLit = activeKey === key.digit;
-          return (
-            <motion.button
-              key={key.digit}
-              type="button"
-              whileTap={reducedMotion ? undefined : { scale: 0.96, y: 1.5 }}
-              transition={{ duration: 0.09 }}
-              onClick={() => triggerKey(key.digit)}
-              aria-label={`Dial ${key.digit}${key.letters ? ` ${key.letters}` : ''}`}
-              className={`h-11 rounded-xl border flex items-center justify-center gap-1.5 transition-all cursor-pointer select-none focus-visible:outline-2 focus-visible:outline-[#008F8C] ${
-                isLit
-                  ? darkScreen
-                    ? 'bg-teal-500/20 border-teal-400 text-teal-200 shadow-[0_0_12px_rgba(20,184,166,0.3)]'
-                    : 'bg-teal-50 border-[#008F8C] text-[#008F8C] shadow-[0_0_10px_rgba(0,143,140,0.22)]'
-                  : darkScreen
-                    ? 'bg-slate-800/85 hover:bg-slate-800 border-slate-700 hover:border-teal-400/60 text-slate-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                    : 'bg-slate-50 hover:bg-teal-50/70 border-slate-200 hover:border-[#008F8C]/60 text-[#102033] shadow-[0_1px_2px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.9)]'
-              }`}
-            >
-              <span className="font-display font-bold text-base tabular-nums">{key.digit}</span>
-              {key.letters && (
-                <span
-                  className={`text-[9px] font-semibold tracking-wider ${
-                    darkScreen ? 'text-slate-400' : 'text-slate-400'
-                  }`}
-                >
-                  {key.letters}
-                </span>
-              )}
-            </motion.button>
-          );
-        })}
-      </div>
-
-      <div className="flex items-center gap-2 pt-0.5">
-        <button
-          type="button"
-          onClick={() => setDigits('')}
-          disabled={!digits}
-          className={`py-2.5 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap ${
-            darkScreen
-              ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          Clear
-        </button>
-        {onApplyToUsername && (
+      {/* Center 3x4 Physical DTMF Dial Pad */}
+      <div className="grid grid-cols-3 gap-x-3 gap-y-2 flex-1 max-w-[300px] self-center">
+        {DIAL_PAD_KEYS.map(([digit, letters]) => (
           <button
+            key={digit}
             type="button"
-            disabled={!digits}
-            onClick={() => {
-              onApplyToUsername(digits);
-              onClose();
-            }}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3.5 rounded-xl text-xs font-semibold text-white bg-[#008F8C] hover:bg-[#007674] disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
+            aria-label={`Dial ${digit}`}
+            onClick={() => onDigit(digit)}
+            className={`${KEY_BASE_CLASS} h-10`}
           >
-            <CornerDownLeft className="w-3.5 h-3.5" />
-            <span>Enter in Username</span>
+            <span className="text-base font-semibold leading-none">{digit}</span>
+            {letters && (
+              <span className="text-[8px] font-semibold tracking-wider text-slate-400">
+                {letters}
+              </span>
+            )}
           </button>
+        ))}
+      </div>
+
+      {/* Right Call Control Keys */}
+      <div className="w-16 flex flex-col justify-between gap-2">
+        {renderUtilKey(
+          'goodbye',
+          'Goodbye',
+          <PhoneOff className={`${iconCls} text-rose-400`} aria-hidden="true" />
+        )}
+        {renderUtilKey('redial', 'Redial', <RotateCcw className={iconCls} aria-hidden="true" />)}
+        {renderUtilKey('hold', 'Hold', <Pause className={iconCls} aria-hidden="true" />, held)}
+        {renderUtilKey('mute', 'Mute', <MicOff className={iconCls} aria-hidden="true" />, muted)}
+        {renderUtilKey(
+          'speaker',
+          'Speaker',
+          <>
+            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>/</span>
+            <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+          </>,
+          speaker
         )}
       </div>
-    </motion.div>
+    </div>
   );
 }

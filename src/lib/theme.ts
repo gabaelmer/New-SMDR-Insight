@@ -2,35 +2,76 @@ import type { UiThemeSettings } from '../types/smdr.ts';
 
 const ACCENT_PALETTE: Record<
   UiThemeSettings['accentHue'],
-  { primary: string; hover: string; soft: string; softDark: string; border: string }
+  {
+    bright: string;
+    primary: string;
+    hover: string;
+    gradientEnd: string;
+    soft: string;
+    softDark: string;
+    border: string;
+    canvasGlow1: string;
+    canvasGlow2: string;
+    canvasGlow3: string;
+    canvasGlow1Dark: string;
+    canvasGlow2Dark: string;
+  }
 > = {
   teal: {
+    bright: '#40e5cf',
     primary: '#0f766e',
     hover: '#115e59',
+    gradientEnd: '#0d9488',
     soft: 'rgba(15, 118, 110, 0.12)',
     softDark: 'rgba(45, 212, 191, 0.14)',
     border: 'rgba(15, 118, 110, 0.28)',
+    canvasGlow1: 'rgba(20, 184, 166, 0.18)',
+    canvasGlow2: 'rgba(56, 189, 248, 0.17)',
+    canvasGlow3: 'rgba(14, 116, 144, 0.12)',
+    canvasGlow1Dark: 'rgba(15, 118, 110, 0.28)',
+    canvasGlow2Dark: 'rgba(3, 105, 161, 0.23)',
   },
   sky: {
+    bright: '#63c9ff',
     primary: '#0369a1',
     hover: '#075985',
+    gradientEnd: '#0284c7',
     soft: 'rgba(3, 105, 161, 0.12)',
     softDark: 'rgba(56, 189, 248, 0.15)',
     border: 'rgba(3, 105, 161, 0.28)',
+    canvasGlow1: 'rgba(14, 165, 233, 0.18)',
+    canvasGlow2: 'rgba(99, 102, 241, 0.15)',
+    canvasGlow3: 'rgba(3, 105, 161, 0.12)',
+    canvasGlow1Dark: 'rgba(3, 105, 161, 0.30)',
+    canvasGlow2Dark: 'rgba(67, 56, 202, 0.22)',
   },
   indigo: {
+    bright: '#a5a4ff',
     primary: '#4338ca',
     hover: '#3730a3',
+    gradientEnd: '#6366f1',
     soft: 'rgba(67, 56, 202, 0.12)',
     softDark: 'rgba(129, 140, 248, 0.16)',
     border: 'rgba(67, 56, 202, 0.28)',
+    canvasGlow1: 'rgba(99, 102, 241, 0.18)',
+    canvasGlow2: 'rgba(168, 85, 247, 0.14)',
+    canvasGlow3: 'rgba(67, 56, 202, 0.11)',
+    canvasGlow1Dark: 'rgba(67, 56, 202, 0.30)',
+    canvasGlow2Dark: 'rgba(126, 34, 206, 0.22)',
   },
   emerald: {
+    bright: '#66e8a6',
     primary: '#047857',
     hover: '#065f46',
+    gradientEnd: '#10b981',
     soft: 'rgba(4, 120, 87, 0.12)',
     softDark: 'rgba(52, 211, 153, 0.14)',
     border: 'rgba(4, 120, 87, 0.28)',
+    canvasGlow1: 'rgba(16, 185, 129, 0.17)',
+    canvasGlow2: 'rgba(56, 189, 248, 0.14)',
+    canvasGlow3: 'rgba(4, 120, 87, 0.11)',
+    canvasGlow1Dark: 'rgba(4, 120, 87, 0.28)',
+    canvasGlow2Dark: 'rgba(3, 105, 161, 0.20)',
   },
 };
 
@@ -116,8 +157,16 @@ export function applyUiThemeToDocument(rawTheme?: UiThemeSettings | null): void 
   root.style.setProperty('--glass-blur', `${theme.glassBlurPx}px`);
   root.style.setProperty('--glass-tint', tintLight.toFixed(2));
   root.style.setProperty('--glass-tint-dark', tintDark.toFixed(2));
+  root.style.setProperty('--dashboard-accent', isDark ? palette.bright : palette.primary);
   root.style.setProperty('--accent-primary', palette.primary);
   root.style.setProperty('--accent-hover', palette.hover);
+  root.style.setProperty('--accent-gradient-end', palette.gradientEnd);
   root.style.setProperty('--accent-soft', isDark ? palette.softDark : palette.soft);
-  root.style.setProperty('--accent-soft-border', palette.border);
+  root.style.setProperty(
+    '--accent-soft-border',
+    isDark ? `color-mix(in srgb, ${palette.bright} 35%, transparent)` : palette.border
+  );
+  root.style.setProperty('--canvas-glow-1', isDark ? palette.canvasGlow1Dark : palette.canvasGlow1);
+  root.style.setProperty('--canvas-glow-2', isDark ? palette.canvasGlow2Dark : palette.canvasGlow2);
+  root.style.setProperty('--canvas-glow-3', isDark ? palette.canvasGlow1Dark : palette.canvasGlow3);
 }

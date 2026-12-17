@@ -703,3 +703,451 @@ describe('P1 #8 — Extension ownership temporal consistency & date validation',
     }
   });
 });
+
+import { calculateChargeFromRule, phpToCentavos, roundPercentHalfUp } from '../src/server/smdr/rating.ts';
+import { processDueReportSchedules } from '../src/server/reportScheduler.ts';
+
+describe('P1-01 — Exact decimal half-up markup, VAT, PHP-to-centavos, and simulator vs live call parity', () => {
+  it('handles exact half, below-half, above-half, zero markup, and 12% VAT consistently without float drift', () => {
+    // Exact half: 625 * 2.32% = 14.5 -> 15 markup, 640 subscriber charge
+    const exactHalf = calculateChargeFromRule({
+      durationSec: 60,
+      initialChargeCentavos: 625,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 0,
+      subsequentIntervalSec: 60,
+      connectionFeeCentavos: 0,
+      subscriberMarkupPct: 2.32,
+      roundingMode: 'ceil',
+      taxPercent: 0,
+    });
+    expect(exactHalf.baseCostCentavos).toBe(625);
+    expect(exactHalf.markupAmountCentavos).toBe(15);
+    expect(exactHalf.subscriberChargeCentavos).toBe(640);
+
+    // Just below half: 625 * 2.31% = 14.4375 -> 14 markup, 639 subscriber charge
+    const belowHalf = calculateChargeFromRule({
+      durationSec: 60,
+      initialChargeCentavos: 625,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 0,
+      subsequentIntervalSec: 60,
+      connectionFeeCentavos: 0,
+      subscriberMarkupPct: 2.31,
+      roundingMode: 'ceil',
+      taxPercent: 0,
+    });
+    expect(belowHalf.markupAmountCentavos).toBe(14);
+    expect(belowHalf.subscriberChargeCentavos).toBe(639);
+
+    // Just above half: 625 * 2.33% = 14.5625 -> 15 markup, 640 subscriber charge
+    const aboveHalf = calculateChargeFromRule({
+      durationSec: 60,
+      initialChargeCentavos: 625,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 0,
+      subsequentIntervalSec: 60,
+      connectionFeeCentavos: 0,
+      subscriberMarkupPct: 2.33,
+      roundingMode: 'ceil',
+      taxPercent: 0,
+    });
+    expect(aboveHalf.markupAmountCentavos).toBe(15);
+    expect(aboveHalf.subscriberChargeCentavos).toBe(640);
+
+    // Zero markup + 12% VAT: 625 * 12% = 75 VAT exact
+    const zeroMarkupVat = calculateChargeFromRule({
+      durationSec: 60,
+      initialChargeCentavos: 625,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 0,
+      subsequentIntervalSec: 60,
+      connectionFeeCentavos: 0,
+      subscriberMarkupPct: 0,
+      roundingMode: 'ceil',
+      taxPercent: 12,
+    });
+    expect(zeroMarkupVat.markupAmountCentavos).toBe(0);
+    expect(zeroMarkupVat.subscriberChargeCentavos).toBe(625);
+    expect(zeroMarkupVat.taxCentavos).toBe(75);
+
+    // Exact half + 12% VAT: 640 * 12% = 76.8 -> 77 VAT
+    const halfPlusVat = calculateChargeFromRule({
+      durationSec: 60,
+      initialChargeCentavos: 625,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 0,
+      subsequentIntervalSec: 60,
+      connectionFeeCentavos: 0,
+      subscriberMarkupPct: 2.32,
+      roundingMode: 'ceil',
+      taxPercent: 12,
+    });
+    expect(halfPlusVat.subscriberChargeCentavos).toBe(640);
+    expect(halfPlusVat.taxCentavos).toBe(77);
+
+    // Exact half VAT check: 125 * 12% = 15, 100 * 0.5% = 1, 100 * 0.49% = 0, PHP 1.005 -> 101 centavos
+    expect(roundPercentHalfUp(100, 0.49)).toBe(0);
+    expect(roundPercentHalfUp(100, 0.5)).toBe(1);
+    expect(roundPercentHalfUp(100, 0.51)).toBe(1);
+    expect(phpToCentavos(1.005)).toBe(101);
+    expect(phpToCentavos(6.25)).toBe(625);
+  });
+
+  it('matches /api/v1/rating/preview simulator against persisted new-call charges', async () => {
+    const { adminId, token, suf } = setupAuth();
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    const site = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+    const planId = Number(
+      db
+        .prepare("INSERT INTO tariff_plans (name, description, is_default, local_calls_free, tax_percent) VALUES (?, 'P1-01 Parity', 0, 1, 12)")
+        .run(`P101-Plan-${suf}`).lastInsertRowid
+    );
+    const customPbxId = Number(
+      db
+        .prepare("INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, parser_profile, home_area_code, default_tariff_plan_id, collection_enabled) VALUES (?, ?, '10.99.1.1', 1752, ?, 'level2_207', '02', ?, 0)")
+        .run(site.id, `PBX-P101-${suf}`, `1${suf.slice(-2)}`, planId).lastInsertRowid
+    );
+    const rvId = Number(
+      db
+        .prepare("INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, effective_to, is_active) VALUES (?, 'v-p101', '2026-01-01', NULL, 1)")
+        .run(planId).lastInsertRowid
+    );
+
+    let callId: number | null = null;
+    let rawId: number | null = null;
+    try {
+      const simRes = await fetch(`${baseUrl}/rating/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          durationSec: 60,
+          initialChargePhp: 6.25,
+          initialIntervalSec: 60,
+          subsequentChargePhp: 0,
+          subsequentIntervalSec: 60,
+          connectionFeePhp: 0,
+          minimumChargePhp: 0,
+          minDurationSec: 0,
+          subscriberMarkupPct: 2.32,
+          fixedFeePhp: 0,
+          roundingMode: 'ceil',
+          taxPercent: 12,
+        }),
+      });
+      expect(simRes.status).toBe(200);
+      const simJson = (await simRes.json()) as {
+        baseCostCentavos: number;
+        markupAmountCentavos: number;
+        subscriberChargeCentavos: number;
+        taxCentavos: number;
+      };
+      expect(simJson.baseCostCentavos).toBe(625);
+      expect(simJson.markupAmountCentavos).toBe(15);
+      expect(simJson.subscriberChargeCentavos).toBe(640);
+      expect(simJson.taxCentavos).toBe(77);
+
+      const patRes = await fetch(`${baseUrl}/tariffs/patterns`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rateVersionId: rvId,
+          rateName: 'Exact Half Mobile',
+          callType: 'MOBILE',
+          pattern: '^0917',
+          priority: 99,
+          initialChargePhp: 6.25,
+          initialIntervalSec: 60,
+          subsequentChargePhp: 0,
+          subsequentIntervalSec: 60,
+          subscriberMarkupPct: 2.32,
+          taxPercent: 12,
+          roundingMode: 'ceil',
+          enabled: true,
+        }),
+      });
+      expect(patRes.status).toBe(201);
+
+      const rawText = encodeFixedWidthRecord('level2_207', {
+        date: '12/15',
+        start_time: '10:00:00',
+        duration: '00:01:00',
+        calling_party: '2001',
+        called_party: 'T001',
+        dialed_digits: '09178880001',
+        completion_status: 'A',
+        call_identifier: `M${suf.slice(-7)}`,
+      });
+      rawId = Number(
+        db
+          .prepare("INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, source_checksum, parse_status) VALUES (?, 'import', ?, ?, ?, 'parsed')")
+          .run(customPbxId, rawText, rawText.length, `p101-${suf}`).lastInsertRowid
+      );
+      const correlated = processAndCorrelateParsedLeg({
+        rawRecordId: rawId,
+        pbxId: customPbxId,
+        siteId: site.id,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        parsed: parseSmdrRecord(rawText, 'level2_207', new Date('2026-12-15T10:00:00Z')),
+      });
+      callId = correlated.logicalCallId;
+
+      const persisted = db
+        .prepare('SELECT base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM logical_calls WHERE id = ?')
+        .get(callId) as { base_cost_centavos: number; subscriber_charge_centavos: number; tax_centavos: number };
+      expect(persisted.base_cost_centavos).toBe(simJson.baseCostCentavos);
+      expect(persisted.subscriber_charge_centavos).toBe(simJson.subscriberChargeCentavos);
+      expect(persisted.tax_centavos).toBe(simJson.taxCentavos);
+    } finally {
+      if (callId) {
+        db.prepare('DELETE FROM alert_events WHERE logical_call_id = ?').run(callId);
+        db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(callId);
+        db.prepare('DELETE FROM call_legs WHERE logical_call_id = ?').run(callId);
+        db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      }
+      if (rawId) db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(rawId);
+      db.prepare('DELETE FROM digit_patterns WHERE rate_version_id = ?').run(rvId);
+      db.prepare('DELETE FROM rate_versions WHERE id = ?').run(rvId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(customPbxId);
+      db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(planId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(adminId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('P1-02 — Scheduled report filter parity (unassigned, direction, destination, search), dept-scope enforcement & legacy review', () => {
+  it('produces identical CSV rows between scheduled execution and manual export, enforces dept scope, and flags legacy schedules', async () => {
+    const { adminId, token, suf } = setupAuth();
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    const site = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+    const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id LIMIT 1').get() as { id: number };
+    const deptA = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Sales')").run(site.id, `DeptA-${suf}`).lastInsertRowid
+    );
+    const deptB = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Finance')").run(site.id, `DeptB-${suf}`).lastInsertRowid
+    );
+    const mgrUserId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Dept Billing', ?, 'Billing Administrator', ?, ?, 1)")
+        .run(`dept_bill_${suf}`, `db_${suf}@example.com`, deptA, hashPassword('DeptPass123!')).lastInsertRowid
+    );
+    const deptToken = signToken({
+      id: mgrUserId,
+      username: `dept_bill_${suf}`,
+      fullName: 'Dept Billing',
+      email: `db_${suf}@example.com`,
+      role: 'Billing Administrator',
+      departmentId: deptA,
+    });
+
+    const callIds: number[] = [];
+    const createdFiles: string[] = [];
+    const scheduleIds: number[] = [];
+
+    try {
+      const insCall = db.prepare(
+        `INSERT INTO logical_calls (
+          correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+          direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits, normalized_number,
+          extension_number, department_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+        ) VALUES (?, ?, ?, '2026-12-01T10:00:00Z', '2026-12-01T10:02:00Z', 120, 120, ?, ?, 'ANSWERED', 'RATED', ?, ?, ?, ?, ?, ?, 300, 350, 42)`
+      );
+
+      const tagExt = `2004`;
+      // 1. Target match: Unassigned, OUTBOUND, MOBILE, 2004
+      callIds.push(Number(insCall.run(`p102-target-${suf}`, pbx.id, site.id, 'OUTBOUND', 'MOBILE', tagExt, '09175551111', '09175551111', '09175551111', tagExt, null).lastInsertRowid));
+      // 2. Non-match: Assigned to DeptA, OUTBOUND, MOBILE, 2004
+      callIds.push(Number(insCall.run(`p102-depta-${suf}`, pbx.id, site.id, 'OUTBOUND', 'MOBILE', tagExt, '09175552222', '09175552222', '09175552222', tagExt, deptA).lastInsertRowid));
+      // 3. Non-match: Unassigned, OUTBOUND, LOCAL, 2004
+      callIds.push(Number(insCall.run(`p102-local-${suf}`, pbx.id, site.id, 'OUTBOUND', 'LOCAL', tagExt, '0285553333', '0285553333', '0285553333', tagExt, null).lastInsertRowid));
+      // 4. Non-match: Unassigned, INBOUND, MOBILE, 2004
+      callIds.push(Number(insCall.run(`p102-inb-${suf}`, pbx.id, site.id, 'INBOUND', 'MOBILE', '09175554444', tagExt, tagExt, tagExt, tagExt, null).lastInsertRowid));
+      // 5. Non-match: Assigned to DeptB, OUTBOUND, NDD, 2005
+      callIds.push(Number(insCall.run(`p102-deptb-${suf}`, pbx.id, site.id, 'OUTBOUND', 'NDD', '2005', '0325555555', '0325555555', '0325555555', '2005', deptB).lastInsertRowid));
+
+      // Conflicting unassigned + specific departmentId -> 400
+      const conflictRes = await fetch(`${baseUrl}/reports/schedules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Conflicting Scope',
+          reportType: 'detailed_calls',
+          frequency: 'daily 06:00',
+          format: 'csv',
+          recipients: 'ops@example.com',
+          filters: { departmentId: deptA, departmentUnassigned: true },
+        }),
+      });
+      expect(conflictRes.status).toBe(400);
+
+      // Department-restricted user asking for unassigned -> 403
+      const unauthUnassignedRes = await fetch(`${baseUrl}/reports/schedules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${deptToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Dept Forbidden Unassigned',
+          reportType: 'detailed_calls',
+          frequency: 'daily 06:00',
+          format: 'csv',
+          recipients: 'dept@example.com',
+          filters: { departmentUnassigned: true },
+        }),
+      });
+      expect(unauthUnassignedRes.status).toBe(403);
+
+      // Department-restricted user creating scoped schedule -> forced departmentId = deptA
+      const deptSchedRes = await fetch(`${baseUrl}/reports/schedules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${deptToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `DeptA Mobile ${suf}`,
+          reportType: 'detailed_calls',
+          frequency: 'daily 06:00',
+          format: 'csv',
+          recipients: 'depta@example.com',
+          timezone: 'UTC',
+          filters: { direction: 'OUTBOUND', destinationType: 'MOBILE', search: '2004' },
+        }),
+      });
+      expect(deptSchedRes.status).toBe(201);
+      const deptSchedJson = (await deptSchedRes.json()) as { id: number; filters: { departmentId?: number } };
+      scheduleIds.push(deptSchedJson.id);
+      expect(deptSchedJson.filters.departmentId).toBe(deptA);
+
+      // Unrestricted admin creates unassigned OUTBOUND MOBILE search='2004' schedule
+      const unassignedSchedRes = await fetch(`${baseUrl}/reports/schedules`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `Unassigned Mobile ${suf}`,
+          reportType: 'detailed_calls',
+          frequency: 'daily 06:00',
+          format: 'csv',
+          recipients: 'ops@example.com',
+          timezone: 'UTC',
+          filters: { departmentUnassigned: true, direction: 'OUTBOUND', destinationType: 'MOBILE', search: '2004' },
+        }),
+      });
+      expect(unassignedSchedRes.status).toBe(201);
+      const unassignedSchedId = ((await unassignedSchedRes.json()) as { id: number }).id;
+      scheduleIds.push(unassignedSchedId);
+
+      // Force both schedules due on 2026-12-02T06:00:00Z (window: 2026-12-01..2026-12-01)
+      db.prepare("UPDATE report_schedules SET next_run_at = '2026-12-02T06:00:00.000Z' WHERE id IN (?, ?)").run(
+        unassignedSchedId,
+        deptSchedJson.id
+      );
+
+      // Also insert a legacy schedule with filters_verified = 0 and confirm catalog surfaces needsFilterReview
+      const legacySchedId = Number(
+        db
+          .prepare(
+            `INSERT INTO report_schedules (name, report_type, frequency, format, recipients, timezone, filters_json, filters_verified, enabled, next_run_at)
+             VALUES (?, 'department_summary', 'daily 06:00', 'csv', 'ops@example.com', 'UTC', '{}', 0, 0, '2026-12-10T06:00:00.000Z')`
+          )
+          .run(`Legacy-${suf}`).lastInsertRowid
+      );
+      scheduleIds.push(legacySchedId);
+
+      const catAdminRes = await fetch(`${baseUrl}/reports/catalog`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(catAdminRes.status).toBe(200);
+      const catAdmin = (await catAdminRes.json()) as {
+        schedules: Array<{ id: number; needsFilterReview?: boolean; filters_verified?: number }>;
+      };
+      expect(catAdmin.schedules.find((s) => s.id === legacySchedId)?.needsFilterReview).toBe(true);
+      expect(catAdmin.schedules.find((s) => s.id === unassignedSchedId)?.needsFilterReview).toBe(false);
+
+      // Department-scoped user sees ONLY deptA's schedule, NOT unassignedSchedId
+      const catDeptRes = await fetch(`${baseUrl}/reports/catalog`, {
+        headers: { Authorization: `Bearer ${deptToken}` },
+      });
+      const catDept = (await catDeptRes.json()) as { schedules: Array<{ id: number }> };
+      expect(catDept.schedules.some((s) => s.id === deptSchedJson.id)).toBe(true);
+      expect(catDept.schedules.some((s) => s.id === unassignedSchedId)).toBe(false);
+
+      // Tick scheduler on 2026-12-02T06:05:00Z
+      const tickRes = await processDueReportSchedules({ now: new Date('2026-12-02T06:05:00Z') });
+      const unassignedRun = tickRes.runs.find((r) => r.scheduleId === unassignedSchedId);
+      const deptRun = tickRes.runs.find((r) => r.scheduleId === deptSchedJson.id);
+      expect(unassignedRun?.status).toBe('completed');
+      expect(deptRun?.status).toBe('completed');
+      if (unassignedRun?.fileName) createdFiles.push(unassignedRun.fileName);
+      if (deptRun?.fileName) createdFiles.push(deptRun.fileName);
+
+      // Compare scheduled CSV rows row-for-row against manual writeReportExportFile for same date window
+      const manualUnassigned = await writeReportExportFile({
+        reportType: 'detailed_calls',
+        format: 'csv',
+        filters: {
+          startDate: '2026-12-01',
+          endDate: '2026-12-01',
+          departmentUnassigned: true,
+          direction: 'OUTBOUND',
+          destinationType: 'MOBILE',
+          search: '2004',
+        },
+        generatedBy: 'manual-check',
+      });
+      createdFiles.push(manualUnassigned.fileName);
+
+      const schedCsv = fs.readFileSync(path.join(REPORTS_DIR, unassignedRun!.fileName!), 'utf8').trim();
+      const manualCsv = fs.readFileSync(path.join(REPORTS_DIR, manualUnassigned.fileName), 'utf8').trim();
+      expect(schedCsv).toBe(manualCsv);
+      expect(schedCsv).toContain('09175551111');
+      expect(schedCsv).not.toContain('09175552222');
+      expect(schedCsv).not.toContain('0285553333');
+      expect(schedCsv).not.toContain('09175554444');
+      expect(schedCsv).not.toContain('0325555555');
+
+      const deptCsv = fs.readFileSync(path.join(REPORTS_DIR, deptRun!.fileName!), 'utf8').trim();
+      expect(deptCsv).toContain('09175552222');
+      expect(deptCsv).not.toContain('09175551111');
+    } finally {
+      for (const f of createdFiles) fs.rmSync(path.join(REPORTS_DIR, f), { force: true });
+      if (scheduleIds.length) {
+        const ph = scheduleIds.map(() => '?').join(',');
+        const jobIds = (
+          db.prepare(`SELECT report_job_id FROM report_schedule_runs WHERE schedule_id IN (${ph}) AND report_job_id IS NOT NULL`).all(...scheduleIds) as Array<{
+            report_job_id: number;
+          }>
+        ).map((r) => r.report_job_id);
+        db.prepare(`DELETE FROM report_schedule_runs WHERE schedule_id IN (${ph})`).run(...scheduleIds);
+        db.prepare(`DELETE FROM report_schedules WHERE id IN (${ph})`).run(...scheduleIds);
+        if (jobIds.length) {
+          db.prepare(`DELETE FROM report_jobs WHERE id IN (${jobIds.map(() => '?').join(',')})`).run(...jobIds);
+        }
+      }
+      if (createdFiles.length) {
+        db.prepare(`DELETE FROM report_jobs WHERE file_name IN (${createdFiles.map(() => '?').join(',')})`).run(...createdFiles);
+      }
+      if (callIds.length) {
+        const ph = callIds.map(() => '?').join(',');
+        db.prepare(`DELETE FROM logical_calls WHERE id IN (${ph})`).run(...callIds);
+      }
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(adminId, mgrUserId);
+      db.prepare('DELETE FROM departments WHERE id IN (?, ?)').run(deptA, deptB);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+

@@ -465,6 +465,7 @@ export function initSchema(): void {
       recipients TEXT NOT NULL,
       timezone TEXT,
       filters_json TEXT NOT NULL DEFAULT '{}',
+      filters_verified INTEGER NOT NULL DEFAULT 0,
       enabled INTEGER NOT NULL DEFAULT 1,
       next_run_at TEXT,
       last_run_at TEXT,
@@ -879,6 +880,9 @@ function migratePipelineAndSchedulerFields(): void {
     }
     if (!hasColumn('report_schedules', 'filters_json')) {
       db.exec("ALTER TABLE report_schedules ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}'");
+    }
+    if (!hasColumn('report_schedules', 'filters_verified')) {
+      db.exec('ALTER TABLE report_schedules ADD COLUMN filters_verified INTEGER NOT NULL DEFAULT 0');
     }
     if (!hasColumn('report_schedules', 'next_run_at')) {
       db.exec('ALTER TABLE report_schedules ADD COLUMN next_run_at TEXT');

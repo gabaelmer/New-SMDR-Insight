@@ -7,10 +7,15 @@
     --glass-blur: 18px;
     --glass-tint: 0.72;
     --glass-tint-dark: 0.66;
+    --dashboard-accent: #0f766e;
     --accent-primary: #0f766e;
     --accent-hover: #115e59;
+    --accent-gradient-end: #0d9488;
     --accent-soft: rgba(15, 118, 110, 0.12);
     --accent-soft-border: rgba(15, 118, 110, 0.28);
+    --canvas-glow-1: rgba(20, 184, 166, 0.18);
+    --canvas-glow-2: rgba(56, 189, 248, 0.17);
+    --canvas-glow-3: rgba(14, 116, 144, 0.12);
 
     /* Specular glass & sunken surface lighting tokens (Light Glass) */
     --glass-edge: rgba(255, 255, 255, 0.80);
@@ -24,8 +29,12 @@
   }
 
   .dark {
+    --dashboard-accent: #40e5cf;
     --accent-soft: rgba(45, 212, 191, 0.14);
     --accent-soft-border: rgba(45, 212, 191, 0.28);
+    --canvas-glow-1: rgba(15, 118, 110, 0.28);
+    --canvas-glow-2: rgba(3, 105, 161, 0.23);
+    --canvas-glow-3: rgba(15, 118, 110, 0.28);
 
     /* Specular glass & sunken surface lighting tokens (Dark Glass) */
     --glass-edge: rgba(255, 255, 255, 0.14);
@@ -75,20 +84,20 @@ select option {
   .glass-canvas {
     background-color: #ebf2f7;
     background-image:
-      radial-gradient(58vmax 48vmax at 6% -4%, rgba(20, 184, 166, 0.18) 0px, transparent 62%),
-      radial-gradient(52vmax 44vmax at 98% 6%, rgba(56, 189, 248, 0.17) 0px, transparent 62%),
-      radial-gradient(60vmax 50vmax at 72% 104%, rgba(14, 116, 144, 0.12) 0px, transparent 62%),
-      radial-gradient(42vmax 40vmax at -4% 100%, rgba(148, 163, 184, 0.18) 0px, transparent 62%);
+      radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1) 0px, transparent 62%),
+      radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2) 0px, transparent 62%),
+      radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3) 0px, transparent 62%),
+      radial-gradient(46vmax 42vmax at -4% 96%, rgba(148, 163, 184, 0.16) 0px, transparent 62%);
     background-attachment: fixed;
   }
 
   .dark .glass-canvas {
     background-color: #060b14;
     background-image:
-      radial-gradient(58vmax 48vmax at 6% -4%, rgba(15, 118, 110, 0.28) 0px, transparent 62%),
-      radial-gradient(52vmax 44vmax at 98% 6%, rgba(3, 105, 161, 0.23) 0px, transparent 62%),
-      radial-gradient(60vmax 50vmax at 72% 104%, rgba(30, 64, 175, 0.18) 0px, transparent 62%),
-      radial-gradient(42vmax 40vmax at -4% 100%, rgba(15, 23, 42, 0.45) 0px, transparent 62%);
+      radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1) 0px, transparent 62%),
+      radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2) 0px, transparent 62%),
+      radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3) 0px, transparent 62%),
+      radial-gradient(46vmax 42vmax at -4% 96%, rgba(15, 23, 42, 0.45) 0px, transparent 62%);
     background-attachment: fixed;
   }
 

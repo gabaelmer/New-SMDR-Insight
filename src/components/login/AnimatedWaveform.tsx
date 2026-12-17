@@ -1,223 +1,159 @@
-import { useEffect, useId, useRef } from 'react';
+import { motion } from 'motion/react';
+import { useEffect, useState } from 'react';
 import type { AuthSequencePhase } from '../../hooks/useTelephoneState.ts';
 
 interface AnimatedWaveformProps {
-  energyRef: React.MutableRefObject<number>;
   offHook: boolean;
   authPhase: AuthSequencePhase;
-  isSleeping: boolean;
-  darkMode: boolean;
   reducedMotion: boolean;
+  transitioningToDashboard?: boolean;
+  enteringFromLogout?: boolean;
 }
 
-const WAVE_COUNT = 14;
-const SAMPLE_POINTS = 76;
+const WAVE_CURVES = [
+  {
+    d: 'M-80 280 C 120 190, 260 360, 480 270 S 840 190, 1080 280 S 1340 350, 1520 265',
+    width: 1.6,
+    opacity: 0.3,
+    dur: 9,
+  },
+  {
+    d: 'M-80 296 C 140 212, 280 374, 495 288 S 860 210, 1095 295 S 1350 362, 1520 282',
+    width: 1.2,
+    opacity: 0.22,
+    dur: 11,
+  },
+  {
+    d: 'M-80 314 C 110 236, 300 388, 510 306 S 870 230, 1110 310 S 1360 374, 1520 300',
+    width: 1.0,
+    opacity: 0.18,
+    dur: 13,
+  },
+  {
+    d: 'M-80 332 C 130 258, 310 396, 520 324 S 885 252, 1125 326 S 1370 384, 1520 318',
+    width: 0.9,
+    opacity: 0.14,
+    dur: 14.5,
+  },
+  {
+    d: 'M-80 262 C 100 172, 245 344, 465 252 S 825 170, 1065 262 S 1320 335, 1520 248',
+    width: 1.1,
+    opacity: 0.2,
+    dur: 10.5,
+  },
+] as const;
 
-function buildHarmonicPath(
-  phase: number,
-  lineIdx: number,
-  energy: number,
-  offHook: boolean,
-  authBoost: number,
-  sleepFactor: number,
-  pointerX: number
-): string {
-  const width = 1440;
-  const centerY = 185;
-  const normLine = lineIdx / (WAVE_COUNT - 1) - 0.5;
-  const baseAmp = ((offHook ? 48 : 32) + energy * 30 + authBoost * 24) * sleepFactor;
-  const freq = 0.0105 + normLine * 0.0014;
-  const phaseOffset = lineIdx * 0.24;
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(
+    () => typeof document === 'undefined' || !document.hidden
+  );
 
-  let d = '';
-  for (let i = 0; i <= SAMPLE_POINTS; i++) {
-    const t = i / SAMPLE_POINTS;
-    const x = t * width;
+  useEffect(() => {
+    const onVisibility = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
-    // Two flowing acoustic swells flanking left & right of the telephone enclosure
-    const leftEnvelope = Math.exp(-Math.pow((t - 0.13) / 0.14, 2));
-    const rightEnvelope = Math.exp(-Math.pow((t - 0.87) / 0.14, 2));
-    const edgeFade = Math.sin(t * Math.PI);
-    const bridgeEnvelope = (0.18 + (leftEnvelope + rightEnvelope) * 1.18) * (0.35 + 0.65 * edgeFade);
-
-    const primary = Math.sin(x * freq + phase + phaseOffset + pointerX * 0.55);
-    const harmonic = Math.cos(x * freq * 1.85 - phase * 0.65 + lineIdx * 0.16) * 0.34;
-    const spreadY = normLine * (18 + (leftEnvelope + rightEnvelope) * 26) * sleepFactor;
-    const y =
-      centerY +
-      spreadY +
-      (primary + harmonic) * baseAmp * bridgeEnvelope * (1 - Math.abs(normLine) * 0.44);
-
-    d += i === 0 ? `M ${x.toFixed(1)} ${y.toFixed(1)}` : ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
-  }
-  return d;
+  return visible;
 }
 
 export function AnimatedWaveform({
-  energyRef,
   offHook,
   authPhase,
-  isSleeping,
-  darkMode,
   reducedMotion,
+  transitioningToDashboard = false,
+  enteringFromLogout = false,
 }: AnimatedWaveformProps) {
-  const gradientId = useId();
-  const errorGradId = useId();
-  const pathRefs = useRef<Array<SVGPathElement | null>>([]);
-  const stateRef = useRef({ offHook, authPhase, isSleeping });
-  const pointerXRef = useRef(0);
+  const pageVisible = usePageVisible();
+  const isAnimating = !reducedMotion && pageVisible && !transitioningToDashboard;
+  const boost = authPhase === 'authenticating' || offHook ? 1.25 : 1;
 
-  useEffect(() => {
-    stateRef.current = { offHook, authPhase, isSleeping };
-  }, [offHook, authPhase, isSleeping]);
-
-  useEffect(() => {
-    const handlePointerMove = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
-      pointerXRef.current = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 2;
-    };
-    window.addEventListener('pointermove', handlePointerMove, { passive: true });
-    return () => window.removeEventListener('pointermove', handlePointerMove);
-  }, []);
-
-  useEffect(() => {
-    // Draw crisp initial static frame
-    for (let idx = 0; idx < WAVE_COUNT; idx++) {
-      const el = pathRefs.current[idx];
-      if (el) {
-        el.setAttribute('d', buildHarmonicPath(0.6, idx, 0.08, offHook, 0, isSleeping ? 0.35 : 1, 0));
-      }
-    }
-
-    if (reducedMotion) return;
-
-    let rafId = 0;
-    let phase = 0.6;
-    let smoothedEnergy = 0.06;
-    let smoothedAuth = 0;
-    let smoothedSleep = 1;
-    let lastTime = performance.now();
-
-    const tick = (now: number) => {
-      if (document.hidden) {
-        rafId = 0;
-        return;
-      }
-
-      const dt = Math.min((now - lastTime) / 1000, 0.05);
-      lastTime = now;
-      const cur = stateRef.current;
-
-      energyRef.current = Math.max(0, energyRef.current - dt * 1.4);
-      const targetEnergy = Math.min(1, energyRef.current + (cur.offHook ? 0.28 : 0.04));
-      const targetAuth =
-        cur.authPhase === 'authenticating' ? 0.85 : cur.authPhase === 'success' ? 1.0 : 0;
-      const targetSleep = cur.isSleeping ? 0.32 : 1;
-
-      smoothedEnergy += (targetEnergy - smoothedEnergy) * Math.min(1, dt * 7);
-      smoothedAuth += (targetAuth - smoothedAuth) * Math.min(1, dt * 6);
-      smoothedSleep += (targetSleep - smoothedSleep) * Math.min(1, dt * 4);
-
-      const speed =
-        (cur.offHook ? 1.25 : 0.52) + smoothedEnergy * 0.95 + smoothedAuth * 1.35;
-      phase += dt * speed * smoothedSleep;
-
-      for (let idx = 0; idx < WAVE_COUNT; idx++) {
-        const el = pathRefs.current[idx];
-        if (el) {
-          el.setAttribute(
-            'd',
-            buildHarmonicPath(
-              phase,
-              idx,
-              smoothedEnergy,
-              cur.offHook,
-              smoothedAuth,
-              smoothedSleep,
-              pointerXRef.current
-            )
-          );
-        }
-      }
-
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const startLoop = () => {
-      if (!rafId && !document.hidden) {
-        lastTime = performance.now();
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.hidden) {
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      } else {
-        startLoop();
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibility);
-    startLoop();
-
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [energyRef, reducedMotion, offHook, isSleeping]);
-
-  const isError = authPhase === 'error';
+  const targetOpacity = transitioningToDashboard ? 0 : 1;
+  const transition = transitioningToDashboard
+    ? reducedMotion
+      ? { duration: 0.16, ease: 'easeOut' as const }
+      : { duration: 0.35, delay: 0.15, ease: [0.22, 1, 0.36, 1] as const }
+    : enteringFromLogout
+      ? reducedMotion
+        ? { duration: 0.16, ease: 'easeOut' as const }
+        : { duration: 0.36, delay: 0.46, ease: [0.16, 1, 0.3, 1] as const }
+      : { duration: 0.25, ease: 'easeOut' as const };
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-hidden"
       aria-hidden="true"
+      className="pointer-events-none fixed inset-0 overflow-hidden select-none"
     >
-      <svg
-        viewBox="0 0 1440 370"
-        preserveAspectRatio="none"
-        className={`w-full min-w-[1080px] h-[340px] sm:h-[440px] transition-opacity duration-500 ${
-          isSleeping ? 'opacity-40' : 'opacity-90'
-        }`}
+      <div className="absolute inset-0 glass-canvas" />
+      <motion.div
+        className="absolute inset-0"
+        initial={enteringFromLogout && !reducedMotion ? { opacity: 0 } : false}
+        animate={{ opacity: targetOpacity }}
+        transition={transition}
       >
-        <defs>
-          <linearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor={darkMode ? '#14B8A6' : '#008F8C'} stopOpacity="0" />
-            <stop offset="16%" stopColor={darkMode ? '#14B8A6' : '#008F8C'} stopOpacity="0.68" />
-            <stop offset="50%" stopColor={darkMode ? '#2DD4BF' : '#14B8A6'} stopOpacity="0.22" />
-            <stop offset="84%" stopColor={darkMode ? '#14B8A6' : '#008F8C'} stopOpacity="0.68" />
-            <stop offset="100%" stopColor={darkMode ? '#14B8A6' : '#008F8C'} stopOpacity="0" />
-          </linearGradient>
-          <linearGradient id={errorGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#EF4444" stopOpacity="0" />
-            <stop offset="18%" stopColor="#EF4444" stopOpacity="0.52" />
-            <stop offset="50%" stopColor="#F87171" stopOpacity="0.18" />
-            <stop offset="82%" stopColor="#EF4444" stopOpacity="0.52" />
-            <stop offset="100%" stopColor="#EF4444" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {Array.from({ length: WAVE_COUNT }).map((_, idx) => {
-          const distFromCenter = Math.abs(idx / (WAVE_COUNT - 1) - 0.5) * 2;
-          const opacity = (darkMode ? 0.5 : 0.45) * (1 - distFromCenter * 0.62);
-          return (
-            <path
+        <motion.div
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[920px] h-[520px] rounded-full blur-3xl"
+          style={{
+            background:
+              authPhase === 'error'
+                ? 'radial-gradient(circle, rgba(239, 68, 68, 0.14) 0%, transparent 65%)'
+                : 'radial-gradient(circle, color-mix(in srgb, var(--accent-primary, #0f766e) 18%, transparent) 0%, transparent 66%)',
+          }}
+          animate={
+            isAnimating
+              ? { scale: [1, 1.03 * boost, 1], opacity: [0.65, 0.92, 0.65] }
+              : { scale: 1, opacity: 0.72 }
+          }
+          transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
+        />
+
+        <svg
+          viewBox="0 0 1440 580"
+          preserveAspectRatio="none"
+          className="absolute inset-x-0 top-1/2 -translate-y-1/2 w-full h-[380px] sm:h-[460px]"
+        >
+          <defs>
+            <linearGradient id="smdr-bg-wave" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="var(--accent-primary, #0f766e)" stopOpacity="0.12" />
+              <stop
+                offset="18%"
+                stopColor="var(--accent-gradient-end, #0d9488)"
+                stopOpacity="0.82"
+              />
+              <stop
+                offset="50%"
+                stopColor="var(--dashboard-accent, #0f766e)"
+                stopOpacity="0.22"
+              />
+              <stop
+                offset="82%"
+                stopColor="var(--accent-gradient-end, #0d9488)"
+                stopOpacity="0.82"
+              />
+              <stop offset="100%" stopColor="var(--accent-primary, #0f766e)" stopOpacity="0.12" />
+            </linearGradient>
+          </defs>
+          {WAVE_CURVES.map((curve, idx) => (
+            <motion.path
               key={idx}
-              ref={(node) => {
-                pathRefs.current[idx] = node;
-              }}
+              d={curve.d}
               fill="none"
-              stroke={isError ? `url(#${errorGradId})` : `url(#${gradientId})`}
-              strokeWidth={idx % 3 === 0 ? 1.45 : 1.0}
-              strokeOpacity={opacity.toFixed(2)}
-              strokeLinecap="round"
+              stroke="url(#smdr-bg-wave)"
+              strokeWidth={curve.width}
+              strokeOpacity={curve.opacity}
+              animate={
+                isAnimating
+                  ? {
+                      y: idx % 2 === 0 ? [-6, 6, -6] : [5, -5, 5],
+                      opacity: [curve.opacity * 0.8, curve.opacity * 1.15, curve.opacity * 0.8],
+                    }
+                  : { y: 0, opacity: curve.opacity }
+              }
+              transition={{ duration: curve.dur, repeat: Infinity, ease: 'easeInOut' }}
             />
-          );
-        })}
-      </svg>
+          ))}
+        </svg>
+      </motion.div>
     </div>
   );
 }

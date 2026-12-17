@@ -51,6 +51,60 @@ function fmtPhpCentavos(centavos: number): string {
   return `₱${(centavos / 100).toFixed(2)}`;
 }
 
+function toExactDecimalFraction(value: number): { numerator: bigint; denominator: bigint } {
+  if (!Number.isFinite(value)) {
+    throw new Error(`Invalid numeric billing parameter: ${value}`);
+  }
+  const normalized = Number(value.toPrecision(12));
+  const str = normalized.toString();
+  const expMatch = str.match(/^(-?\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/);
+  if (!expMatch) {
+    // Fallback for extreme values
+    const scaled = BigInt(Math.round(value * 1_000_000));
+    return { numerator: scaled, denominator: 1_000_000n };
+  }
+  const neg = expMatch[1].startsWith('-');
+  const intPart = neg ? expMatch[1].slice(1) : expMatch[1];
+  const fracPart = expMatch[2] ?? '';
+  const exp = expMatch[3] ? Number(expMatch[3]) : 0;
+  const combinedDigits = `${intPart}${fracPart}`.replace(/^0+(?=\d)/, '') || '0';
+  const shift = exp - fracPart.length;
+
+  let numerator = BigInt(combinedDigits);
+  let denominator = 1n;
+  if (shift >= 0) {
+    numerator *= 10n ** BigInt(shift);
+  } else {
+    denominator = 10n ** BigInt(-shift);
+  }
+  return { numerator: neg ? -numerator : numerator, denominator };
+}
+
+function roundRationalHalfUp(numerator: bigint, denominator: bigint): number {
+  if (denominator <= 0n) {
+    throw new Error('Denominator must be positive');
+  }
+  if (numerator === 0n) return 0;
+  const sign = numerator < 0n ? -1n : 1n;
+  const absNum = numerator < 0n ? -numerator : numerator;
+  // Half-up: floor((absNum / denominator) + 0.5) = (2 * absNum + denominator) / (2 * denominator)
+  const rounded = (2n * absNum + denominator) / (2n * denominator);
+  return Number(sign * rounded);
+}
+
+export function roundPercentHalfUp(amountCentavos: number, percent: number): number {
+  if (!Number.isFinite(amountCentavos) || !Number.isFinite(percent)) return 0;
+  const baseInt = BigInt(Math.round(amountCentavos));
+  const pctFrac = toExactDecimalFraction(percent);
+  return roundRationalHalfUp(baseInt * pctFrac.numerator, pctFrac.denominator * 100n);
+}
+
+export function phpToCentavos(php: number): number {
+  if (!Number.isFinite(php)) return 0;
+  const frac = toExactDecimalFraction(php);
+  return roundRationalHalfUp(frac.numerator * 100n, frac.denominator);
+}
+
 export function calculateChargeFromRule(params: {
   durationSec: number;
   initialChargeCentavos: number;
@@ -111,11 +165,12 @@ export function calculateChargeFromRule(params: {
         fmtPhpCentavos(subsequentCostCentavos),
       ]);
     } else {
-      // Integer rational multiplication before rounding to centavos
+      // Exact integer rational multiplication with half-up rounding to centavos
       const exactUnits = remainingSec / params.subsequentIntervalSec;
       subsequentUnitsDisplay = exactUnits.toFixed(2);
-      subsequentCostCentavos = Math.round(
-        (remainingSec * params.subsequentChargeCentavos) / params.subsequentIntervalSec
+      subsequentCostCentavos = roundRationalHalfUp(
+        BigInt(remainingSec) * BigInt(Math.round(params.subsequentChargeCentavos)),
+        BigInt(params.subsequentIntervalSec)
       );
       traceSteps.push([
         `${remainingSec}s remaining, proportional: ${remainingSec} / ${params.subsequentIntervalSec} = ${subsequentUnitsDisplay} intervals × ${fmtPhpCentavos(params.subsequentChargeCentavos)}`,
@@ -142,8 +197,8 @@ export function calculateChargeFromRule(params: {
 
   traceSteps.push(['Provider cost', fmtPhpCentavos(baseCostCentavos)]);
 
-  const markupSubtotal = Math.round((baseCostCentavos * (100 + params.subscriberMarkupPct)) / 100);
-  const markupAmountCentavos = markupSubtotal - baseCostCentavos;
+  const markupAmountCentavos = roundPercentHalfUp(baseCostCentavos, params.subscriberMarkupPct);
+  const markupSubtotal = baseCostCentavos + markupAmountCentavos;
   if (params.subscriberMarkupPct > 0 || markupAmountCentavos > 0) {
     traceSteps.push([`Markup ${params.subscriberMarkupPct}%`, fmtPhpCentavos(markupAmountCentavos)]);
   }
@@ -154,7 +209,7 @@ export function calculateChargeFromRule(params: {
   }
 
   const subscriberChargeCentavos = markupSubtotal + fixedFeeCentavos;
-  const taxCentavos = Math.round((subscriberChargeCentavos * params.taxPercent) / 100);
+  const taxCentavos = roundPercentHalfUp(subscriberChargeCentavos, params.taxPercent);
   if (params.taxPercent > 0 || taxCentavos > 0) {
     traceSteps.push([`VAT ${params.taxPercent}%`, fmtPhpCentavos(taxCentavos)]);
   }
@@ -336,7 +391,7 @@ export function rateClassifiedCall(params: {
     fixedFeeCentavos: matched.fixedFeeCentavos,
   });
 
-  const baseTax = Math.round((calc.baseCostCentavos * matched.taxPercent) / 100);
+  const baseTax = roundPercentHalfUp(calc.baseCostCentavos, matched.taxPercent);
 
   return {
     status: 'RATED',

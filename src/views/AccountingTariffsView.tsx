@@ -11,7 +11,7 @@ import {
 import { useEffect, useState, type FormEvent } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
-import { apiFetch, formatPhp } from '../lib/api.ts';
+import { apiFetch, formatPhp, getLocalIsoDate, getLocalYearMonth } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface TariffPlan {
@@ -562,7 +562,7 @@ export function AccountingTariffsView({
   const [baseVersionId, setBaseVersionId] = useState<number | null>(null);
   const [draftPatterns, setDraftPatterns] = useState<DraftTariffRule[]>([]);
   const [selectedDraftKey, setSelectedDraftKey] = useState<string>('');
-  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => getLocalIsoDate());
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
   const [tarImpact, setTarImpact] = useState<{
@@ -633,10 +633,7 @@ export function AccountingTariffsView({
   const [planDefault, setPlanDefault] = useState(false);
 
   // Billing adjustments & periods form state
-  const [newPeriodCode, setNewPeriodCode] = useState(() => {
-    const now = new Date();
-    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-  });
+  const [newPeriodCode, setNewPeriodCode] = useState(() => getLocalYearMonth());
   const [adjDeptId, setAdjDeptId] = useState('');
   const [adjAmountPhp, setAdjAmountPhp] = useState('');
   const [adjReason, setAdjReason] = useState('');
@@ -1220,7 +1217,7 @@ export function AccountingTariffsView({
 
   const currentPeriod = data.periods.find((p) => p.id === selectedPeriodId) ?? data.periods[0] ?? null;
   const openPeriod = data.periods.find((p) => p.status === 'open') ?? currentPeriod;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalIsoDate();
 
   const filteredAreas = (data.areaCodes ?? []).filter((a) => {
     const q = areaSearch.trim().toLowerCase();

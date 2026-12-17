@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
+import { DEFAULT_CONTROLLER_TIMEZONE, getLocalHourFromIso, isAfterHoursIso } from './smdr/timezone.ts';
 
 const DATA_DIR = process.env.SMDR_DATA_DIR
   ? path.resolve(process.env.SMDR_DATA_DIR)
@@ -48,6 +49,26 @@ function configureVerifiedDatabase(targetPath: string): Database.Database {
     instance.pragma('synchronous = NORMAL');
     instance.pragma('wal_autocheckpoint = 100');
     instance.pragma('foreign_keys = ON');
+    instance.function(
+      'is_after_hours_tz',
+      { deterministic: true },
+      (startedAtIso: unknown, timeZone: unknown): number => {
+        if (typeof startedAtIso !== 'string' || !startedAtIso) return 0;
+        const tz =
+          typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : DEFAULT_CONTROLLER_TIMEZONE;
+        return isAfterHoursIso(startedAtIso, tz) ? 1 : 0;
+      }
+    );
+    instance.function(
+      'local_hour_tz',
+      { deterministic: true },
+      (startedAtIso: unknown, timeZone: unknown): string => {
+        if (typeof startedAtIso !== 'string' || !startedAtIso) return '00';
+        const tz =
+          typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : DEFAULT_CONTROLLER_TIMEZONE;
+        return getLocalHourFromIso(startedAtIso, tz);
+      }
+    );
     return instance;
   } catch (err) {
     try {

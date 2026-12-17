@@ -192,3 +192,22 @@ export function utcIsoToLocalDateHour(utcIsoOrDate: string | Date, timeZone: str
     dateHourKey: `${localDate} ${String(zp.hour).padStart(2, '0')}:00`,
   };
 }
+
+export function getLocalHourFromIso(utcIsoOrDate: string | Date, timeZone: string): string {
+  const dt = utcIsoOrDate instanceof Date ? utcIsoOrDate : new Date(utcIsoOrDate);
+  if (Number.isNaN(dt.getTime())) {
+    return typeof utcIsoOrDate === 'string' && utcIsoOrDate.length >= 13
+      ? utcIsoOrDate.slice(11, 13)
+      : '00';
+  }
+  const zp = getZonedParts(dt, timeZone);
+  return String(zp.hour).padStart(2, '0');
+}
+
+export function isAfterHoursIso(startedAtIso: string, timeZone: string): boolean {
+  const dt = new Date(startedAtIso);
+  if (Number.isNaN(dt.getTime())) return false;
+  const zp = getZonedParts(dt, timeZone);
+  return zp.weekday === 0 || zp.weekday === 6 || zp.hour < 7 || zp.hour >= 20;
+}
+

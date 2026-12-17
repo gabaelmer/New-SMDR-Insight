@@ -1,5 +1,5 @@
 import { Copy, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 
@@ -156,6 +156,13 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [callId, onClose]);
 
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   if (!callId) return null;
 
   function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -183,7 +190,8 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     try {
       await navigator.clipboard.writeText(leg.raw_text);
       setCopiedId(leg.id);
-      setTimeout(() => setCopiedId(null), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
     } catch {
       // ignore clipboard errors
     }

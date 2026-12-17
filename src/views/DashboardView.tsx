@@ -12,7 +12,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, SparklineMetricTile, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
-import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { apiFetch, formatDuration, formatPhp, formatTimestamp, getLocalIsoDate } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface DashboardData {
@@ -194,11 +194,11 @@ type DateWindow = 'all' | 'today' | '7d' | '30d';
 function getDateWindowRange(windowId: DateWindow): { startDate?: string; endDate?: string } {
   if (windowId === 'all') return {};
   const now = new Date();
-  const endDate = now.toISOString().slice(0, 10);
+  const endDate = getLocalIsoDate(now);
   const start = new Date(now);
-  if (windowId === '7d') start.setUTCDate(start.getUTCDate() - 6);
-  if (windowId === '30d') start.setUTCDate(start.getUTCDate() - 29);
-  return { startDate: start.toISOString().slice(0, 10), endDate };
+  if (windowId === '7d') start.setDate(start.getDate() - 6);
+  if (windowId === '30d') start.setDate(start.getDate() - 29);
+  return { startDate: getLocalIsoDate(start), endDate };
 }
 
 function formatCompactCount(val: number): string {

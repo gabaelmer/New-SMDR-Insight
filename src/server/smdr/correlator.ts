@@ -9,7 +9,7 @@ import { classifyCallLeg, extractInboundDnisFromDialedDigits, type AreaCodeRule 
 import type { ParsedSmdrResult } from './parser.ts';
 import { rateClassifiedCall } from './rating.ts';
 import { resolveTariffContextForCall } from './tariffResolver.ts';
-import { getControllerTimeZone, getZonedParts, utcIsoToLocalDate } from './timezone.ts';
+import { getControllerTimeZone, getZonedParts, isAfterHoursIso, utcIsoToLocalDate } from './timezone.ts';
 
 const CORRELATION_PROXIMITY_MS = 4 * 60 * 60 * 1000;
 
@@ -587,13 +587,6 @@ export function processAndCorrelateParsedLeg(params: {
   ).run(parsed.profileCode ?? null, params.rawRecordId);
 
   return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
-}
-
-function isAfterHoursIso(startedAtIso: string, timeZone: string): boolean {
-  const dt = new Date(startedAtIso);
-  if (Number.isNaN(dt.getTime())) return false;
-  const zp = getZonedParts(dt, timeZone);
-  return zp.weekday === 0 || zp.weekday === 6 || zp.hour < 7 || zp.hour >= 20;
 }
 
 function evaluateAlertsForCall(

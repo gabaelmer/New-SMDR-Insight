@@ -213,13 +213,14 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'day':
       return {
         label: 'Day',
-        sqlExpr: 'substr(lc.started_at, 1, 10)',
+        sqlExpr: 'COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))',
         ascSort: true,
       };
     case 'hour':
       return {
         label: 'Hour',
-        sqlExpr: "substr(lc.started_at, 12, 2) || ':00'",
+        sqlExpr:
+          "local_hour_tz(lc.started_at, COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila')) || ':00'",
         ascSort: true,
       };
     case 'tg':
@@ -1450,6 +1451,7 @@ export function buildReportDataset(
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id

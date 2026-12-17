@@ -405,7 +405,14 @@ export function ReportsAlertsView({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const catalogSectionRef = useRef<HTMLElement | null>(null);
+  const copiedCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedCsvTimerRef.current) clearTimeout(copiedCsvTimerRef.current);
+    };
+  }, []);
 
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
 
@@ -686,7 +693,8 @@ export function ReportsAlertsView({
       ?.writeText(csvText)
       .then(() => {
         setCopiedCsv(true);
-        setTimeout(() => setCopiedCsv(false), 1800);
+        if (copiedCsvTimerRef.current) clearTimeout(copiedCsvTimerRef.current);
+        copiedCsvTimerRef.current = setTimeout(() => setCopiedCsv(false), 1800);
       })
       .catch(() => {
         setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');

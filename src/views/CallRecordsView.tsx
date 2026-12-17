@@ -219,6 +219,13 @@ export function CallRecordsView({
   }, [search]);
 
   const loadSeqRef = useRef(0);
+  const copyNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
+    };
+  }, []);
 
   async function loadCalls(targetPage = page) {
     const seq = ++loadSeqRef.current;
@@ -621,7 +628,7 @@ export function CallRecordsView({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   async function handleCopyFormat(fmt: 'csv' | 'tsv' | 'json') {
@@ -639,7 +646,8 @@ export function CallRecordsView({
     try {
       await navigator.clipboard.writeText(payload);
       setCopyNotice(`Copied ${calls.length} rows as ${fmt.toUpperCase()} to clipboard.`);
-      setTimeout(() => setCopyNotice(''), 2500);
+      if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
+      copyNoticeTimerRef.current = setTimeout(() => setCopyNotice(''), 2500);
     } catch {
       setCopyNotice('Clipboard write unavailable in this context.');
     }

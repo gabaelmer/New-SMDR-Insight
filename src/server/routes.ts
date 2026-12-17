@@ -218,8 +218,12 @@ apiRouter.get('/auth/status', (_req, res) => {
     enterpriseName: uncommissionedFreshSetup ? '' : (enterprise?.name || 'SMDR Insight'),
     pbxLocation: uncommissionedFreshSetup ? '' : (primarySite?.name || 'Manila HQ'),
     pbxHomeAreaCode: primaryPbx?.home_area_code ?? primarySite?.home_area_code ?? '02',
-    pbxIpAddress: primaryPbx?.ip_address ?? '127.0.0.1',
-    pbxSmdrPort: primaryPbx?.smdr_port ?? 11752,
+    ...(needsBootstrap
+      ? {
+          pbxIpAddress: primaryPbx?.ip_address ?? '127.0.0.1',
+          pbxSmdrPort: primaryPbx?.smdr_port ?? 11752,
+        }
+      : {}),
     areaCodes,
     uiTheme: getUiThemeSettings(),
   });
@@ -685,12 +689,12 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     params.push(siteId);
   }
   if (startDate) {
-    where.push('started_at >= ?');
+    where.push('COALESCE(local_business_date, substr(started_at, 1, 10)) >= ?');
     params.push(startDate);
   }
   if (endDate) {
-    where.push('started_at <= ?');
-    params.push(endDate + 'T23:59:59Z');
+    where.push('COALESCE(local_business_date, substr(started_at, 1, 10)) <= ?');
+    params.push(endDate);
   }
   const deptScope = getDepartmentScope(req.user);
   if (deptScope.scoped) {
@@ -702,6 +706,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     }
   }
   const whereSql = where.join(' AND ');
+  const lcWhereSql = whereSql.replace(/\b(site_id|started_at|local_business_date|department_id)\b/g, 'lc.$1');
 
   const kpis = db
     .prepare(
@@ -743,17 +748,21 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
 
   const rawByHour = db
     .prepare(
-      `SELECT substr(started_at, 12, 2) as hour,
+      `SELECT local_hour_tz(lc.started_at, COALESCE(NULLIF(TRIM(p_tz.timezone), ''), NULLIF(TRIM(s_tz.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila')) as hour,
               COUNT(*) as totalCalls,
-              COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outbound,
-              COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inbound,
-              COALESCE(SUM(CASE WHEN direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internal,
-              COALESCE(SUM(CASE WHEN outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered,
-              COUNT(DISTINCT NULLIF(TRIM(extension_number), '')) as activeExtensions,
-              COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
-              COALESCE(SUM(subscriber_charge_centavos), 0) as costCentavos
-       FROM logical_calls WHERE ${whereSql}
-       GROUP BY substr(started_at, 12, 2)
+              COALESCE(SUM(CASE WHEN lc.direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outbound,
+              COALESCE(SUM(CASE WHEN lc.direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inbound,
+              COALESCE(SUM(CASE WHEN lc.direction = 'INTERNAL' THEN 1 ELSE 0 END), 0) as internal,
+              COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered,
+              COUNT(DISTINCT NULLIF(TRIM(lc.extension_number), '')) as activeExtensions,
+              COALESCE(SUM(lc.base_cost_centavos), 0) as baseCostCentavos,
+              COALESCE(SUM(lc.subscriber_charge_centavos), 0) as costCentavos
+       FROM logical_calls lc
+       LEFT JOIN pbx_systems p_tz ON p_tz.id = lc.pbx_id
+       LEFT JOIN sites s_tz ON s_tz.id = p_tz.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s_tz.enterprise_id
+       WHERE ${lcWhereSql}
+       GROUP BY hour
        ORDER BY hour ASC`
     )
     .all(...params) as Array<{
@@ -782,7 +791,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
 
   const rawByDay = db
     .prepare(
-      `SELECT substr(started_at, 1, 10) as date,
+      `SELECT COALESCE(local_business_date, substr(started_at, 1, 10)) as date,
               COUNT(*) as totalCalls,
               COALESCE(SUM(CASE WHEN direction = 'OUTBOUND' THEN 1 ELSE 0 END), 0) as outbound,
               COALESCE(SUM(CASE WHEN direction = 'INBOUND' THEN 1 ELSE 0 END), 0) as inbound,
@@ -792,7 +801,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(subscriber_charge_centavos), 0) as chargeCentavos
        FROM logical_calls WHERE ${whereSql}
-       GROUP BY substr(started_at, 1, 10)
+       GROUP BY COALESCE(local_business_date, substr(started_at, 1, 10))
        ORDER BY date ASC`
     )
     .all(...params) as Array<{
@@ -830,7 +839,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COALESCE(SUM(lc.tax_centavos), 0) as taxCentavos
        FROM logical_calls lc
        LEFT JOIN departments d ON d.id = lc.department_id
-       WHERE ${whereSql.replace(/\b(site_id|started_at|department_id)\b/g, 'lc.$1')}
+       WHERE ${lcWhereSql}
        GROUP BY d.id ORDER BY chargeCentavos DESC, calls DESC`
     )
     .all(...params);
@@ -854,7 +863,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos
        FROM trunk_groups tg
        LEFT JOIN logical_calls lc ON lc.trunk_group_id = tg.id
-         AND ${whereSql.replace(/\b(site_id|started_at|department_id)\b/g, 'lc.$1')}
+         AND ${lcWhereSql}
        ${trunkGroupWhere}
        GROUP BY tg.id
        ORDER BY calls DESC, tg.id ASC`
@@ -873,7 +882,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
-       WHERE ${whereSql.replace(/\b(site_id|started_at|department_id)\b/g, 'lc.$1')}
+       WHERE ${lcWhereSql}
        GROUP BY lc.pbx_id, lc.extension_number, emp.id
        ORDER BY chargeCentavos DESC, calls DESC LIMIT 6`
     )
@@ -1102,14 +1111,14 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   }
   const rawMonths = db
     .prepare(
-      `SELECT substr(started_at, 1, 7) as month,
+      `SELECT substr(COALESCE(local_business_date, started_at), 1, 7) as month,
               COUNT(DISTINCT NULLIF(TRIM(extension_number), '')) as activeExtensions,
               COUNT(*) as calls,
               COALESCE(SUM(CASE WHEN outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answeredCalls,
               COALESCE(SUM(subscriber_charge_centavos), 0) as chargeCentavos
        FROM logical_calls
        WHERE ${monthWhere.join(' AND ')}
-       GROUP BY substr(started_at, 1, 7)
+       GROUP BY substr(COALESCE(local_business_date, started_at), 1, 7)
        ORDER BY month DESC
        LIMIT 6`
     )
@@ -1284,7 +1293,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       res.status(400).json({ error: 'Invalid startDate query parameter (expected YYYY-MM-DD)' });
       return;
     }
-    baseWhere.push('lc.started_at >= ?');
+    baseWhere.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?');
     baseParams.push(req.query.startDate);
   }
   if (req.query.endDate !== undefined && req.query.endDate !== '') {
@@ -1292,8 +1301,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
       return;
     }
-    baseWhere.push('lc.started_at <= ?');
-    baseParams.push(`${req.query.endDate}T23:59:59Z`);
+    baseWhere.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?');
+    baseParams.push(req.query.endDate);
   }
   if (req.query.minDur !== undefined && req.query.minDur !== '') {
     if (typeof req.query.minDur !== 'string' || !/^\d+$/.test(req.query.minDur.trim())) {
@@ -1413,9 +1422,9 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       return;
     }
     baseWhere.push(
-      '(lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))'
+      '(lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ? AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?))'
     );
-    baseParams.push(periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`);
+    baseParams.push(periodRow.id, periodRow.start_date, periodRow.end_date);
   }
   if (typeof req.query.trunkKey === 'string' && req.query.trunkKey !== '') {
     const tk = req.query.trunkKey.trim();
@@ -1453,7 +1462,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   }
   if (req.query.afterHours === '1' || req.query.afterHours === 'true') {
     baseWhere.push(
-      "lc.direction = 'OUTBOUND' AND (CAST(strftime('%w', substr(lc.started_at, 1, 10)) AS INTEGER) IN (0, 6) OR CAST(substr(lc.started_at, 12, 2) AS INTEGER) < 7 OR CAST(substr(lc.started_at, 12, 2) AS INTEGER) >= 20)"
+      "lc.direction = 'OUTBOUND' AND is_after_hours_tz(lc.started_at, COALESCE((SELECT COALESCE(NULLIF(TRIM(p_tz.timezone), ''), NULLIF(TRIM(s_tz.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila') FROM pbx_systems p_tz LEFT JOIN sites s_tz ON s_tz.id = p_tz.site_id LEFT JOIN enterprises e_tz ON e_tz.id = s_tz.enterprise_id WHERE p_tz.id = lc.pbx_id), 'Asia/Manila')) = 1"
     );
   }
 
@@ -1750,12 +1759,12 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       baseParams.push(siteId);
     }
     if (startDate) {
-      baseWhere.push('lc.started_at >= ?');
+      baseWhere.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?');
       baseParams.push(startDate);
     }
     if (endDate) {
-      baseWhere.push('lc.started_at <= ?');
-      baseParams.push(`${endDate}T23:59:59Z`);
+      baseWhere.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?');
+      baseParams.push(endDate);
     }
     if (search) {
       const q = `%${search}%`;
@@ -1886,6 +1895,17 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       );
       regParams.push(q, q, q, q);
     }
+    const callExtSubExpr = callExtExpr.replace(/lc\./g, 'lc_u.');
+    if (deptScope.scoped) {
+      if (deptScope.departmentId) {
+        regWhere.push(
+          `EXISTS (SELECT 1 FROM logical_calls lc_u WHERE lc_u.pbx_id = ue.pbx_id AND ${callExtSubExpr} = TRIM(ue.extension_number) AND lc_u.department_id = ?)`
+        );
+        regParams.push(deptScope.departmentId);
+      } else {
+        regWhere.push('1 = 0');
+      }
+    }
 
     const registry = db
       .prepare(
@@ -1925,6 +1945,23 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       )
       .all(...regParams);
 
+    const regCountWhere: string[] = ['1=1'];
+    const regCountParams: unknown[] = [];
+    if (siteId) {
+      regCountWhere.push('p.site_id = ?');
+      regCountParams.push(siteId);
+    }
+    if (deptScope.scoped) {
+      if (deptScope.departmentId) {
+        regCountWhere.push(
+          `EXISTS (SELECT 1 FROM logical_calls lc_u WHERE lc_u.pbx_id = ue.pbx_id AND ${callExtSubExpr} = TRIM(ue.extension_number) AND lc_u.department_id = ?)`
+        );
+        regCountParams.push(deptScope.departmentId);
+      } else {
+        regCountWhere.push('1 = 0');
+      }
+    }
+
     const regCounts = db
       .prepare(
         `SELECT COALESCE(SUM(CASE WHEN ue.assignment_status = 'unassigned' THEN 1 ELSE 0 END), 0) as unassignedCount,
@@ -1932,9 +1969,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 COALESCE(SUM(CASE WHEN ue.assignment_status = 'unassigned' THEN ue.total_call_count ELSE 0 END), 0) as activeCallCount
          FROM unknown_extensions ue
          JOIN pbx_systems p ON p.id = ue.pbx_id
-         ${siteId ? 'WHERE p.site_id = ?' : ''}`
+         WHERE ${regCountWhere.join(' AND ')}`
       )
-      .get(...(siteId ? [siteId] : [])) as {
+      .get(...regCountParams) as {
       unassignedCount: number;
       resolvedCount: number;
       activeCallCount: number;
@@ -1998,27 +2035,44 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   const periodEndTs = `${periodEnd}T23:59:59Z`;
 
   // Site & PBX collection-gap assessment over [periodStart, periodEnd]
-  const siteWhere = siteId ? 'WHERE s.id = ?' : '';
+  const scopedSiteConds: string[] = [];
+  const scopedSiteParams: unknown[] = [];
+  if (siteId) {
+    scopedSiteConds.push('s.id = ?');
+    scopedSiteParams.push(siteId);
+  }
+  if (deptScope.scoped) {
+    if (deptScope.departmentId) {
+      scopedSiteConds.push('s.id = (SELECT d_sc.site_id FROM departments d_sc WHERE d_sc.id = ?)');
+      scopedSiteParams.push(deptScope.departmentId);
+    } else {
+      scopedSiteConds.push('1 = 0');
+    }
+  }
+  const siteWhere = scopedSiteConds.length > 0 ? `WHERE ${scopedSiteConds.join(' AND ')}` : '';
   const siteList = db
     .prepare(`SELECT s.id, s.name, s.site_code FROM sites s ${siteWhere} ORDER BY s.name ASC`)
-    .all(...(siteId ? [siteId] : [])) as Array<{ id: number; name: string; site_code: string }>;
+    .all(...scopedSiteParams) as Array<{ id: number; name: string; site_code: string }>;
 
+  const pbxGapWhere = scopedSiteConds.length > 0
+    ? `WHERE ${scopedSiteConds.map((c) => c.replace(/\bs\.id\b/g, 'p.site_id')).join(' AND ')}`
+    : '';
   const pbxStats = db
     .prepare(
       `SELECT p.id, p.site_id, p.name, p.status, p.collection_enabled, p.last_record_at, p.records_received, p.error_count,
-              (SELECT COUNT(*) FROM logical_calls lc WHERE lc.pbx_id = p.id AND lc.started_at >= ? AND lc.started_at <= ?) as calls_in_period,
+              (SELECT COUNT(*) FROM logical_calls lc WHERE lc.pbx_id = p.id AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ? AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?) as calls_in_period,
               (SELECT COUNT(*) FROM smdr_parse_errors spe WHERE spe.pbx_id = p.id AND spe.resolved = 0) as unresolved_parse_errors,
               (SELECT COUNT(*) FROM pbx_connection_events ev WHERE ev.pbx_id = p.id AND ev.event_type IN ('error', 'disconnected') AND ev.occurred_at >= ? AND ev.occurred_at <= ?) as gap_events_in_period
        FROM pbx_systems p
-       ${siteId ? 'WHERE p.site_id = ?' : ''}
+       ${pbxGapWhere}
        ORDER BY p.id ASC`
     )
     .all(
       periodStart,
-      periodEndTs,
+      periodEnd,
       periodStart,
       periodEndTs,
-      ...(siteId ? [siteId] : [])
+      ...scopedSiteParams
     ) as Array<{
     id: number;
     site_id: number;
@@ -2156,8 +2210,8 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
               (SELECT COUNT(*) FROM logical_calls lc
                WHERE lc.pbx_id = ext.pbx_id
                  AND ${callExtExpr} = TRIM(ext.extension_number)
-                 AND lc.started_at >= ?
-                 AND lc.started_at <= ?) as callsInPeriod,
+                 AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?
+                 AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?) as callsInPeriod,
               (SELECT MAX(lc.started_at) FROM logical_calls lc
                WHERE lc.pbx_id = ext.pbx_id
                  AND ${callExtExpr} = TRIM(ext.extension_number)) as lastCallAt
@@ -2170,7 +2224,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
        WHERE ${invWhereSql}
        ORDER BY ext.id ASC, ea.effective_from DESC`
     )
-    .all(periodStart, periodEndTs, ...invParams) as Array<{
+    .all(periodStart, periodEnd, ...invParams) as Array<{
     extensionId: number;
     pbxId: number;
     pbxName: string;
@@ -4702,7 +4756,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
        LEFT JOIN tariff_plans tp ON tp.id = cc.tariff_plan_id
        WHERE lc.billing_status = 'RATED'
          AND lc.destination_type = ?
-         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))
+         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ? AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?))
          ${deptWhere}`
     )
     .all(
@@ -4710,7 +4764,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
       callType,
       periodRow.id,
       periodRow.start_date,
-      `${periodRow.end_date}T23:59:59Z`,
+      periodRow.end_date,
       ...deptParams
     ) as Array<{
     id: number;
@@ -4866,6 +4920,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
         normalizedDigits: c.normalized_number ?? '',
         patterns: patternsToApply,
         localCallsFree: tCtx.localCallsFree,
+        missingRateReason: tCtx.missingRateReason,
       });
 
       db.prepare(
@@ -7543,11 +7598,7 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
             `SELECT COUNT(*) as c FROM logical_calls lc
              WHERE ${scopeWhere}
                AND lc.direction = 'OUTBOUND'
-               AND (
-                 CAST(strftime('%w', substr(lc.started_at, 1, 10)) AS INTEGER) IN (0, 6)
-                 OR CAST(substr(lc.started_at, 12, 2) AS INTEGER) < 7
-                 OR CAST(substr(lc.started_at, 12, 2) AS INTEGER) >= 20
-               )`
+               AND is_after_hours_tz(lc.started_at, COALESCE((SELECT COALESCE(NULLIF(TRIM(p_tz.timezone), ''), NULLIF(TRIM(s_tz.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila') FROM pbx_systems p_tz LEFT JOIN sites s_tz ON s_tz.id = p_tz.site_id LEFT JOIN enterprises e_tz ON e_tz.id = s_tz.enterprise_id WHERE p_tz.id = lc.pbx_id), 'Asia/Manila')) = 1`
           )
           .get(...scopeParams) as { c: number }
       ).c;

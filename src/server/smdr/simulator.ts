@@ -1,5 +1,6 @@
 import net from 'net';
 import { encodeFixedWidthRecord } from './profiles.ts';
+import { getEnterpriseDefaultTimeZone, getZonedParts } from './timezone.ts';
 
 export const SIMULATOR_PORT = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
 
@@ -18,10 +19,14 @@ function formatDuration(sec: number): string {
   return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
 }
 
-export function buildSampleCallSet(now = new Date()): Array<{ profile: string; raw: string; note: string }> {
-  const mmdd = `${pad2(now.getUTCMonth() + 1)}/${pad2(now.getUTCDate())}`;
-  const hhmmss = `${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}:${pad2(now.getUTCSeconds())}`;
-  const hhmm = `${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}`;
+export function buildSampleCallSet(
+  now = new Date(),
+  timeZone = getEnterpriseDefaultTimeZone()
+): Array<{ profile: string; raw: string; note: string }> {
+  const zp = getZonedParts(now, timeZone);
+  const mmdd = `${pad2(zp.month)}/${pad2(zp.day)}`;
+  const hhmmss = `${pad2(zp.hour)}:${pad2(zp.minute)}:${pad2(zp.second)}`;
+  const hhmm = `${pad2(zp.hour)}:${pad2(zp.minute)}`;
   sequenceCounter += 1;
   const callId1 = `C${String(sequenceCounter).padStart(7, '0')}`;
   sequenceCounter += 1;

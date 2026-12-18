@@ -150,12 +150,26 @@ export function SmdrInspectorView({
     }
   }
 
-  const streamSeqRef = useRef<number>(0);
+  const fullStreamSeqRef = useRef<number>(0);
+  const streamGenRef = useRef<number>(0);
   const activeStreamFilterRef = useRef<string>(streamPbxFilter);
   activeStreamFilterRef.current = streamPbxFilter;
+  const mountedRef = useRef<boolean>(true);
+  const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+      if (copyRawTimerRef.current) clearTimeout(copyRawTimerRef.current);
+    };
+  }, []);
 
   async function loadStream(incremental = false) {
-    const seq = ++streamSeqRef.current;
+    const genSnapshot = streamGenRef.current;
+    const seq = incremental ? fullStreamSeqRef.current : ++fullStreamSeqRef.current;
     const pbxFilterSnapshot = streamPbxFilter;
     try {
       const params = new URLSearchParams({ limit: '80' });
@@ -164,8 +178,10 @@ export function SmdrInspectorView({
         params.set('sinceId', String(latestStreamIdRef.current));
       }
       const res = await apiFetch<StreamPayload>(`/api/v1/smdr/stream?${params.toString()}`);
+      if (!mountedRef.current) return;
       if (pbxFilterSnapshot !== activeStreamFilterRef.current) return;
-      if (!incremental && seq !== streamSeqRef.current) return;
+      if (genSnapshot !== streamGenRef.current) return;
+      if (!incremental && seq !== fullStreamSeqRef.current) return;
       setStreamMeta({
         spoolSizeBytes: res.spoolSizeBytes,
         spoolFiles: res.spoolFiles,
@@ -198,6 +214,7 @@ export function SmdrInspectorView({
         });
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load collector stream');
     }
   }
@@ -208,6 +225,7 @@ export function SmdrInspectorView({
 
   useEffect(() => {
     if (subTab !== 'stream') return;
+    streamGenRef.current += 1;
     latestStreamIdRef.current = 0;
     loadStream(false);
     if (!streamRunning) return;
@@ -226,20 +244,24 @@ export function SmdrInspectorView({
         method: 'POST',
         body: JSON.stringify({ fragmented: false }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         res.activeSockets > 0
           ? `Sent ${res.sentCount} sample SMDR records over live TCP stream.`
           : `No active TCP collector sockets connected to simulator port.`
       );
-      setTimeout(() => {
+      if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current) return;
         loadStream(true);
         loadData();
         onAlertsChanged?.();
       }, 250);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to emit sample SMDR burst');
     } finally {
-      setBurstSending(false);
+      if (mountedRef.current) setBurstSending(false);
     }
   }
 
@@ -328,7 +350,10 @@ export function SmdrInspectorView({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedRaw(true);
-      setTimeout(() => setCopiedRaw(false), 1800);
+      if (copyRawTimerRef.current) clearTimeout(copyRawTimerRef.current);
+      copyRawTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopiedRaw(false);
+      }, 1800);
     } catch {
       setNotice('Copy to clipboard unavailable.');
     }

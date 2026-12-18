@@ -11,9 +11,11 @@ const tempDir = vi.hoisted(() => {
 
 import { hashPassword, signToken } from '../src/server/auth.ts';
 import { db, DB_PATH, initSchema } from '../src/server/db.ts';
+import { batchResolveCallParties, resolveLegParties } from '../src/server/extensionResolver.ts';
 import { buildReportDataset } from '../src/server/reports.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
+import { calculateChargeFromRule } from '../src/server/smdr/rating.ts';
 import { buildSampleCallSet } from '../src/server/smdr/simulator.ts';
 
 let server: http.Server;
@@ -270,4 +272,338 @@ describe('Application audit regression fixes', () => {
       db.prepare('DELETE FROM sites WHERE id = ?').run(site2Id);
     }
   });
+
+  it('uses local_business_date in /accounting/chargeback and /tariffs/impact-preview across UTC midnight', async () => {
+    const deptId = Number(
+      db.prepare("INSERT INTO departments (site_id, name) VALUES (?, 'Finance Audit')").run(primarySiteId).lastInsertRowid
+    );
+    const planRow = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 ORDER BY id LIMIT 1').get() as {
+      id: number;
+    };
+    const openPeriodId = Number(
+      db
+        .prepare(
+          "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2028-01', '2028-01-01', '2028-01-31', 'open')"
+        )
+        .run().lastInsertRowid
+    );
+    const lockedPeriodId = Number(
+      db
+        .prepare(
+          "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2027-12', '2027-12-01', '2027-12-31', 'locked')"
+        )
+        .run().lastInsertRowid
+    );
+    // 2027-12-31T22:00:00Z == 2028-01-01 06:00:00 Asia/Manila (billing_period_id IS NULL)
+    const callJan01Id = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, department_id, started_at, ended_at, local_business_date,
+            total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, normalized_number,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES (?, ?, ?, ?, '2027-12-31T22:00:00Z', '2027-12-31T22:01:00Z', '2028-01-01',
+                    60, 60, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2010', '09171230000', '09171230000', 500, 575, 69)`
+        )
+        .run('chargeback-pht-midnight', primaryPbxId, primarySiteId, deptId).lastInsertRowid
+    );
+    const lockedCallId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, department_id, billing_period_id, started_at, ended_at, local_business_date,
+            total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, normalized_number,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES (?, ?, ?, ?, ?, '2027-12-15T04:00:00Z', '2027-12-15T04:01:00Z', '2027-12-15',
+                    60, 60, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2010', '09171230001', '09171230001', 500, 575, 69)`
+        )
+        .run('chargeback-locked-call', primaryPbxId, primarySiteId, deptId, lockedPeriodId).lastInsertRowid
+    );
+
+    try {
+      const cbRes = await fetch(`${baseUrl}/accounting/chargeback?periodId=${openPeriodId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(cbRes.status).toBe(200);
+      const cbJson = (await cbRes.json()) as {
+        rows: Array<{ departmentId: number; totalCalls: number; subscriberChargeCentavos: number }>;
+      };
+      const row = cbJson.rows.find((r) => r.departmentId === deptId);
+      expect(row?.totalCalls).toBe(1);
+      expect(row?.subscriberChargeCentavos).toBe(575);
+
+      const impactRes = await fetch(`${baseUrl}/tariffs/impact-preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tariffPlanId: planRow.id,
+          effectiveFrom: '2028-01-01',
+          patterns: [
+            {
+              rateName: 'Mobile Updated',
+              callType: 'MOBILE',
+              pattern: '^09',
+              priority: 20,
+              initialChargeCentavos: 600,
+              initialIntervalSec: 60,
+              subsequentChargeCentavos: 600,
+              subsequentIntervalSec: 60,
+              connectionFeeCentavos: 0,
+              minimumChargeCentavos: 0,
+              minDurationSec: 0,
+              subscriberMarkupPct: 20,
+              fixedFeeCentavos: 0,
+              roundingMode: 'ceil',
+              taxPercent: 12,
+              enabled: true,
+            },
+          ],
+        }),
+      });
+      expect(impactRes.status).toBe(200);
+      const impactJson = (await impactRes.json()) as { changedCalls: number };
+      expect(impactJson.changedCalls).toBe(1);
+    } finally {
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?)').run(callJan01Id, lockedCallId);
+      db.prepare('DELETE FROM billing_periods WHERE id IN (?, ?)').run(openPeriodId, lockedPeriodId);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+    }
+  });
+
+  it('matches rating engine half-up rounding and fixed_fee_centavos in /accounting/markup-preview', async () => {
+    const planRow = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 ORDER BY id LIMIT 1').get() as {
+      id: number;
+    };
+    const rvRow = db
+      .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1')
+      .get(planRow.id) as { id: number };
+    const patId = Number(
+      db
+        .prepare(
+          `INSERT INTO digit_patterns (
+            rate_version_id, rate_name, call_type, pattern, priority,
+            initial_charge_centavos, initial_interval_sec, subsequent_charge_centavos, subsequent_interval_sec,
+            subscriber_markup_pct, fixed_fee_centavos, rounding_mode, tax_percent, enabled
+          ) VALUES (?, 'Fixed Fee Mobile Audit', 'MOBILE', '^09', 99, 625, 60, 625, 60, 2.32, 50, 'ceil', 12, 1)`
+        )
+        .run(rvRow.id).lastInsertRowid
+    );
+    const periodId = Number(
+      db
+        .prepare(
+          "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2028-02', '2028-02-01', '2028-02-29', 'open')"
+        )
+        .run().lastInsertRowid
+    );
+    const callId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, billing_period_id, started_at, ended_at, local_business_date,
+            total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES ('markup-halfup-fixed', ?, ?, ?, '2028-02-10T04:00:00Z', '2028-02-10T04:01:00Z', '2028-02-10',
+                    60, 60, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2011', '09171239999', 625, 690, 83)`
+        )
+        .run(primaryPbxId, primarySiteId, periodId).lastInsertRowid
+    );
+    const chargeId = Number(
+      db
+        .prepare(
+          `INSERT INTO call_charges (
+            logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json
+          ) VALUES (?, ?, ?, ?, 625, 690, 83, '{}')`
+        )
+        .run(callId, planRow.id, rvRow.id, patId).lastInsertRowid
+    );
+
+    try {
+      const expected = calculateChargeFromRule({
+        durationSec: 60,
+        initialChargeCentavos: 625,
+        initialIntervalSec: 60,
+        subsequentChargeCentavos: 625,
+        subsequentIntervalSec: 60,
+        connectionFeeCentavos: 0,
+        subscriberMarkupPct: 2.32,
+        fixedFeeCentavos: 50,
+        roundingMode: 'ceil',
+        taxPercent: 12,
+      });
+
+      const res = await fetch(`${baseUrl}/accounting/markup-preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ periodId, callType: 'MOBILE', newMarkupPct: 2.32 }),
+      });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as {
+        projectedSubtotalCentavos: number;
+        projectedTaxCentavos: number;
+      };
+      expect(json.projectedSubtotalCentavos).toBe(expected.subscriberChargeCentavos);
+      expect(json.projectedTaxCentavos).toBe(expected.taxCentavos);
+    } finally {
+      db.prepare('DELETE FROM call_charges WHERE id = ?').run(chargeId);
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      db.prepare('DELETE FROM digit_patterns WHERE id = ?').run(patId);
+    }
+  });
+
+  it('resolves historical party ownership by PBX local date across UTC midnight in batchResolveCallParties and resolveLegParties', () => {
+    const empOldId = Number(
+      db
+        .prepare("INSERT INTO employees (employee_code, full_name, site_id) VALUES ('TZ-OLD', 'Old Year Owner', ?)")
+        .run(primarySiteId).lastInsertRowid
+    );
+    const empNewId = Number(
+      db
+        .prepare("INSERT INTO employees (employee_code, full_name, site_id) VALUES ('TZ-NEW', 'New Year Owner', ?)")
+        .run(primarySiteId).lastInsertRowid
+    );
+    const extId = Number(
+      db
+        .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, '2991', 'Handover Ext', 'user')")
+        .run(primaryPbxId).lastInsertRowid
+    );
+    const a1Id = Number(
+      db
+        .prepare(
+          "INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, '2026-01-01', '2026-12-31')"
+        )
+        .run(extId, empOldId).lastInsertRowid
+    );
+    const a2Id = Number(
+      db
+        .prepare(
+          "INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, '2027-01-01', NULL)"
+        )
+        .run(extId, empNewId).lastInsertRowid
+    );
+
+    try {
+      // 2026-12-31T22:00:00Z == 2027-01-01 06:00:00 Asia/Manila
+      const resolvedCalls = batchResolveCallParties(
+        [
+          {
+            id: 999001,
+            pbx_id: primaryPbxId,
+            started_at: '2026-12-31T22:00:00Z',
+            direction: 'OUTBOUND',
+            destination_type: 'LOCAL',
+            calling_party: '2991',
+            called_party: '88101234',
+            extension_number: '2991',
+          },
+        ],
+        new Map()
+      );
+      expect(resolvedCalls[0].employee_name).toBe('New Year Owner');
+      expect(resolvedCalls[0].calling_party_employee).toBe('New Year Owner');
+
+      const resolvedLegs = resolveLegParties([
+        {
+          pbx_id: primaryPbxId,
+          started_at: '2026-12-31T22:00:00Z',
+          calling_party: '2991',
+          called_party: '88101234',
+          third_party: null,
+        },
+      ]);
+      expect(resolvedLegs[0].calling_party_employee).toBe('New Year Owner');
+    } finally {
+      db.prepare('DELETE FROM extension_assignments WHERE id IN (?, ?)').run(a1Id, a2Id);
+      db.prepare('DELETE FROM extensions WHERE id = ?').run(extId);
+      db.prepare('DELETE FROM employees WHERE id IN (?, ?)').run(empOldId, empNewId);
+    }
+  });
+
+  it('rejects invalid IANA timezones on enterprise/site endpoints and handles employee import/update safely', async () => {
+    const badEntRes = await fetch(`${baseUrl}/organization/enterprise`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Audit Enterprise', timezone: 'Mars/Olympus_Mons' }),
+    });
+    expect(badEntRes.status).toBe(400);
+
+    const badSiteRes = await fetch(`${baseUrl}/organization/sites`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bad TZ Branch',
+        siteCode: 'BTZ',
+        homeAreaCode: '02',
+        timezone: 'Invalid/Timezone',
+      }),
+    });
+    expect(badSiteRes.status).toBe(400);
+
+    const importRes = await fetch(`${baseUrl}/organization/employees/import`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        siteId: primarySiteId,
+        pbxId: primaryPbxId,
+        rowsText: [
+          'employeeCode,fullName,email,deptName,extNum',
+          'IMP-OK,Imported Employee,ok@example.com,Audit Import Dept,2992',
+          'IMP-BADEXT,Bad Extension Emp,badext@example.com,Audit Import Dept,X',
+          'IMP-BADEMAIL,Bad Email Emp,not-an-email,Audit Import Dept,2993',
+        ].join('\n'),
+      }),
+    });
+    expect(importRes.status).toBe(201);
+    const importJson = (await importRes.json()) as { imported: number; skipped: number; errors: string[] };
+    expect(importJson.imported).toBe(1);
+    expect(importJson.skipped).toBe(2);
+    expect(importJson.errors.length).toBe(2);
+
+    const importedEmp = db
+      .prepare("SELECT id, department_id FROM employees WHERE employee_code = 'IMP-OK'")
+      .get() as { id: number; department_id: number | null };
+    expect(importedEmp).toBeTruthy();
+
+    try {
+      // Update employee extension WITHOUT supplying pbxId explicitly
+      const updRes = await fetch(`${baseUrl}/organization/employees/${importedEmp.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employeeCode: 'IMP-OK',
+          fullName: 'Imported Employee Updated',
+          departmentId: importedEmp.department_id,
+          siteId: primarySiteId,
+          extensionNumber: '2994',
+        }),
+      });
+      expect(updRes.status).toBe(200);
+      const activeExt = db
+        .prepare(
+          `SELECT ext.extension_number
+           FROM extension_assignments ea
+           JOIN extensions ext ON ext.id = ea.extension_id
+           WHERE ea.employee_id = ? AND ea.effective_to IS NULL`
+        )
+        .get(importedEmp.id) as { extension_number: string } | undefined;
+      expect(activeExt?.extension_number).toBe('2994');
+    } finally {
+      const extIds = (
+        db
+          .prepare("SELECT id FROM extensions WHERE extension_number IN ('2992', '2994') AND pbx_id = ?")
+          .all(primaryPbxId) as Array<{ id: number }>
+      ).map((r) => r.id);
+      if (extIds.length > 0) {
+        const ph = extIds.map(() => '?').join(',');
+        db.prepare(`DELETE FROM extension_assignments WHERE extension_id IN (${ph})`).run(...extIds);
+        db.prepare(`DELETE FROM extensions WHERE id IN (${ph})`).run(...extIds);
+      }
+      db.prepare("DELETE FROM employees WHERE employee_code IN ('IMP-OK')").run();
+      db.prepare("DELETE FROM departments WHERE name = 'Audit Import Dept'").run();
+    }
+  });
 });
+

@@ -356,6 +356,18 @@ function serializeDraftForCompare(rules: DraftTariffRule[]): string {
   );
 }
 
+function roundPercentHalfUpClient(amountCentavos: number, percent: number): number {
+  if (!Number.isFinite(amountCentavos) || !Number.isFinite(percent) || amountCentavos === 0 || percent === 0) {
+    return 0;
+  }
+  const scaledPct = Math.round(percent * 1_000_000);
+  const absScaled = Math.abs(Math.round(amountCentavos)) * Math.abs(scaledPct);
+  const den = 100 * 1_000_000;
+  const rounded = Math.floor((2 * absScaled + den) / (2 * den));
+  const sign = (amountCentavos < 0 ? -1 : 1) * (percent < 0 ? -1 : 1);
+  return sign * rounded;
+}
+
 function computeDraftRuleSample(rule: DraftTariffRule, durationSec: number, localFree: boolean) {
   if ((localFree && rule.call_type === 'LOCAL') || rule.call_type === 'TOLL_FREE') {
     return {
@@ -390,10 +402,10 @@ function computeDraftRuleSample(rule: DraftTariffRule, durationSec: number, loca
   if (rule.minimum_charge_centavos > 0 && baseCost < rule.minimum_charge_centavos) {
     baseCost = rule.minimum_charge_centavos;
   }
-  const withPct = Math.round((baseCost * (100 + rule.subscriber_markup_pct)) / 100);
-  const markupOnly = withPct - baseCost + rule.fixed_fee_centavos;
-  const subscriberCharge = withPct + rule.fixed_fee_centavos;
-  const taxCentavos = Math.round((subscriberCharge * rule.tax_percent) / 100);
+  const markupPctCentavos = roundPercentHalfUpClient(baseCost, rule.subscriber_markup_pct);
+  const markupOnly = markupPctCentavos + rule.fixed_fee_centavos;
+  const subscriberCharge = baseCost + markupOnly;
+  const taxCentavos = roundPercentHalfUpClient(subscriberCharge, rule.tax_percent);
   return {
     baseCostCentavos: baseCost,
     markupTotalCentavos: markupOnly,
@@ -780,6 +792,7 @@ export function AccountingTariffsView({
       setTarImpact(null);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(() => {
       apiFetch<{
         closedPeriod: boolean;
@@ -812,15 +825,23 @@ export function AccountingTariffsView({
           })),
         }),
       })
-        .then(setTarImpact)
-        .catch(() => setTarImpact(null));
+        .then((res) => {
+          if (!cancelled) setTarImpact(res);
+        })
+        .catch(() => {
+          if (!cancelled) setTarImpact(null);
+        });
     }, 150);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, draftPatterns]);
 
   // Live dialing classifier evaluation & batch test suite on Dialing Classifier tab
   useEffect(() => {
     if (mode !== 'tariffs' || tariffTab !== 'cls') return;
+    let cancelled = false;
     const timer = setTimeout(() => {
       apiFetch<{
         destinationType: string;
@@ -837,10 +858,15 @@ export function AccountingTariffsView({
           dialedNumber: clsDialedNumber,
         }),
       })
-        .then(setClsResult)
+        .then((res) => {
+          if (!cancelled) setClsResult(res);
+        })
         .catch(() => {});
     }, 100);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [mode, tariffTab, clsHomeArea, clsInputMode, clsDialedNumber, data?.pbxDefaults?.trunk_access_code]);
 
   // Hydrate costing simulator if preset is provided
@@ -870,6 +896,7 @@ export function AccountingTariffsView({
   // Live costing simulator preview on Costing Simulator tab
   useEffect(() => {
     if (mode !== 'tariffs' || tariffTab !== 'sim') return;
+    let cancelled = false;
     const timer = setTimeout(() => {
       apiFetch<{
         baseCostCentavos: number;
@@ -894,10 +921,15 @@ export function AccountingTariffsView({
           taxPercent: simVat ? activePlanTaxPercent : 0,
         }),
       })
-        .then(setSimResult)
+        .then((res) => {
+          if (!cancelled) setSimResult(res);
+        })
         .catch(() => {});
     }, 80);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [
     mode,
     tariffTab,
@@ -965,13 +997,18 @@ export function AccountingTariffsView({
     if (!currentPeriod) return;
     setNotice('');
     setErrorMsg('');
+    const amtNum = Number(adjAmountPhp);
+    if (!Number.isFinite(amtNum) || amtNum === 0) {
+      setErrorMsg('Enter a valid non-zero adjustment amount in PHP.');
+      return;
+    }
     try {
       await apiFetch('/api/v1/accounting/adjustments', {
         method: 'POST',
         body: JSON.stringify({
           billingPeriodId: currentPeriod.id,
           departmentId: adjDeptId ? Number(adjDeptId) : null,
-          amountPhp: Number(adjAmountPhp),
+          amountPhp: amtNum,
           reason: adjReason,
         }),
       });
@@ -2452,7 +2489,7 @@ export function AccountingTariffsView({
                           const bm =
                             localFree || r.call_type === 'TOLL_FREE'
                               ? 0
-                              : Math.round((pm * (100 + r.subscriber_markup_pct)) / 100) + r.fixed_fee_centavos;
+                              : pm + roundPercentHalfUpClient(pm, r.subscriber_markup_pct) + r.fixed_fee_centavos;
                           const callCount = data.ratedCallCounts?.[r.call_type] ?? 0;
                           return (
                             <tr

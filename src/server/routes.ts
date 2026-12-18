@@ -84,7 +84,13 @@ import {
   RECOMMENDED_MIVB_SMDR_OPTIONS,
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
-import { calculateChargeFromRule, phpToCentavos, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
+import {
+  calculateChargeFromRule,
+  phpToCentavos,
+  rateClassifiedCall,
+  roundPercentHalfUp,
+  type RatingPatternRule,
+} from './smdr/rating.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import { resolveEffectiveRateVersion, resolveTariffContextForCall } from './smdr/tariffResolver.ts';
 import {
@@ -177,6 +183,16 @@ export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: stri
   } catch {
     return { ok: false, error: 'Invalid digit pattern syntax. Use "*" or a valid regular expression (e.g. ^09).' };
   }
+}
+
+function getDefaultPbxId(): number | null {
+  const row = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
+  return row?.id ?? null;
+}
+
+function getDefaultControllerTimeZone(): string {
+  const pbxId = getDefaultPbxId();
+  return pbxId ? getControllerTimeZone(pbxId) : getEnterpriseDefaultTimeZone();
 }
 
 class BootstrapAlreadyConfiguredError extends Error {}
@@ -367,8 +383,10 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
         db.prepare('DELETE FROM logical_calls').run();
         db.prepare('DELETE FROM smdr_parse_errors').run();
         db.prepare('DELETE FROM raw_smdr_records').run();
+        db.prepare('DELETE FROM smdr_import_batches').run();
         db.prepare('DELETE FROM pbx_connection_events').run();
         db.prepare('DELETE FROM billing_adjustments').run();
+        db.prepare('DELETE FROM unknown_extensions').run();
         db.prepare('DELETE FROM extension_assignments').run();
         db.prepare('DELETE FROM extensions').run();
         db.prepare('DELETE FROM employees').run();
@@ -378,6 +396,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
         db.prepare('DELETE FROM cost_centers').run();
         db.prepare('UPDATE users SET department_id = NULL').run();
         db.prepare('DELETE FROM departments').run();
+        db.prepare('DELETE FROM report_schedule_runs').run();
         db.prepare('DELETE FROM report_schedules').run();
         db.prepare('UPDATE pbx_systems SET records_received = 0, error_count = 0, last_record_at = NULL').run();
       }
@@ -2007,7 +2026,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     return;
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = utcIsoToLocalDate(new Date(), getDefaultControllerTimeZone());
   let periodStart = startDate;
   let periodEnd = endDate;
   if (!periodStart && !periodEnd) {
@@ -2020,8 +2039,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       periodStart = activePeriod.start_date;
       periodEnd = activePeriod.end_date;
     } else {
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 86400 * 1000).toISOString().slice(0, 10);
-      periodStart = thirtyDaysAgo;
+      const thirtyDaysAgoDate = new Date(`${todayIso}T00:00:00Z`);
+      thirtyDaysAgoDate.setUTCDate(thirtyDaysAgoDate.getUTCDate() - 30);
+      periodStart = thirtyDaysAgoDate.toISOString().slice(0, 10);
       periodEnd = todayIso;
     }
   } else if (periodStart && !periodEnd) {
@@ -2112,8 +2132,14 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
           pReasons.push(`${p.name}: disconnected with zero calls captured in period`);
         } else if (!p.last_record_at) {
           pReasons.push(`${p.name}: no SMDR records ever received`);
-        } else if (p.last_record_at.slice(0, 10) < periodStart) {
-          pReasons.push(`${p.name}: stale stream (last record ${p.last_record_at.slice(0, 10)})`);
+        } else {
+          const normalizedLastIso = p.last_record_at.includes('T')
+            ? p.last_record_at
+            : `${p.last_record_at.replace(' ', 'T')}Z`;
+          const lastRecordLocalDate = utcIsoToLocalDate(normalizedLastIso, getControllerTimeZone(p.id));
+          if (lastRecordLocalDate < periodStart) {
+            pReasons.push(`${p.name}: stale stream (last record ${lastRecordLocalDate})`);
+          }
         }
         if (Number(p.unresolved_parse_errors || 0) > 0) {
           pReasons.push(`${p.name}: ${p.unresolved_parse_errors} unresolved SMDR parse error(s)`);
@@ -3408,7 +3434,7 @@ apiRouter.get('/smdr/stream', requireAuth, (req, res) => {
 
 apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'), upload.single('file'), (req, res) => {
   const rawPbxId = req.body?.pbxId;
-  const pbxId = rawPbxId !== undefined && rawPbxId !== '' ? parsePositiveInt(rawPbxId) : 1;
+  const pbxId = rawPbxId !== undefined && rawPbxId !== '' ? parsePositiveInt(rawPbxId) : getDefaultPbxId();
   let fileName = 'pasted_smdr.log';
   let content = typeof req.body?.content === 'string' ? req.body.content : '';
   let resolvedUpload: string | null = null;
@@ -3599,7 +3625,7 @@ apiRouter.get('/tariffs', requireAuth, (_req, res) => {
     is_active: number;
     [k: string]: unknown;
   }>;
-  const todayIso = utcIsoToLocalDate(new Date(), getControllerTimeZone(1));
+  const todayIso = utcIsoToLocalDate(new Date(), getDefaultControllerTimeZone());
   const inForceByPlan = new Map<number, number>();
   for (const p of plans) {
     const eff = resolveEffectiveRateVersion(p.id, todayIso);
@@ -3638,7 +3664,7 @@ apiRouter.get('/tariffs', requireAuth, (_req, res) => {
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
        WHERE lc.direction = 'OUTBOUND'
          AND lc.billing_status = 'RATED'
-         AND COALESCE(bp.status, 'open') = 'open'
+         AND ${OPEN_PERIOD_CALL_PREDICATE}
        GROUP BY lc.destination_type`
     )
     .all() as Array<{ destination_type: string; count: number }>;
@@ -4138,10 +4164,10 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
               lc.billable_duration_sec, lc.normalized_number, lc.subscriber_charge_centavos, lc.tax_centavos
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-       WHERE COALESCE(bp.status, 'open') = 'open'
+       WHERE ${OPEN_PERIOD_CALL_PREDICATE}
          AND lc.direction = 'OUTBOUND'
          AND lc.billing_status = 'RATED'
-         AND lc.started_at >= ?`
+         AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?`
     )
     .all(effectiveFrom) as Array<{
     id: number;
@@ -4250,7 +4276,7 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     }
   }
 
-  const todayIso = utcIsoToLocalDate(new Date(), getControllerTimeZone(1));
+  const todayIso = utcIsoToLocalDate(new Date(), getDefaultControllerTimeZone());
   let versionId = 0;
   let versionName = '';
   let replaced = false;
@@ -4570,12 +4596,12 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
        FROM departments d
        LEFT JOIN cost_centers cc ON cc.department_id = d.id
        LEFT JOIN logical_calls lc ON lc.department_id = d.id
-         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))
+         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ? AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?))
        ${deptWhere}
        GROUP BY d.id
        ORDER BY subscriberChargeCentavos DESC, d.name ASC`
     )
-    .all(periodRow.id, periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`, ...deptParams) as Array<{
+    .all(periodRow.id, periodRow.id, periodRow.start_date, periodRow.end_date, ...deptParams) as Array<{
     departmentId: number;
     departmentName: string;
     division: string;
@@ -4611,12 +4637,12 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
        FROM logical_calls lc
        WHERE lc.department_id IS NOT NULL
          AND lc.billing_status = 'RATED'
-         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))
+         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ? AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?))
          ${catSqlWhere}
        GROUP BY lc.department_id, lc.destination_type
        ORDER BY subscriberChargeCentavos DESC, calls DESC`
     )
-    .all(periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`, ...deptParams) as Array<{
+    .all(periodRow.id, periodRow.start_date, periodRow.end_date, ...deptParams) as Array<{
     departmentId: number;
     callType: string;
     calls: number;
@@ -4745,7 +4771,8 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   const calls = db
     .prepare(
       `SELECT lc.id, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos,
-              COALESCE(dp.tax_percent, tp.tax_percent, ?) as tax_percent
+              COALESCE(dp.tax_percent, tp.tax_percent, ?) as tax_percent,
+              COALESCE(dp.fixed_fee_centavos, 0) as fixed_fee_centavos
        FROM logical_calls lc
        LEFT JOIN (
          SELECT cc1.logical_call_id, cc1.digit_pattern_id, cc1.tariff_plan_id
@@ -4772,6 +4799,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
     subscriber_charge_centavos: number;
     tax_centavos: number;
     tax_percent: number;
+    fixed_fee_centavos: number;
   }>;
 
   let currentSubtotalCentavos = 0;
@@ -4782,8 +4810,8 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   for (const c of calls) {
     currentSubtotalCentavos += c.subscriber_charge_centavos;
     currentTaxCentavos += c.tax_centavos;
-    const nextSub = Math.round((c.base_cost_centavos * (100 + newMarkupPct)) / 100);
-    const nextTax = Math.round((nextSub * c.tax_percent) / 100);
+    const nextSub = c.base_cost_centavos + roundPercentHalfUp(c.base_cost_centavos, newMarkupPct) + c.fixed_fee_centavos;
+    const nextTax = roundPercentHalfUp(nextSub, c.tax_percent);
     projectedSubtotalCentavos += nextSub;
     projectedTaxCentavos += nextTax;
   }
@@ -5207,6 +5235,10 @@ apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Admin
   const d = parsed.data;
   const nextCurrency = (d.currency ?? existing.currency).toUpperCase();
   const nextTimezone = d.timezone ?? existing.timezone;
+  if (!isValidIanaTimeZone(nextTimezone)) {
+    res.status(400).json({ error: 'Invalid IANA timezone identifier (e.g. Asia/Manila)' });
+    return;
+  }
   db.prepare('UPDATE enterprises SET name = ?, currency = ?, timezone = ?, commissioned = 1 WHERE id = ?').run(
     d.name,
     nextCurrency,
@@ -5230,6 +5262,10 @@ apiRouter.post('/organization/sites', requireAuth, requireRole('System Administr
     return;
   }
   const d = parsed.data;
+  if (!isValidIanaTimeZone(d.timezone)) {
+    res.status(400).json({ error: 'Invalid IANA timezone identifier (e.g. Asia/Manila)' });
+    return;
+  }
   const cleanCode = d.siteCode.toUpperCase();
   const duplicate = db.prepare('SELECT id FROM sites WHERE site_code = ?').get(cleanCode);
   if (duplicate) {
@@ -5277,6 +5313,10 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
   }
 
   const d = parsed.data;
+  if (!isValidIanaTimeZone(d.timezone)) {
+    res.status(400).json({ error: 'Invalid IANA timezone identifier (e.g. Asia/Manila)' });
+    return;
+  }
   const cleanCode = d.siteCode.toUpperCase();
   const duplicate = db.prepare('SELECT id FROM sites WHERE site_code = ? AND id != ?').get(cleanCode, id);
   if (duplicate) {
@@ -6168,13 +6208,20 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
               unassignExtension({ extensionId: cur.ext_id });
             }
           }
-        } else if (d.pbxId) {
+        } else {
+          const sitePbx = db
+            .prepare('SELECT id FROM pbx_systems WHERE site_id = ? ORDER BY id ASC LIMIT 1')
+            .get(d.siteId) as { id: number } | undefined;
+          const targetPbxId = d.pbxId ?? currentActiveExts[0]?.pbx_id ?? sitePbx?.id ?? getDefaultPbxId();
+          if (!targetPbxId) {
+            throw new ExtensionValidationError('Select a PBX controller for extension assignment.');
+          }
           const alreadyHolding = currentActiveExts.find(
-            (cur) => cur.pbx_id === d.pbxId && cur.extension_number.trim() === nextExt
+            (cur) => cur.pbx_id === targetPbxId && cur.extension_number.trim() === nextExt
           );
           if (!alreadyHolding) {
-            const effectiveDateCheck = d.effectiveFrom ?? getPbxTodayIso(d.pbxId);
-            const activeTarget = getActiveExtensionAssignment(d.pbxId, nextExt, effectiveDateCheck);
+            const effectiveDateCheck = d.effectiveFrom ?? getPbxTodayIso(targetPbxId);
+            const activeTarget = getActiveExtensionAssignment(targetPbxId, nextExt, effectiveDateCheck);
             if (activeTarget && activeTarget.employeeId !== id) {
               throw new ExtensionAssignmentConflictError(
                 `Extension ${nextExt} is already actively assigned to ${activeTarget.employeeName} on ${effectiveDateCheck}.`
@@ -6182,14 +6229,14 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
             }
 
             // Archive employee's previous active extension on this controller (or primary extension)
-            const prevSamePbx = currentActiveExts.filter((cur) => cur.pbx_id === d.pbxId);
+            const prevSamePbx = currentActiveExts.filter((cur) => cur.pbx_id === targetPbxId);
             const prevList = prevSamePbx.length > 0 ? prevSamePbx : currentActiveExts.slice(0, 1);
             for (const cur of prevList) {
               unassignExtension({ extensionId: cur.ext_id });
             }
 
             const assignRes = assignExtensionToEmployee({
-              pbxId: d.pbxId,
+              pbxId: targetPbxId,
               extensionNumber: nextExt,
               employeeId: id,
               effectiveFrom: d.effectiveFrom,
@@ -6881,10 +6928,30 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
         continue;
       }
       const cols = (line.includes('\t') ? line.split('\t') : line.split(',')).map((c) => c.trim());
-      const [employeeCode, fullName, email, deptName, extNum] = cols;
+      const [rawCode, rawName, rawEmail, deptName, rawExtNum] = cols;
+      const employeeCode = (rawCode ?? '').toUpperCase();
+      const fullName = rawName ?? '';
+      const email = rawEmail ?? '';
+      const extNum = rawExtNum ?? '';
+
       if (!employeeCode || !fullName) {
         skipped++;
         errors.push(`Line ${i + 1}: Missing employeeCode or fullName.`);
+        continue;
+      }
+      if (employeeCode.length < 2 || employeeCode.length > 30 || fullName.length < 2 || fullName.length > 100) {
+        skipped++;
+        errors.push(`Line ${i + 1}: employeeCode (2–30 chars) or fullName (2–100 chars) out of bounds.`);
+        continue;
+      }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        skipped++;
+        errors.push(`Line ${i + 1}: Invalid email "${email}".`);
+        continue;
+      }
+      if (pbxId && extNum && (extNum.length < 2 || extNum.length > 16)) {
+        skipped++;
+        errors.push(`Line ${i + 1}: Extension "${extNum}" must be 2–16 characters.`);
         continue;
       }
       if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?)').get(employeeCode)) {
@@ -6900,36 +6967,48 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
           continue;
         }
       }
-      let deptId: number | null = null;
-      if (deptName) {
-        const existingDept = db
-          .prepare('SELECT id FROM departments WHERE LOWER(name) = LOWER(?) LIMIT 1')
-          .get(deptName) as { id: number } | undefined;
-        if (existingDept) {
-          deptId = existingDept.id;
-        } else {
-          const deptIns = db
-            .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Operations')")
-            .run(siteId, deptName);
-          deptId = Number(deptIns.lastInsertRowid);
-        }
-      }
-      const empIns = db
-        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, site_id) VALUES (?, ?, ?, ?, ?)')
-        .run(employeeCode, fullName, email || null, deptId, siteId);
-      const empId = Number(empIns.lastInsertRowid);
 
-      if (pbxId && extNum) {
-        assignExtensionToEmployee({
-          pbxId,
-          extensionNumber: extNum,
-          employeeId: empId,
-          label: fullName,
-          applyToHistoricalUnassigned: true,
-          allowReassign: false,
-        });
+      db.exec('SAVEPOINT emp_import_row');
+      try {
+        let deptId: number | null = null;
+        if (deptName) {
+          const existingDept = db
+            .prepare('SELECT id FROM departments WHERE LOWER(name) = LOWER(?) LIMIT 1')
+            .get(deptName) as { id: number } | undefined;
+          if (existingDept) {
+            deptId = existingDept.id;
+          } else {
+            const deptIns = db
+              .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Operations')")
+              .run(siteId, deptName);
+            deptId = Number(deptIns.lastInsertRowid);
+          }
+        }
+        const empIns = db
+          .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, site_id) VALUES (?, ?, ?, ?, ?)')
+          .run(employeeCode, fullName, email || null, deptId, siteId);
+        const empId = Number(empIns.lastInsertRowid);
+
+        if (pbxId && extNum) {
+          assignExtensionToEmployee({
+            pbxId,
+            extensionNumber: extNum,
+            employeeId: empId,
+            label: fullName,
+            applyToHistoricalUnassigned: true,
+            allowReassign: false,
+          });
+        }
+        db.exec('RELEASE SAVEPOINT emp_import_row');
+        imported++;
+      } catch (rowErr) {
+        db.exec('ROLLBACK TO SAVEPOINT emp_import_row');
+        db.exec('RELEASE SAVEPOINT emp_import_row');
+        skipped++;
+        errors.push(
+          `Line ${i + 1}: ${rowErr instanceof Error ? rowErr.message : 'Unable to import employee row.'}`
+        );
       }
-      imported++;
     }
   })();
 

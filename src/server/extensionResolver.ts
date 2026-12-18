@@ -655,6 +655,7 @@ export interface ResolvableCallInput {
   id: number;
   pbx_id: number;
   started_at: string;
+  local_business_date?: string | null;
   direction?: string | null;
   destination_type?: string | null;
   calling_party: string;
@@ -703,6 +704,10 @@ export function batchResolveCallParties<T extends ResolvableCallInput>(
   if (rows.length === 0) return [];
 
   const pbxIds = Array.from(new Set(rows.map((r) => r.pbx_id).filter((id) => Number.isFinite(id))));
+  const tzByPbx = new Map<number, string>();
+  for (const id of pbxIds) {
+    tzByPbx.set(id, getControllerTimeZone(id));
+  }
   const extEntriesByPbx = new Map<number, Map<string, BatchAssignmentEntry[]>>();
   const knownExtSetByPbx = new Map<number, Set<string>>();
   const empNameById = new Map<number, string>();
@@ -840,7 +845,12 @@ export function batchResolveCallParties<T extends ResolvableCallInput>(
   };
 
   return rows.map((row) => {
-    const callDate = String(row.started_at || '').slice(0, 10);
+    const callDate =
+      typeof row.local_business_date === 'string' && isValidCalendarIsoDate(row.local_business_date)
+        ? row.local_business_date
+        : row.started_at
+          ? utcIsoToLocalDate(row.started_at, tzByPbx.get(row.pbx_id) ?? 'Asia/Manila')
+          : '';
     const knownExtSet = knownExtSetByPbx.get(row.pbx_id);
     const primaryExt = (row.extension_number ?? '').trim();
 
@@ -943,17 +953,30 @@ export function resolveLegParties<
   }
 > {
   if (legs.length === 0) return [];
-  const pbxId = legs[0].pbx_id;
-  const knownExtRows = db
-    .prepare('SELECT TRIM(extension_number) as ext FROM extensions WHERE pbx_id = ?')
-    .all(pbxId) as Array<{ ext: string }>;
-  const knownExtSet = new Set(knownExtRows.map((r) => r.ext));
+  const legPbxIds = Array.from(new Set(legs.map((l) => l.pbx_id).filter((id) => Number.isFinite(id))));
+  const tzByPbx = new Map<number, string>();
+  const knownExtSetByPbx = new Map<number, Set<string>>();
+  if (legPbxIds.length > 0) {
+    for (const pId of legPbxIds) {
+      tzByPbx.set(pId, getControllerTimeZone(pId));
+      knownExtSetByPbx.set(pId, new Set<string>());
+    }
+    const pPh = legPbxIds.map(() => '?').join(',');
+    const knownExtRows = db
+      .prepare(`SELECT pbx_id, TRIM(extension_number) as ext FROM extensions WHERE pbx_id IN (${pPh})`)
+      .all(...legPbxIds) as Array<{ pbx_id: number; ext: string }>;
+    for (const r of knownExtRows) {
+      knownExtSetByPbx.get(r.pbx_id)?.add(r.ext);
+    }
+  }
 
   return legs.map((leg) => {
+    const knownExtSet = knownExtSetByPbx.get(leg.pbx_id) ?? new Set<string>();
+    const legLocalDate = utcIsoToLocalDate(leg.started_at, tzByPbx.get(leg.pbx_id) ?? getControllerTimeZone(leg.pbx_id));
     const resolveTok = (tok: string | null | undefined): string | null => {
       const clean = (tok ?? '').trim();
       if (!clean || !isInternalExtensionToken(clean, knownExtSet)) return null;
-      const owner = resolveExtensionOwner(leg.pbx_id, clean, leg.started_at);
+      const owner = resolveExtensionOwner(leg.pbx_id, clean, legLocalDate);
       if (owner) return owner.employeeName;
       if (fallbackEmployee?.extensionNumber && fallbackEmployee.extensionNumber.trim() === clean) {
         return fallbackEmployee.employeeName;

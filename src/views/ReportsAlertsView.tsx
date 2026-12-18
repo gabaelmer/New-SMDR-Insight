@@ -406,10 +406,15 @@ export function ReportsAlertsView({
   const [errorMsg, setErrorMsg] = useState('');
   const catalogSectionRef = useRef<HTMLElement | null>(null);
   const copiedCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewSeqRef = useRef(0);
+  const drillSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copiedCsvTimerRef.current) clearTimeout(copiedCsvTimerRef.current);
     };
   }, []);
@@ -502,6 +507,7 @@ export function ReportsAlertsView({
       offset?: number;
     }
   ) {
+    const seq = ++previewSeqRef.current;
     setErrorMsg('');
     setRunningReport(true);
     const sDate = overrides && overrides.start !== undefined ? overrides.start : startDate;
@@ -535,15 +541,20 @@ export function ReportsAlertsView({
           offset: nextOffset,
         }),
       });
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       setPreview(res);
     } catch (err) {
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to run report preview');
     } finally {
-      setRunningReport(false);
+      if (mountedRef.current && seq === previewSeqRef.current) {
+        setRunningReport(false);
+      }
     }
   }
 
   async function openReconciliationDrilldown(filter: ReportDrillFilter, title: string, trunkLabel = '', page = 1) {
+    const seq = ++drillSeqRef.current;
     setDrillFilter(filter);
     setDrillTitle(title);
     setDrillTrunkLabel(trunkLabel);
@@ -565,11 +576,15 @@ export function ReportsAlertsView({
           limit: 25,
         }),
       });
+      if (!mountedRef.current || seq !== drillSeqRef.current) return;
       setDrillData(res);
     } catch (err) {
+      if (!mountedRef.current || seq !== drillSeqRef.current) return;
       setDrillError(err instanceof Error ? err.message : 'Failed to load reconciliation calls');
     } finally {
-      setDrillLoading(false);
+      if (mountedRef.current && seq === drillSeqRef.current) {
+        setDrillLoading(false);
+      }
     }
   }
 

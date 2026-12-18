@@ -11,7 +11,7 @@ import {
   UserMinus,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
 
@@ -231,6 +231,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     checkedAt: string;
   } | null>(null);
   const [copiedProbe, setCopiedProbe] = useState(false);
+  const copiedProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Organization sub-tab
   const [orgTab, setOrgTab] = useState<'structure' | 'employees' | 'extensions' | 'numbering' | 'trunks'>('structure');
@@ -495,6 +496,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   useEffect(() => {
     loadAll();
+    return () => {
+      if (copiedProbeTimerRef.current) clearTimeout(copiedProbeTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -2321,7 +2325,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 ?.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`)
                                 .then(() => {
                                   setCopiedProbe(true);
-                                  setTimeout(() => setCopiedProbe(false), 1500);
+                                  if (copiedProbeTimerRef.current) clearTimeout(copiedProbeTimerRef.current);
+                                  copiedProbeTimerRef.current = setTimeout(() => setCopiedProbe(false), 1500);
                                 })
                                 .catch(() => {});
                             }}

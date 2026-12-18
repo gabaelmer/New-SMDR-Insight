@@ -280,6 +280,19 @@ export function DashboardView({
     return () => window.clearInterval(timer);
   }, [livePolling, loadDashboard]);
 
+  const burstRefreshTimerRef = useRef<number | null>(null);
+  const dashboardMountedRef = useRef(true);
+
+  useEffect(() => {
+    dashboardMountedRef.current = true;
+    return () => {
+      dashboardMountedRef.current = false;
+      if (burstRefreshTimerRef.current !== null) {
+        window.clearTimeout(burstRefreshTimerRef.current);
+      }
+    };
+  }, []);
+
   async function handleSimulatorBurst(fragmented: boolean) {
     setSimRunning(true);
     setSimNotice('');
@@ -289,17 +302,23 @@ export function DashboardView({
         method: 'POST',
         body: JSON.stringify({ fragmented }),
       });
+      if (!dashboardMountedRef.current) return;
       setSimNotice(
         `Streamed ${res.sentCount} fixed-width SMDR records over TCP port ${data?.simulator.port ?? 11752} (${fragmented ? 'fragmented packet test' : 'standard framing'}).`
       );
-      setTimeout(() => {
+      if (burstRefreshTimerRef.current !== null) {
+        window.clearTimeout(burstRefreshTimerRef.current);
+      }
+      burstRefreshTimerRef.current = window.setTimeout(() => {
+        if (!dashboardMountedRef.current) return;
         loadDashboard(false);
         onAlertsChanged?.();
       }, 280);
     } catch (err) {
+      if (!dashboardMountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Simulator burst failed');
     } finally {
-      setSimRunning(false);
+      if (dashboardMountedRef.current) setSimRunning(false);
     }
   }
 

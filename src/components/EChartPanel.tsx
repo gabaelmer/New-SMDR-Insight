@@ -46,9 +46,54 @@ interface EChartPanelProps {
   height?: number;
   dark?: boolean;
   className?: string;
+  ariaLabel?: string;
+  summaryText?: string;
   highlightIndex?: number | null;
   onItemClick?: (payload: ChartClickPayload) => void;
   onItemHover?: (payload: ChartClickPayload | null) => void;
+}
+
+/**
+ * Shared layout preset for vertical bar/line charts with legends so category labels
+ * and legend items never overlap at desktop or mobile widths.
+ */
+export function buildBarChartLayout(tokens: { textSecondary: string; axisLine: string; gridLine: string }, options?: {
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
+  legendTop?: number;
+  legendFontSize?: number;
+  maxLabelWidth?: number;
+  rotate?: number;
+}) {
+  const legendFontSize = options?.legendFontSize ?? 11;
+  return {
+    legend: {
+      top: options?.legendTop ?? 0,
+      left: 'center' as const,
+      type: 'scroll' as const,
+      textStyle: { color: tokens.textSecondary, fontSize: legendFontSize },
+      itemWidth: 12,
+      itemHeight: 8,
+      itemGap: 12,
+    },
+    grid: {
+      top: options?.top ?? 34,
+      right: options?.right ?? 12,
+      bottom: options?.bottom ?? 28,
+      left: options?.left ?? 48,
+      containLabel: true,
+    },
+    xAxisLabel: {
+      color: tokens.textSecondary,
+      fontSize: 10,
+      interval: 0,
+      width: options?.maxLabelWidth ?? 86,
+      overflow: 'truncate' as const,
+      rotate: options?.rotate ?? 0,
+    },
+  };
 }
 
 export function getChartTokens(dark: boolean, accentHue: UiThemeSettings['accentHue'] = 'teal') {
@@ -103,6 +148,8 @@ export function EChartPanel({
   height = 280,
   dark = false,
   className = '',
+  ariaLabel,
+  summaryText,
   highlightIndex = null,
   onItemClick,
   onItemHover,
@@ -188,9 +235,15 @@ export function EChartPanel({
     prevLegendHighlightRef.current = typeof highlightIndex === 'number' && highlightIndex >= 0 ? highlightIndex : null;
   }, [highlightIndex]);
 
+  const computedLabel = summaryText
+    ? `${ariaLabel || 'Chart'}. ${summaryText}`
+    : ariaLabel || 'Data visualization chart';
+
   return (
     <div
       ref={containerRef}
+      role="img"
+      aria-label={computedLabel}
       style={{ height: `${height}px`, width: '100%' }}
       className={`${onItemClick ? 'cursor-pointer' : ''} ${className}`}
     />

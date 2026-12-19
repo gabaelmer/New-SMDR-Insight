@@ -70,7 +70,7 @@ export function AppSidebar({
           type="button"
           onClick={isMobileDrawer ? onCloseMobile : onToggleCollapse}
           className={`flex items-center justify-center rounded-[10px] text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white/60 dark:hover:bg-white/10 transition-colors shrink-0 ${
-            isRail ? 'w-10 h-10' : isMobileDrawer ? 'w-9 h-9' : 'w-8 h-8'
+            isRail ? 'w-10 h-10' : isMobileDrawer ? 'w-10 h-10' : 'w-8 h-8'
           }`}
           aria-label={
             isMobileDrawer ? 'Close navigation menu' : isRail ? 'Expand sidebar' : 'Collapse sidebar'
@@ -287,7 +287,7 @@ export function AppSidebar({
                 href="https://elmertech.work"
                 target="_blank"
                 rel="noopener noreferrer"
-                title="Develop by: elmertech.work"
+                title="Developed by: elmertech.work"
                 className="block text-[10px] font-medium text-center text-[#15325F] dark:text-[#4CC3FF] hover:text-[#00A1F4] dark:hover:text-[#7DD3FC] transition-colors truncate"
               >
                 et.w
@@ -340,9 +340,9 @@ export function AppSidebar({
                 href="https://elmertech.work"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="block text-[11px] font-medium text-[#15325F] dark:text-[#4CC3FF] hover:text-[#00A1F4] dark:hover:text-[#7DD3FC] transition-colors truncate"
+                className="block text-[11px] font-medium text-[#15325F] dark:text-[#4CC3FF] hover:text-[#00A1F4] dark:hover:text-[#7DD3FC] hover:underline transition-colors truncate"
               >
-                Develop by: elmertech.work
+                Developed by: elmertech.work
               </a>
             </div>
           </>

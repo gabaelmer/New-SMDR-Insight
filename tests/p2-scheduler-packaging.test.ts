@@ -10,7 +10,6 @@ const testDataDir = vi.hoisted(() => {
   return dir;
 });
 
-import ExcelJS from 'exceljs';
 import { hashPassword, signToken } from '../src/server/auth.ts';
 import { db, initSchema, REPORTS_DIR } from '../src/server/db.ts';
 import { writeReportExportFile } from '../src/server/reports.ts';
@@ -26,6 +25,7 @@ import {
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { runRepoHygieneCheck } from '../scripts/check-repo-hygiene.mjs';
+import { readFirstSheetInfo } from './helpers/xlsxReader.ts';
 
 afterAll(() => {
   try {
@@ -775,13 +775,7 @@ describe('P2-05 — Collision-free atomic multi-site concurrent exports across C
           expect(text).toContain(expectedNum);
           expect(text).not.toContain(unexpectedNum);
         } else if (r.format === 'xlsx') {
-          const wb = new ExcelJS.Workbook();
-          await wb.xlsx.load(buf as unknown as ArrayBuffer);
-          const sheetText = wb.worksheets[0]
-            .getSheetValues()
-            .flat()
-            .map((v) => String(v ?? ''))
-            .join(' ');
+          const sheetText = readFirstSheetInfo(buf).text;
           expect(sheetText).toContain(expectedNum);
           expect(sheetText).not.toContain(unexpectedNum);
         } else {

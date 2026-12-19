@@ -1,4 +1,3 @@
-import ExcelJS from 'exceljs';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -23,6 +22,7 @@ import {
 import { buildReportDataset, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
+import { readFirstSheetInfo } from './helpers/xlsxReader.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
@@ -367,10 +367,9 @@ describe('P1 #6, #7, #9 — Reports: uncapped full exports, unique employee/PBX-
       });
       createdFiles.push(xlsxOut.fileName);
       expect(xlsxOut.rowCount).toBe(501);
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.readFile(path.join(REPORTS_DIR, xlsxOut.fileName));
-      const sheet = wb.worksheets[0];
-      expect(sheet.rowCount).toBeGreaterThanOrEqual(505);
+      const xlsxBuf = fs.readFileSync(path.join(REPORTS_DIR, xlsxOut.fileName));
+      const sheetInfo = readFirstSheetInfo(xlsxBuf);
+      expect(sheetInfo.rowCount).toBeGreaterThanOrEqual(505);
 
       const pdfOut = await writeReportExportFile({
         reportType: 'detailed_calls',

@@ -1,12 +1,15 @@
 import crypto from 'crypto';
-import ExcelJS from 'exceljs';
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import writeXlsxFile, { type Row as XlsxRow } from 'write-excel-file/node';
+import { escapeCsvCell } from '../lib/csv.ts';
 import { db, REPORTS_DIR } from './db.ts';
 import { batchResolveCallParties, type ResolvableCallInput } from './extensionResolver.ts';
 import { getControllerTimeZone, getZonedParts, utcIsoToLocalDateHour, zonedWallClockToUtcDate } from './smdr/timezone.ts';
 import { ACCENT_HEX_MAP, getUiThemeSettings } from './theme.ts';
+
+export { escapeCsvCell };
 
 export const REPORT_GROUP_OPTIONS = [
   { id: 'ext', label: 'Extension' },
@@ -1595,14 +1598,6 @@ export function buildReportDataset(
   };
 }
 
-export function escapeCsvCell(val: string | number): string {
-  let s = String(val);
-  if (/^[=+\-@\t\r]/.test(s)) {
-    s = `'${s}`;
-  }
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
 export async function writeReportExportFile(params: {
   reportType: string;
   format: 'csv' | 'xlsx' | 'pdf';
@@ -1648,26 +1643,29 @@ export async function writeReportExportFile(params: {
       ];
       fs.writeFileSync(tmpPath, lines.join('\n'), { encoding: 'utf8', flag: 'wx' });
     } else if (params.format === 'xlsx') {
-      const workbook = new ExcelJS.Workbook();
-      workbook.creator = companyName;
-      const sheet = workbook.addWorksheet(dataset.title.slice(0, 31));
-      sheet.addRow([`${companyName} — ${dataset.title}`]);
-      sheet.addRow([`Generated: ${new Date().toISOString()} by ${params.generatedBy} (Grouped by: ${dataset.groupBy})`]);
-      sheet.addRow([]);
-      const headerRow = sheet.addRow(dataset.columns);
-      headerRow.font = { bold: true };
-      for (const row of dataset.rows) {
-        sheet.addRow(row);
-      }
+      const toXlsxCell = (val: string | number, bold = false) => {
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          return bold ? { value: val, type: Number, fontWeight: 'bold' as const } : { value: val, type: Number };
+        }
+        const s = String(val ?? '');
+        return bold ? { value: s, type: String, fontWeight: 'bold' as const } : { value: s, type: String };
+      };
+      const sheetData: XlsxRow[] = [
+        [{ value: `${companyName} — ${dataset.title}`, type: String }],
+        [{ value: `Generated: ${new Date().toISOString()} by ${params.generatedBy} (Grouped by: ${dataset.groupBy})`, type: String }],
+        [],
+        dataset.columns.map((col) => toXlsxCell(col, true)),
+        ...dataset.rows.map((row) => row.map((cell) => toXlsxCell(cell, false))),
+      ];
       if (dataset.footer) {
-        const footRow = sheet.addRow(dataset.footer);
-        footRow.font = { bold: true };
+        sheetData.push(dataset.footer.map((cell) => toXlsxCell(cell, true)));
       }
-      sheet.columns.forEach((col) => {
-        col.width = 20;
-      });
-      const buffer = await workbook.xlsx.writeBuffer();
-      fs.writeFileSync(tmpPath, Buffer.from(buffer), { flag: 'wx' });
+      const safeSheetName = dataset.title.replace(/[\\/*?:[\]]/g, ' ').trim().slice(0, 31) || 'Report';
+      const buffer = await writeXlsxFile(sheetData, {
+        sheet: safeSheetName,
+        columns: dataset.columns.map(() => ({ width: 20 })),
+      }).toBuffer();
+      fs.writeFileSync(tmpPath, buffer, { flag: 'wx' });
     } else {
       await new Promise<void>((resolve, reject) => {
         const doc = new PDFDocument({ margin: 32, size: 'A4', layout: 'landscape', bufferPages: true });

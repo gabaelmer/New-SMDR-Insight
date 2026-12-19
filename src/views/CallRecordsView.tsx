@@ -3,8 +3,10 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Columns3,
   Copy,
   Download,
   PhoneIncoming,
@@ -12,12 +14,14 @@ import {
   PhoneOutgoing,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   UserX,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { escapeCsvCell } from '../lib/csv.ts';
 import { getAccentHex } from '../lib/theme.ts';
 import type {
   CallDirectionBucket,
@@ -73,6 +77,55 @@ function phpInputToCentavos(raw: string): string | null {
   if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) return null;
   return String(Math.round(Number(trimmed) * 100));
 }
+
+function toIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getDatePresetRange(preset: 'today' | 'yesterday' | 'this_month' | 'last_month'): { start: string; end: string } {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (preset === 'today') {
+    const s = toIsoDate(today);
+    return { start: s, end: s };
+  }
+  if (preset === 'yesterday') {
+    const y = new Date(today);
+    y.setDate(y.getDate() - 1);
+    const s = toIsoDate(y);
+    return { start: s, end: s };
+  }
+  if (preset === 'this_month') {
+    return {
+      start: toIsoDate(new Date(today.getFullYear(), today.getMonth(), 1)),
+      end: toIsoDate(today),
+    };
+  }
+  return {
+    start: toIsoDate(new Date(today.getFullYear(), today.getMonth() - 1, 1)),
+    end: toIsoDate(new Date(today.getFullYear(), today.getMonth(), 0)),
+  };
+}
+
+function formatMoneyAmount(centavos: number): { text: string; isNegative: boolean } {
+  const isNegative = centavos < 0;
+  return {
+    text: formatPhp(centavos),
+    isNegative,
+  };
+}
+
+type OptionalColumnKey = 'destination' | 'tariff' | 'carrier_cost' | 'subtotal';
+
+const OPTIONAL_COLUMNS: Array<{ key: OptionalColumnKey; label: string }> = [
+  { key: 'destination', label: 'Destination' },
+  { key: 'tariff', label: 'Tariff / Rule' },
+  { key: 'carrier_cost', label: 'Carrier Cost' },
+  { key: 'subtotal', label: 'Subtotal' },
+];
 
 export function CallRecordsView({
   siteFilter,
@@ -176,6 +229,16 @@ export function CallRecordsView({
   const [zeroPage, setZeroPage] = useState(1);
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
+  const [mobileSummaryExpanded, setMobileSummaryExpanded] = useState(false);
+  const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
+  const [density, setDensity] = useState<'comfortable' | 'compact'>('comfortable');
+  const [visibleColumns, setVisibleColumns] = useState<Record<OptionalColumnKey, boolean>>({
+    destination: true,
+    tariff: true,
+    carrier_cost: true,
+    subtotal: true,
+  });
   const [copyNotice, setCopyNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
@@ -565,14 +628,6 @@ export function CallRecordsView({
     }
   }
 
-  function escapeCsvCell(val: string | number): string {
-    let s = String(val);
-    if (/^[=+\-@\t\r]/.test(s)) {
-      s = `'${s}`;
-    }
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-
   function buildExportRows() {
     const header = [
       'Timestamp',
@@ -852,539 +907,806 @@ export function CallRecordsView({
         </div>
       )}
 
-      {viewMode === 'calls' && (
-        <>
-          {/* Inbound / Outbound / Internal Call Summary Cards */}
-          {loading && !summaryLoaded ? (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-              {[1, 2, 3].map((n) => (
-                <div key={n} className="glass-panel p-4 h-36 animate-pulse" />
-              ))}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-              {(
-                [
-                  {
-                    key: 'INBOUND',
-                    label: 'Inbound Calls',
-                    icon: PhoneIncoming,
-                    iconColor: 'text-sky-700 dark:text-sky-300',
-                    barColor: darkMode ? '#38bdf8' : '#0284c7',
-                  },
-                  {
-                    key: 'OUTBOUND',
-                    label: 'Outbound Calls',
-                    icon: PhoneOutgoing,
-                    iconColor: 'text-teal-700 dark:text-teal-300',
-                    barColor: accentHex,
-                  },
-                  {
-                    key: 'INTERNAL',
-                    label: 'Internal Calls',
-                    icon: ArrowLeftRight,
-                    iconColor: 'text-indigo-700 dark:text-indigo-300',
-                    barColor: darkMode ? '#a78bfa' : '#6366f1',
-                  },
-                ] as const
-              ).map(({ key, label, icon: Icon, iconColor, barColor }) => {
-                const bucket = directionSummary[key];
-                const totalAll = directionSummary.ALL.count;
-                const shareNum = totalAll > 0 ? (bucket.count / totalAll) * 100 : 0;
-                const sharePct = shareNum.toFixed(1);
-                const answerRate = bucket.count > 0 ? Math.round((bucket.answeredCount / bucket.count) * 100) : 0;
-                const avgSec = bucket.count > 0 ? Math.round(bucket.durationSec / bucket.count) : 0;
-                const missedCount = Math.max(0, bucket.count - bucket.answeredCount);
-                const active = direction === key;
+      {viewMode === 'calls' && (() => {
+        const activeAdvancedFilters: Array<{ key: string; label: string; clear: () => void }> = [];
+        if (searchField !== 'any') activeAdvancedFilters.push({ key: 'searchField', label: `Field: ${searchField}`, clear: () => setSearchField('any') });
+        if (searchOp !== 'contains') activeAdvancedFilters.push({ key: 'searchOp', label: `Match: ${searchOp}`, clear: () => setSearchOp('contains') });
+        if (destType !== 'ALL') activeAdvancedFilters.push({ key: 'destType', label: `Category: ${destType}`, clear: () => setDestType('ALL') });
+        if (outcome !== 'ALL') activeAdvancedFilters.push({ key: 'outcome', label: `Outcome: ${outcome}`, clear: () => setOutcome('ALL') });
+        if (billingStatus !== 'ALL') activeAdvancedFilters.push({ key: 'billingStatus', label: `Billing: ${billingStatus}`, clear: () => setBillingStatus('ALL') });
+        if (startDate || endDate) activeAdvancedFilters.push({ key: 'dates', label: `Dates: ${startDate || '…'} → ${endDate || '…'}`, clear: () => { setStartDate(''); setEndDate(''); } });
+        if (minDur.trim() !== '') activeAdvancedFilters.push({ key: 'minDur', label: `Min ${minDur}s`, clear: () => setMinDur('') });
+        if (afterHoursOnly) activeAdvancedFilters.push({ key: 'afterHours', label: 'After hours', clear: () => setAfterHoursOnly(false) });
+        if (minBaseCostPhp !== '' || maxBaseCostPhp !== '') activeAdvancedFilters.push({ key: 'baseCost', label: `Carrier ₱${minBaseCostPhp || '0'}–${maxBaseCostPhp || '∞'}`, clear: () => { setMinBaseCostPhp(''); setMaxBaseCostPhp(''); } });
+        if (minSubtotalPhp !== '' || maxSubtotalPhp !== '') activeAdvancedFilters.push({ key: 'subtotal', label: `Subtotal ₱${minSubtotalPhp || '0'}–${maxSubtotalPhp || '∞'}`, clear: () => { setMinSubtotalPhp(''); setMaxSubtotalPhp(''); } });
+        if (minTotalWithTaxPhp !== '' || maxTotalWithTaxPhp !== '') activeAdvancedFilters.push({ key: 'total', label: `Total ₱${minTotalWithTaxPhp || '0'}–${maxTotalWithTaxPhp || '∞'}`, clear: () => { setMinTotalWithTaxPhp(''); setMaxTotalWithTaxPhp(''); } });
 
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setDirection((prev) => (prev === key ? 'ALL' : key))}
-                    className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-                      active
-                        ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75 bg-white/80 dark:bg-slate-900/70'
-                        : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
-                          <Icon className={`w-3.5 h-3.5 ${iconColor}`} />
-                        </span>
-                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
-                      </div>
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: barColor }} />
-                        {active ? `Filtered · ${sharePct}%` : `${sharePct}% share`}
+        const totalFilterCount = activeAdvancedFilters.length + (direction !== 'ALL' ? 1 : 0) + (search.trim() !== '' ? 1 : 0);
+        const cellPad = density === 'compact' ? 'px-3 py-1.5' : 'px-4 py-2.5';
+        const visibleColCount =
+          5 +
+          (visibleColumns.destination ? 1 : 0) +
+          (visibleColumns.tariff ? 1 : 0) +
+          (visibleColumns.carrier_cost ? 1 : 0) +
+          (visibleColumns.subtotal ? 1 : 0);
+
+        return (
+          <div className="flex flex-col gap-4">
+            {/* Inbound / Outbound / Internal Call Summary: compact collapsible strip on mobile, full grid on md+ */}
+            <div className="order-2 md:order-1">
+              {loading && !summaryLoaded ? (
+                <div className="hidden md:grid md:grid-cols-3 gap-3.5">
+                  {[1, 2, 3].map((n) => (
+                    <div key={n} className="glass-panel p-4 h-36 animate-pulse" />
+                  ))}
+                </div>
+              ) : (
+                <>
+                  {/* Mobile compact summary chip row */}
+                  <div className="md:hidden glass-panel px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0 overflow-x-auto tabular-nums">
+                      <span className="font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap">
+                        In {directionSummary.INBOUND.count.toLocaleString()}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-medium text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                        Out {directionSummary.OUTBOUND.count.toLocaleString()}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-medium text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
+                        Int {directionSummary.INTERNAL.count.toLocaleString()}
                       </span>
                     </div>
+                    <button
+                      type="button"
+                      aria-expanded={mobileSummaryExpanded}
+                      onClick={() => setMobileSummaryExpanded((v) => !v)}
+                      className="glass-btn-secondary px-2.5 py-1.5 min-h-[40px] rounded-[10px] inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+                    >
+                      <span>Summary</span>
+                      <ChevronDown className={`w-3.5 h-3.5 transition-transform ${mobileSummaryExpanded ? 'rotate-180' : ''}`} />
+                    </button>
+                  </div>
 
-                    <div className="mt-2.5 flex items-baseline justify-between gap-2">
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
-                          {bucket.count.toLocaleString()}
-                        </span>
-                        <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>
-                      </div>
-                      <span className="text-xs font-medium font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {bucket.answeredCount.toLocaleString()} ans · {answerRate}% ASR
-                      </span>
-                    </div>
+                  <div className={`${mobileSummaryExpanded ? 'grid mt-2.5' : 'hidden'} md:grid grid-cols-1 md:grid-cols-3 gap-3.5`}>
+                    {(
+                      [
+                        {
+                          key: 'INBOUND',
+                          label: 'Inbound Calls',
+                          icon: PhoneIncoming,
+                          iconColor: 'text-sky-700 dark:text-sky-300',
+                          barColor: darkMode ? '#38bdf8' : '#0284c7',
+                        },
+                        {
+                          key: 'OUTBOUND',
+                          label: 'Outbound Calls',
+                          icon: PhoneOutgoing,
+                          iconColor: 'text-teal-700 dark:text-teal-300',
+                          barColor: accentHex,
+                        },
+                        {
+                          key: 'INTERNAL',
+                          label: 'Internal Calls',
+                          icon: ArrowLeftRight,
+                          iconColor: 'text-indigo-700 dark:text-indigo-300',
+                          barColor: darkMode ? '#a78bfa' : '#6366f1',
+                        },
+                      ] as const
+                    ).map(({ key, label, icon: Icon, iconColor, barColor }) => {
+                      const bucket = directionSummary[key];
+                      const totalAll = directionSummary.ALL.count;
+                      const shareNum = totalAll > 0 ? (bucket.count / totalAll) * 100 : 0;
+                      const sharePct = shareNum.toFixed(1);
+                      const answerRate = bucket.count > 0 ? Math.round((bucket.answeredCount / bucket.count) * 100) : 0;
+                      const avgSec = bucket.count > 0 ? Math.round(bucket.durationSec / bucket.count) : 0;
+                      const missedCount = Math.max(0, bucket.count - bucket.answeredCount);
+                      const active = direction === key;
 
-                    <div className="mt-2 h-1.5 w-full rounded-full overflow-hidden bg-slate-200/80 dark:bg-white/[0.08]">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{
-                          width: `${Math.min(100, Math.max(bucket.count > 0 ? 4 : 0, answerRate))}%`,
-                          backgroundColor: barColor,
-                        }}
-                      />
-                    </div>
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setDirection((prev) => (prev === key ? 'ALL' : key))}
+                          className={`glass-panel p-4 text-left transition-all cursor-pointer ${
+                            active
+                              ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75 bg-white/80 dark:bg-slate-900/70'
+                              : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
+                                <Icon className={`w-3.5 h-3.5 ${iconColor}`} />
+                              </span>
+                              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
+                            </div>
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: barColor }} />
+                              {active ? `Filtered · ${sharePct}%` : `${sharePct}% share`}
+                            </span>
+                          </div>
 
-                    <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-2 gap-3 text-xs">
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
-                        <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                          {formatDuration(bucket.durationSec)}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          Avg {formatDuration(avgSec)}
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        {key === 'OUTBOUND' || bucket.subscriberChargeCentavos > 0 ? (
-                          <>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Incl. VAT / Subtotal</div>
-                            <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                              {formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
+                          <div className="mt-2.5 flex items-baseline justify-between gap-2">
+                            <div className="flex items-baseline gap-1.5">
+                              <span className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
+                                {bucket.count.toLocaleString()}
+                              </span>
+                              <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              Base {formatPhp(bucket.baseCostCentavos)} · Sub {formatPhp(bucket.subscriberChargeCentavos)}
+                            <span className="text-xs font-medium font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {bucket.answeredCount.toLocaleString()} ans · {answerRate}% ASR
+                            </span>
+                          </div>
+
+                          <div className="mt-2 h-1.5 w-full rounded-full overflow-hidden bg-slate-200/80 dark:bg-white/[0.08]">
+                            <div
+                              className="h-full rounded-full transition-all duration-300"
+                              style={{
+                                width: `${Math.min(100, Math.max(bucket.count > 0 ? 4 : 0, answerRate))}%`,
+                                backgroundColor: barColor,
+                              }}
+                            />
+                          </div>
+
+                          <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
+                              <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                                {formatDuration(bucket.durationSec)}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                Avg {formatDuration(avgSec)}
+                              </div>
                             </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Unanswered / Other</div>
-                            <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                              {missedCount.toLocaleString()}
+                            <div className="text-right">
+                              {key === 'OUTBOUND' || bucket.subscriberChargeCentavos > 0 ? (
+                                <>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Incl. VAT / Subtotal</div>
+                                  <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    Base {formatPhp(bucket.baseCostCentavos)} · Sub {formatPhp(bucket.subscriberChargeCentavos)}
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Unanswered / Other</div>
+                                  <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                                    {missedCount.toLocaleString()}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">No PSTN toll charge</div>
+                                </>
+                              )}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">No PSTN toll charge</div>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
-          )}
 
-          {/* Filter Bar */}
-          <div className="glass-panel p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                value={searchField}
-                onChange={(e) => setSearchField(e.target.value as NonNullable<CallFilterPreset['searchField']>)}
-                aria-label="Search field"
-                className="glass-input px-2.5 py-1.5 text-xs"
-              >
-                <option value="any">Field: Any</option>
-                <option value="ext">Extension</option>
-                <option value="party">Dialed / Party</option>
-                <option value="emp">Employee</option>
-                <option value="acct">Account Code</option>
-                <option value="cid">Call ID</option>
-              </select>
-
-              <select
-                value={searchOp}
-                onChange={(e) => setSearchOp(e.target.value as NonNullable<CallFilterPreset['searchOp']>)}
-                aria-label="Search match operator"
-                className="glass-input px-2.5 py-1.5 text-xs"
-              >
-                <option value="contains">Contains</option>
-                <option value="starts">Starts with</option>
-                <option value="ends">Ends with</option>
-                <option value="exact">Exact</option>
-              </select>
-
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      if (debouncedSearch !== search) {
-                        setDebouncedSearch(search);
-                      } else {
-                        loadCalls(1);
+            {/* Tightened Filter Bar */}
+            <div className="order-1 md:order-2 glass-panel p-3.5 md:p-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    aria-label="Search call records"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        if (debouncedSearch !== search) {
+                          setDebouncedSearch(search);
+                        } else {
+                          loadCalls(1);
+                        }
                       }
-                    }
-                  }}
-                  placeholder="Filter calls by extension, party, employee, or Call ID..."
-                  className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
-                />
-                {search && (
+                    }}
+                    placeholder="Search extension, party, employee, or Call ID..."
+                    className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="glass-seg overflow-x-auto max-w-full" role="group" aria-label="Call direction filter">
+                  {(
+                    [
+                      ['ALL', 'All', directionCounts.ALL],
+                      ['OUTBOUND', 'Outbound', directionCounts.OUTBOUND],
+                      ['INBOUND', 'Inbound', directionCounts.INBOUND],
+                      ['INTERNAL', 'Internal', directionCounts.INTERNAL],
+                    ] as const
+                  ).map(([d, label, count]) => (
+                    <button
+                      key={d}
+                      type="button"
+                      aria-pressed={direction === d}
+                      onClick={() => setDirection(d)}
+                      className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                    >
+                      {label} <span className="opacity-65 ml-1 tabular-nums">{count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  aria-expanded={advancedFiltersOpen}
+                  onClick={() => setAdvancedFiltersOpen((o) => !o)}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{totalFilterCount > 0 ? `Filters (${totalFilterCount})` : 'Filters'}</span>
+                </button>
+
+                {hasFilters && (
                   <button
                     type="button"
-                    onClick={() => setSearch('')}
-                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                    aria-label="Clear search"
+                    onClick={handleResetFilters}
+                    className="glass-btn-secondary px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    Reset
                   </button>
                 )}
               </div>
 
-              <div className="glass-seg">
-                {(
-                  [
-                    ['ALL', 'All', directionCounts.ALL],
-                    ['OUTBOUND', 'Outbound', directionCounts.OUTBOUND],
-                    ['INBOUND', 'Inbound', directionCounts.INBOUND],
-                    ['INTERNAL', 'Internal', directionCounts.INTERNAL],
-                  ] as const
-                ).map(([d, label, count]) => (
-                  <button
-                    key={d}
-                    type="button"
-                    aria-pressed={direction === d}
-                    onClick={() => setDirection(d)}
-                    className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                  >
-                    {label} <span className="opacity-65 ml-1 tabular-nums">{count}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                value={destType}
-                onChange={(e) => setDestType(e.target.value)}
-                aria-label="Destination category"
-                className="glass-input px-2.5 py-1.5 text-xs"
-              >
-                <option value="ALL">All Categories</option>
-                <option value="LOCAL">Local</option>
-                <option value="NDD">NDD</option>
-                <option value="MOBILE">Mobile</option>
-                <option value="IDD">IDD</option>
-                <option value="TOLL_FREE">Toll-Free</option>
-                <option value="PRIVATE_NETWORK">Internal / Tie</option>
-                <option value="INVALID">Invalid</option>
-              </select>
-
-              <select
-                value={outcome}
-                onChange={(e) => setOutcome(e.target.value)}
-                aria-label="Call outcome"
-                className="glass-input px-2.5 py-1.5 text-xs"
-              >
-                <option value="ALL">All Outcomes</option>
-                <option value="ANSWERED">Answered</option>
-                <option value="NOT_ANSWERED">All Unanswered / Failed</option>
-                <option value="UNANSWERED">Unanswered</option>
-                <option value="BUSY">Busy</option>
-                <option value="FAILED">Failed</option>
-                <option value="TOLL_DENIED">Toll Denied</option>
-                <option value="DND">DND</option>
-              </select>
-
-              <select
-                value={billingStatus}
-                onChange={(e) => setBillingStatus(e.target.value)}
-                aria-label="Billing state"
-                className="glass-input px-2.5 py-1.5 text-xs"
-              >
-                <option value="ALL">All Billing States</option>
-                <option value="RATED">Rated</option>
-                <option value="FREE">Free</option>
-                <option value="UNRATED">Unrated</option>
-              </select>
-
-              <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-                <span>From</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="glass-input px-2 py-1 text-xs font-mono"
-                />
-                <span>To</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="glass-input px-2 py-1 text-xs font-mono"
-                />
-              </div>
-
-              <input
-                type="number"
-                min={0}
-                value={minDur}
-                onChange={(e) => setMinDur(e.target.value)}
-                placeholder="Min sec"
-                aria-label="Minimum duration seconds"
-                className="glass-input w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums"
-              />
-
-              {afterHoursOnly && (
-                <button
-                  type="button"
-                  onClick={() => setAfterHoursOnly(false)}
-                  className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
-                  title="Clear outside-business-hours filter"
-                >
-                  <span>After hours</span>
-                  <X className="w-3 h-3" />
-                </button>
+              {/* Removable active filter chips */}
+              {activeAdvancedFilters.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeAdvancedFilters.map((chip) => (
+                    <button
+                      key={chip.key}
+                      type="button"
+                      onClick={chip.clear}
+                      className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium"
+                      title={`Remove filter ${chip.label}`}
+                    >
+                      <span>{chip.label}</span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  ))}
+                </div>
               )}
 
-              {hasFilters && (
-                <button
-                  type="button"
-                  onClick={handleResetFilters}
-                  className="glass-btn-secondary px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ml-auto"
-                >
-                  Reset All
-                </button>
-              )}
-            </div>
-
-            {/* Independent Finance Amount Filters */}
-            <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap w-28 shrink-0">
-                  Carrier Cost (₱)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={minBaseCostPhp}
-                  onChange={(e) => setMinBaseCostPhp(e.target.value)}
-                  placeholder="Min"
-                  aria-label="Min carrier cost PHP"
-                  className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
-                />
-                <span className="text-slate-400">–</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={maxBaseCostPhp}
-                  onChange={(e) => setMaxBaseCostPhp(e.target.value)}
-                  placeholder="Max"
-                  aria-label="Max carrier cost PHP"
-                  className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap w-32 shrink-0">
-                  Subscriber Sub. (₱)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={minSubtotalPhp}
-                  onChange={(e) => setMinSubtotalPhp(e.target.value)}
-                  placeholder="Min"
-                  aria-label="Min subscriber subtotal PHP"
-                  className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
-                />
-                <span className="text-slate-400">–</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={maxSubtotalPhp}
-                  onChange={(e) => setMaxSubtotalPhp(e.target.value)}
-                  placeholder="Max"
-                  aria-label="Max subscriber subtotal PHP"
-                  className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap w-28 shrink-0">
-                  Total incl. Tax (₱)
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={minTotalWithTaxPhp}
-                  onChange={(e) => setMinTotalWithTaxPhp(e.target.value)}
-                  placeholder="Min"
-                  aria-label="Min total with tax PHP"
-                  className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
-                />
-                <span className="text-slate-400">–</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={maxTotalWithTaxPhp}
-                  onChange={(e) => setMaxTotalWithTaxPhp(e.target.value)}
-                  placeholder="Max"
-                  aria-label="Max total with tax PHP"
-                  className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* High-Density Data Table */}
-          <div className="glass-panel overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
-                  <tr>
-                    <th className="text-left px-4 py-2.5">{renderSortHeader('Started', 'started_at')}</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Controller / Owner</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Calling → Called</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Destination</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Tariff / Rule</th>
-                    <th className="text-right px-4 py-2.5">{renderSortHeader('Duration', 'duration', true)}</th>
-                    <th className="text-right px-4 py-2.5">{renderSortHeader('Carrier Cost', 'base_cost', true)}</th>
-                    <th className="text-right px-4 py-2.5">{renderSortHeader('Subtotal', 'charge', true)}</th>
-                    <th className="text-right px-4 py-2.5">{renderSortHeader('Total incl. VAT', 'total_with_tax', true)}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                  {loading && calls.length === 0 ? (
-                    [1, 2, 3, 4, 5].map((n) => (
-                      <tr key={n}>
-                        <td colSpan={9} className="px-4 py-3">
-                          <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />
-                        </td>
-                      </tr>
-                    ))
-                  ) : calls.length === 0 ? (
-                    <tr>
-                      <td colSpan={9} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                        <div>No call records matched your active filters.</div>
-                        {hasFilters && (
-                          <button
-                            type="button"
-                            onClick={handleResetFilters}
-                            className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
-                          >
-                            Clear active filters
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ) : (
-                    calls.map((c) => (
-                      <tr
-                        key={c.id}
-                        onClick={() => setSelectedCallId(c.id)}
-                        className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
+              {/* Collapsible Advanced Filters Panel */}
+              {advancedFiltersOpen && (
+                <div className="pt-3 border-t border-slate-200/60 dark:border-white/10 space-y-3">
+                  {/* Date Presets + Date Range */}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mr-1">Date presets:</span>
+                    {(
+                      [
+                        ['today', 'Today'],
+                        ['yesterday', 'Yesterday'],
+                        ['this_month', 'This month'],
+                        ['last_month', 'Last month'],
+                      ] as const
+                    ).map(([presetId, label]) => (
+                      <button
+                        key={presetId}
+                        type="button"
+                        onClick={() => {
+                          const r = getDatePresetRange(presetId);
+                          setStartDate(r.start);
+                          setEndDate(r.end);
+                        }}
+                        className="glass-btn-secondary px-2.5 py-1 text-[11px] font-medium rounded-[9px] whitespace-nowrap"
                       >
-                        <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
-                          {formatTimestamp(c.started_at)}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <div className="font-medium text-slate-900 dark:text-slate-100">{c.pbx_name}</div>
-                          <div className="text-slate-600 dark:text-slate-400">
-                            {c.extension_display || c.employee_name || c.site_name}
-                            {c.department_name ? ` · ${c.department_name}` : ''}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono">
-                          <div>
-                            {c.calling_party_display || c.calling_party} → {c.called_party_display || c.called_party}
-                          </div>
-                          <div className="text-slate-600 dark:text-slate-400">
-                            {c.transferred_party_display || c.third_party_display
-                              ? `Transfer / 3rd: ${c.transferred_party_display || c.third_party_display}`
-                              : c.leg_count > 1
-                                ? `${c.leg_count} legs · Transfer`
-                                : c.call_identifier || 'Single leg'}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono">
-                          <div>{c.normalized_number || c.dialed_digits || '—'}</div>
-                          <div className="text-slate-600 dark:text-slate-400">
-                            {c.trunk_group_name || c.trunk_identifier || 'Internal'} · {c.direction} / {c.destination_type}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <div className="font-medium text-slate-800 dark:text-slate-200">
-                            {c.matched_rule_name || c.billing_status}
-                          </div>
-                          <div
-                            className={
-                              c.billing_status === 'UNRATED'
-                                ? 'text-amber-700 dark:text-amber-400'
-                                : c.outcome !== 'ANSWERED'
-                                ? 'text-slate-500 dark:text-slate-400'
-                                : 'text-slate-600 dark:text-slate-400'
-                            }
-                          >
-                            {c.rate_version_name || '—'} · {c.outcome}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
-                          {formatDuration(c.total_duration_sec)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          {formatPhp(c.base_cost_centavos)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                          {formatPhp(c.subscriber_charge_centavos)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100">
-                            {formatPhp(c.subscriber_charge_centavos + c.tax_centavos)}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            VAT {formatPhp(c.tax_centavos)}
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <select
+                      value={searchField}
+                      onChange={(e) => setSearchField(e.target.value as NonNullable<CallFilterPreset['searchField']>)}
+                      aria-label="Search field"
+                      className="glass-input px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="any">Field: Any</option>
+                      <option value="ext">Extension</option>
+                      <option value="party">Dialed / Party</option>
+                      <option value="emp">Employee</option>
+                      <option value="acct">Account Code</option>
+                      <option value="cid">Call ID</option>
+                    </select>
+
+                    <select
+                      value={searchOp}
+                      onChange={(e) => setSearchOp(e.target.value as NonNullable<CallFilterPreset['searchOp']>)}
+                      aria-label="Search match operator"
+                      className="glass-input px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="contains">Contains</option>
+                      <option value="starts">Starts with</option>
+                      <option value="ends">Ends with</option>
+                      <option value="exact">Exact</option>
+                    </select>
+
+                    <select
+                      value={destType}
+                      onChange={(e) => setDestType(e.target.value)}
+                      aria-label="Destination category"
+                      className="glass-input px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="ALL">All Categories</option>
+                      <option value="LOCAL">Local</option>
+                      <option value="NDD">NDD</option>
+                      <option value="MOBILE">Mobile</option>
+                      <option value="IDD">IDD</option>
+                      <option value="TOLL_FREE">Toll-Free</option>
+                      <option value="PRIVATE_NETWORK">Internal / Tie</option>
+                      <option value="INVALID">Invalid</option>
+                    </select>
+
+                    <select
+                      value={outcome}
+                      onChange={(e) => setOutcome(e.target.value)}
+                      aria-label="Call outcome"
+                      className="glass-input px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="ALL">All Outcomes</option>
+                      <option value="ANSWERED">Answered</option>
+                      <option value="NOT_ANSWERED">All Unanswered / Failed</option>
+                      <option value="UNANSWERED">Unanswered</option>
+                      <option value="BUSY">Busy</option>
+                      <option value="FAILED">Failed</option>
+                      <option value="TOLL_DENIED">Toll Denied</option>
+                      <option value="DND">DND</option>
+                    </select>
+
+                    <select
+                      value={billingStatus}
+                      onChange={(e) => setBillingStatus(e.target.value)}
+                      aria-label="Billing state"
+                      className="glass-input px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="ALL">All Billing States</option>
+                      <option value="RATED">Rated</option>
+                      <option value="FREE">Free</option>
+                      <option value="UNRATED">Unrated</option>
+                    </select>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+                      <label htmlFor="calls-start-date">From</label>
+                      <input
+                        id="calls-start-date"
+                        type="date"
+                        aria-label="Start date (YYYY-MM-DD)"
+                        title="Format: YYYY-MM-DD"
+                        value={startDate}
+                        onChange={(e) => setStartDate(e.target.value)}
+                        className="glass-input px-2 py-1 text-xs font-mono"
+                      />
+                      <label htmlFor="calls-end-date">To</label>
+                      <input
+                        id="calls-end-date"
+                        type="date"
+                        aria-label="End date (YYYY-MM-DD)"
+                        title="Format: YYYY-MM-DD"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        className="glass-input px-2 py-1 text-xs font-mono"
+                      />
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">YYYY-MM-DD</span>
+                    </div>
+
+                    <input
+                      type="number"
+                      min={0}
+                      value={minDur}
+                      onChange={(e) => setMinDur(e.target.value)}
+                      placeholder="Min sec"
+                      aria-label="Minimum duration seconds"
+                      className="glass-input w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums"
+                    />
+                  </div>
+
+                  {/* Independent Finance Amount Filters */}
+                  <div className="pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap w-28 shrink-0">
+                        Carrier Cost (₱)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={minBaseCostPhp}
+                        onChange={(e) => setMinBaseCostPhp(e.target.value)}
+                        placeholder="Min"
+                        aria-label="Min carrier cost PHP"
+                        className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
+                      />
+                      <span className="text-slate-400">–</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={maxBaseCostPhp}
+                        onChange={(e) => setMaxBaseCostPhp(e.target.value)}
+                        placeholder="Max"
+                        aria-label="Max carrier cost PHP"
+                        className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap w-32 shrink-0">
+                        Subscriber Sub. (₱)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={minSubtotalPhp}
+                        onChange={(e) => setMinSubtotalPhp(e.target.value)}
+                        placeholder="Min"
+                        aria-label="Min subscriber subtotal PHP"
+                        className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
+                      />
+                      <span className="text-slate-400">–</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={maxSubtotalPhp}
+                        onChange={(e) => setMaxSubtotalPhp(e.target.value)}
+                        placeholder="Max"
+                        aria-label="Max subscriber subtotal PHP"
+                        className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap w-28 shrink-0">
+                        Total incl. Tax (₱)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={minTotalWithTaxPhp}
+                        onChange={(e) => setMinTotalWithTaxPhp(e.target.value)}
+                        placeholder="Min"
+                        aria-label="Min total with tax PHP"
+                        className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
+                      />
+                      <span className="text-slate-400">–</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={maxTotalWithTaxPhp}
+                        onChange={(e) => setMaxTotalWithTaxPhp(e.target.value)}
+                        placeholder="Max"
+                        aria-label="Max total with tax PHP"
+                        className="glass-input w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-              <span className="tabular-nums">
-                Showing {calls.length} of {total.toLocaleString()} logical calls · Page {page} of {totalPages}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  disabled={page <= 1}
-                  onClick={() => loadCalls(page - 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
-                  aria-label="Previous page"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  disabled={page >= totalPages}
-                  onClick={() => loadCalls(page + 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
-                  aria-label="Next page"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+            {/* Call Records List (Mobile Cards + Desktop High-Density Table) */}
+            <div className="order-3 glass-panel overflow-hidden">
+              {/* Desktop table controls toolbar */}
+              <div className="hidden md:flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200/60 dark:border-white/10 text-xs">
+                <span className="text-slate-600 dark:text-slate-400 tabular-nums">
+                  {total.toLocaleString()} logical {total === 1 ? 'call' : 'calls'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <div className="glass-seg" role="group" aria-label="Table row density">
+                    <button
+                      type="button"
+                      aria-pressed={density === 'comfortable'}
+                      onClick={() => setDensity('comfortable')}
+                      className="glass-seg-btn text-[11px] text-slate-700 dark:text-slate-300"
+                    >
+                      Comfortable
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={density === 'compact'}
+                      onClick={() => setDensity('compact')}
+                      className="glass-seg-btn text-[11px] text-slate-700 dark:text-slate-300"
+                    >
+                      Compact
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-expanded={columnsMenuOpen}
+                      onClick={() => setColumnsMenuOpen((o) => !o)}
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-[10px]"
+                    >
+                      <Columns3 className="w-3.5 h-3.5" />
+                      <span>Columns</span>
+                    </button>
+                    {columnsMenuOpen && (
+                      <div className="absolute right-0 mt-1.5 w-44 glass-panel rounded-[12px] p-2.5 z-30 shadow-lg space-y-1.5">
+                        {OPTIONAL_COLUMNS.map((col) => (
+                          <label key={col.key} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={visibleColumns[col.key]}
+                              onChange={() =>
+                                setVisibleColumns((prev) => ({ ...prev, [col.key]: !prev[col.key] }))
+                              }
+                              className="rounded accent-teal-600"
+                            />
+                            <span>{col.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Mobile Compact Call Cards */}
+              <div className="md:hidden divide-y divide-slate-200/60 dark:divide-white/10">
+                {loading && calls.length === 0 ? (
+                  [1, 2, 3, 4].map((n) => (
+                    <div key={n} className="p-3.5 space-y-2 animate-pulse">
+                      <div className="h-4 w-3/4 rounded bg-slate-200/60 dark:bg-white/10" />
+                      <div className="h-3 w-1/2 rounded bg-slate-200/60 dark:bg-white/10" />
+                    </div>
+                  ))
+                ) : calls.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <div>No call records matched your active filters.</div>
+                    {hasFilters && (
+                      <button
+                        type="button"
+                        onClick={handleResetFilters}
+                        className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                      >
+                        Clear active filters
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  calls.map((c) => {
+                    const totalMoney = formatMoneyAmount(c.subscriber_charge_centavos + c.tax_centavos);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSelectedCallId(c.id)}
+                        className="w-full text-left px-3.5 py-3 hover:bg-white/45 dark:hover:bg-white/5 transition-colors space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          <span>{formatTimestamp(c.started_at)}</span>
+                          <span className="font-sans font-medium text-slate-700 dark:text-slate-300">
+                            {c.direction} · {c.outcome}
+                          </span>
+                        </div>
+                        <div className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {c.calling_party_display || c.calling_party} → {c.called_party_display || c.called_party}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400 truncate">
+                            {formatDuration(c.total_duration_sec)} · {c.pbx_name}
+                          </span>
+                          <span
+                            className={`font-mono font-semibold tabular-nums shrink-0 ${
+                              totalMoney.isNegative
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {totalMoney.text}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto max-h-[68vh]">
+                <table className="w-full text-xs">
+                  <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0 z-10 backdrop-blur-md">
+                    <tr>
+                      <th className={`text-left ${cellPad}`}>{renderSortHeader('Started', 'started_at')}</th>
+                      <th className={`text-left ${cellPad} font-medium`}>Controller / Owner</th>
+                      <th className={`text-left ${cellPad} font-medium`}>Calling → Called</th>
+                      {visibleColumns.destination && (
+                        <th className={`text-left ${cellPad} font-medium`}>Destination</th>
+                      )}
+                      {visibleColumns.tariff && (
+                        <th className={`text-left ${cellPad} font-medium`}>Tariff / Rule</th>
+                      )}
+                      <th className={`text-right ${cellPad}`}>{renderSortHeader('Duration', 'duration', true)}</th>
+                      {visibleColumns.carrier_cost && (
+                        <th className={`text-right ${cellPad}`}>{renderSortHeader('Carrier Cost', 'base_cost', true)}</th>
+                      )}
+                      {visibleColumns.subtotal && (
+                        <th className={`text-right ${cellPad}`}>{renderSortHeader('Subtotal', 'charge', true)}</th>
+                      )}
+                      <th className={`text-right ${cellPad}`}>{renderSortHeader('Total incl. VAT', 'total_with_tax', true)}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                    {loading && calls.length === 0 ? (
+                      [1, 2, 3, 4, 5].map((n) => (
+                        <tr key={n}>
+                          <td colSpan={visibleColCount} className="px-4 py-3">
+                            <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />
+                          </td>
+                        </tr>
+                      ))
+                    ) : calls.length === 0 ? (
+                      <tr>
+                        <td colSpan={visibleColCount} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                          <div>No call records matched your active filters.</div>
+                          {hasFilters && (
+                            <button
+                              type="button"
+                              onClick={handleResetFilters}
+                              className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                            >
+                              Clear active filters
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ) : (
+                      calls.map((c) => {
+                        const baseMoney = formatMoneyAmount(c.base_cost_centavos);
+                        const subMoney = formatMoneyAmount(c.subscriber_charge_centavos);
+                        const totalMoney = formatMoneyAmount(c.subscriber_charge_centavos + c.tax_centavos);
+                        return (
+                          <tr
+                            key={c.id}
+                            onClick={() => setSelectedCallId(c.id)}
+                            className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
+                          >
+                            <td className={`${cellPad} font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300`}>
+                              {formatTimestamp(c.started_at)}
+                            </td>
+                            <td className={`${cellPad} max-w-[200px]`}>
+                              <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {c.pbx_name}
+                              </div>
+                              <div className="text-slate-600 dark:text-slate-400 truncate">
+                                {c.extension_display || c.employee_name || c.site_name}
+                              </div>
+                            </td>
+                            <td className={`${cellPad} font-mono`}>
+                              <div>
+                                {c.calling_party_display || c.calling_party} → {c.called_party_display || c.called_party}
+                              </div>
+                              <div className="text-slate-600 dark:text-slate-400">
+                                {c.transferred_party_display || c.third_party_display
+                                  ? `Transfer / 3rd: ${c.transferred_party_display || c.third_party_display}`
+                                  : c.leg_count > 1
+                                    ? `${c.leg_count} legs · Transfer`
+                                    : c.call_identifier || 'Single leg'}
+                              </div>
+                            </td>
+                            {visibleColumns.destination && (
+                              <td className={`${cellPad} font-mono`}>
+                                <div>{c.normalized_number || c.dialed_digits || '—'}</div>
+                                <div className="text-slate-600 dark:text-slate-400">
+                                  {c.trunk_group_name || c.trunk_identifier || 'Internal'} · {c.direction} / {c.destination_type}
+                                </div>
+                              </td>
+                            )}
+                            {visibleColumns.tariff && (
+                              <td className={cellPad}>
+                                <div className="font-medium text-slate-800 dark:text-slate-200">
+                                  {c.matched_rule_name || c.billing_status}
+                                </div>
+                                <div
+                                  className={
+                                    c.billing_status === 'UNRATED'
+                                      ? 'text-amber-700 dark:text-amber-400'
+                                      : c.outcome !== 'ANSWERED'
+                                        ? 'text-slate-500 dark:text-slate-400'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                  }
+                                >
+                                  {c.rate_version_name || '—'} · {c.outcome}
+                                </div>
+                              </td>
+                            )}
+                            <td className={`${cellPad} text-right font-mono tabular-nums`}>
+                              {formatDuration(c.total_duration_sec)}
+                            </td>
+                            {visibleColumns.carrier_cost && (
+                              <td
+                                className={`${cellPad} text-right font-mono tabular-nums ${
+                                  baseMoney.isNegative
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                {baseMoney.text}
+                              </td>
+                            )}
+                            {visibleColumns.subtotal && (
+                              <td
+                                className={`${cellPad} text-right font-mono tabular-nums ${
+                                  subMoney.isNegative
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-slate-800 dark:text-slate-200'
+                                }`}
+                              >
+                                {subMoney.text}
+                              </td>
+                            )}
+                            <td className={`${cellPad} text-right font-mono tabular-nums`}>
+                              <div
+                                className={`font-semibold ${
+                                  totalMoney.isNegative
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-slate-900 dark:text-slate-100'
+                                }`}
+                              >
+                                {totalMoney.text}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                VAT {formatPhp(c.tax_centavos)}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <span className="tabular-nums">
+                  Showing {calls.length} of {total.toLocaleString()} logical calls · Page {page} of {totalPages}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    disabled={page <= 1}
+                    onClick={() => loadCalls(page - 1)}
+                    className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
+                    aria-label="Previous page"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    disabled={page >= totalPages}
+                    onClick={() => loadCalls(page + 1)}
+                    className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
+                    aria-label="Next page"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </>
-      )}
+        );
+      })()}
 
       {viewMode === 'unknown_extensions' && (
         <div className="space-y-4">
@@ -1479,9 +1801,10 @@ export function CallRecordsView({
             </div>
 
             <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                aria-label="Filter unknown extension calls"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter by extension, dialed party, or PBX..."
@@ -1491,7 +1814,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   onClick={() => setSearch('')}
-                  className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -1503,6 +1826,7 @@ export function CallRecordsView({
               <span>From</span>
               <input
                 type="date"
+                aria-label="Unknown extensions start date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"
@@ -1510,6 +1834,7 @@ export function CallRecordsView({
               <span>To</span>
               <input
                 type="date"
+                aria-label="Unknown extensions end date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"
@@ -1979,9 +2304,10 @@ export function CallRecordsView({
             </div>
 
             <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                aria-label="Filter zero usage extensions"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter by extension, employee, department, or site..."
@@ -1991,7 +2317,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   onClick={() => setSearch('')}
-                  className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -2003,6 +2329,7 @@ export function CallRecordsView({
               <span>From</span>
               <input
                 type="date"
+                aria-label="Zero usage start date"
                 value={startDate || zeroPeriod.start}
                 onChange={(e) => setStartDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"
@@ -2010,6 +2337,7 @@ export function CallRecordsView({
               <span>To</span>
               <input
                 type="date"
+                aria-label="Zero usage end date"
                 value={endDate || zeroPeriod.end}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"

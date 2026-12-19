@@ -1,8 +1,8 @@
-import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Info, Plus, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
-import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
+import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallFilterPreset, CallRecordRow, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -389,6 +389,9 @@ export function ReportsAlertsView({
   // Alerts state
   const [alertTab, setAlertTab] = useState<'feed' | 'rules'>('feed');
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
+  const [selectedAlertIds, setSelectedAlertIds] = useState<number[]>([]);
+  const [expandedAlertGroups, setExpandedAlertGroups] = useState<Record<string, boolean>>({});
+  const [ackingSelected, setAckingSelected] = useState(false);
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
@@ -852,10 +855,36 @@ export function ReportsAlertsView({
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
+      setSelectedAlertIds((prev) => prev.filter((x) => x !== id));
       await loadAlerts();
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
+    }
+  }
+
+  async function handleAckSelectedAlerts(ids: number[]) {
+    if (ids.length === 0) return;
+    setAckingSelected(true);
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const results = await Promise.allSettled(
+        ids.map((id) => apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' }))
+      );
+      const okCount = results.filter((r) => r.status === 'fulfilled').length;
+      const failCount = results.length - okCount;
+      setSelectedAlertIds([]);
+      if (okCount > 0) {
+        setNotice(`Acknowledged ${okCount} selected alert${okCount === 1 ? '' : 's'}${failCount > 0 ? ` (${failCount} failed)` : ''}.`);
+      }
+      if (failCount > 0 && okCount === 0) {
+        setErrorMsg('Failed to acknowledge selected alerts.');
+      }
+      await loadAlerts();
+      onAlertsChanged?.();
+    } finally {
+      setAckingSelected(false);
     }
   }
 
@@ -868,6 +897,7 @@ export function ReportsAlertsView({
         method: 'POST',
         body: JSON.stringify({ siteId: numericSiteId }),
       });
+      setSelectedAlertIds([]);
       setNotice(
         res.updated > 0
           ? `Acknowledged ${res.updated} open alert${res.updated === 1 ? '' : 's'}.`
@@ -880,6 +910,47 @@ export function ReportsAlertsView({
     } finally {
       setAckingAll(false);
     }
+  }
+
+  function formatRelativeTime(value: string): string {
+    const parsed = new Date(value.includes('T') ? value : value.replace(' ', 'T'));
+    const ms = parsed.getTime();
+    if (Number.isNaN(ms)) return formatTimestamp(value);
+    const diffSec = Math.floor((Date.now() - ms) / 1000);
+    if (diffSec < 60) return diffSec < 5 ? 'just now' : `${diffSec}s ago`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 30) return `${diffDay}d ago`;
+    return formatTimestamp(value);
+  }
+
+  function renderSeverityBadge(severity: string) {
+    const norm = severity.toLowerCase();
+    if (norm === 'critical') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-red-700 dark:text-red-400">
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Critical</span>
+        </span>
+      );
+    }
+    if (norm === 'high' || norm === 'warning') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{norm === 'high' ? 'High' : 'Warning'}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-teal-700 dark:text-teal-300">
+        <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>Info</span>
+      </span>
+    );
   }
 
   async function handleToggleRule(rule: AlertRule) {
@@ -1010,98 +1081,279 @@ export function ReportsAlertsView({
 
         {alertTab === 'feed' ? (
           <div key="feed" className="space-y-4 ui-view-enter">
-            <div className="glass-panel rounded-[18px] overflow-hidden">
-              <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Alert Events</h2>
-                  <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                    {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}
-                  </span>
-                </div>
+            {(() => {
+              const openFilteredIds = filteredEvents.filter((ev) => !ev.acknowledged).map((ev) => ev.id);
+              const selectedOpenIds = selectedAlertIds.filter((id) => openFilteredIds.includes(id));
 
-                <div className="glass-seg" role="group" aria-label="Filter events">
-                  {(
-                    [
-                      ['all', 'All Events'],
-                      ['open', 'Open'],
-                      ['ack', 'Acknowledged'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={alertFilter === id}
-                      onClick={() => setAlertFilter(id)}
-                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              const groupMap = new Map<string, { key: string; title: string; pbxName: string; severity: string; events: AlertEvent[] }>();
+              for (const ev of filteredEvents) {
+                const pbxName = ev.pbx_name || 'System';
+                const key = `${ev.title}|${pbxName}|${ev.severity}`;
+                const existing = groupMap.get(key);
+                if (existing) {
+                  existing.events.push(ev);
+                } else {
+                  groupMap.set(key, { key, title: ev.title, pbxName, severity: ev.severity, events: [ev] });
+                }
+              }
+              const groupedAlerts = Array.from(groupMap.values());
 
-              <div className="divide-y divide-[var(--glass-line)] text-xs">
-                {filteredEvents.length === 0 ? (
-                  <div className="p-6 text-center text-slate-500 dark:text-slate-400">
-                    No matching alert events recorded.
-                  </div>
-                ) : (
-                  filteredEvents.map((ev) => (
-                    <div key={ev.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100">
-                          <span
-                            className={`mr-2 font-mono uppercase ${
-                              ev.severity === 'critical'
-                                ? 'text-red-600 dark:text-red-400'
-                                : ev.severity === 'high' || ev.severity === 'warning'
-                                  ? 'text-amber-700 dark:text-amber-300'
-                                  : 'text-teal-700 dark:text-teal-300'
-                            }`}
-                          >
-                            [{ev.severity}]
-                          </span>
-                          {ev.title} · {ev.pbx_name || 'System'}
-                        </div>
-                        <div className="text-slate-600 dark:text-slate-400 mt-0.5">{ev.details}</div>
-                        <div className="text-slate-500 dark:text-slate-400 font-mono mt-0.5 tabular-nums">
-                          {formatTimestamp(ev.created_at)}
-                        </div>
-                      </div>
+              const toggleId = (id: number) => {
+                setSelectedAlertIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+              };
+              const toggleGroupSelection = (groupOpenIds: number[], allChecked: boolean) => {
+                if (allChecked) {
+                  const removeSet = new Set(groupOpenIds);
+                  setSelectedAlertIds((prev) => prev.filter((id) => !removeSet.has(id)));
+                } else {
+                  setSelectedAlertIds((prev) => Array.from(new Set([...prev, ...groupOpenIds])));
+                }
+              };
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {onNavigateCalls && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigateCalls(getCallPresetForEvent(ev))}
-                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            <span>View calls</span>
-                          </button>
-                        )}
-                        {ev.acknowledged ? (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                            Ack by {ev.acknowledged_by}
-                          </span>
-                        ) : canAckAlerts ? (
-                          <button
-                            type="button"
-                            onClick={() => handleAckAlert(ev.id)}
-                            className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Acknowledge</span>
-                          </button>
-                        ) : (
-                          <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
-                        )}
-                      </div>
+              return (
+                <div className="glass-panel rounded-[18px] overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Alert Events</h2>
+                      <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                        {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}
+                        {groupedAlerts.length < filteredEvents.length ? ` · ${groupedAlerts.length} groups` : ''}
+                      </span>
+                      {canAckAlerts && selectedOpenIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={ackingSelected}
+                          onClick={() => handleAckSelectedAlerts(selectedOpenIds)}
+                          className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{ackingSelected ? 'Acknowledging...' : `Acknowledge selected (${selectedOpenIds.length})`}</span>
+                        </button>
+                      )}
                     </div>
-                  ))
-                )}
-              </div>
-            </div>
+
+                    <div className="glass-seg" role="group" aria-label="Filter events">
+                      {(
+                        [
+                          ['all', 'All Events'],
+                          ['open', 'Open'],
+                          ['ack', 'Acknowledged'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={alertFilter === id}
+                          onClick={() => setAlertFilter(id)}
+                          className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[var(--glass-line)] text-xs">
+                    {groupedAlerts.length === 0 ? (
+                      <div className="p-6 text-center text-slate-500 dark:text-slate-400">
+                        No matching alert events recorded.
+                      </div>
+                    ) : (
+                      groupedAlerts.map((group) => {
+                        const groupOpenIds = group.events.filter((e) => !e.acknowledged).map((e) => e.id);
+                        const allGroupSelected = groupOpenIds.length > 0 && groupOpenIds.every((id) => selectedAlertIds.includes(id));
+                        const someGroupSelected = groupOpenIds.some((id) => selectedAlertIds.includes(id));
+                        const isMulti = group.events.length > 1;
+                        const isExpanded = Boolean(expandedAlertGroups[group.key]);
+                        const latest = group.events[0];
+
+                        if (!isMulti) {
+                          const ev = latest;
+                          return (
+                            <div key={ev.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                {canAckAlerts && !ev.acknowledged && (
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedAlertIds.includes(ev.id)}
+                                    onChange={() => toggleId(ev.id)}
+                                    aria-label={`Select alert ${ev.title} on ${group.pbxName}`}
+                                    className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-teal-600 w-4 h-4 shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                                    {renderSeverityBadge(ev.severity)}
+                                    <span className="truncate">{ev.title} · {group.pbxName}</span>
+                                  </div>
+                                  <div className="text-slate-600 dark:text-slate-400 mt-0.5">{ev.details}</div>
+                                  <div
+                                    className="text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums"
+                                    title={formatTimestamp(ev.created_at)}
+                                  >
+                                    {formatRelativeTime(ev.created_at)}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {onNavigateCalls && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateCalls(getCallPresetForEvent(ev))}
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    <span>View calls</span>
+                                  </button>
+                                )}
+                                {ev.acknowledged ? (
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                                    Ack by {ev.acknowledged_by}
+                                  </span>
+                                ) : canAckAlerts ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAckAlert(ev.id)}
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Acknowledge</span>
+                                  </button>
+                                ) : (
+                                  <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div key={group.key}>
+                            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                {canAckAlerts && groupOpenIds.length > 0 && (
+                                  <input
+                                    type="checkbox"
+                                    checked={allGroupSelected}
+                                    ref={(el) => {
+                                      if (el) el.indeterminate = someGroupSelected && !allGroupSelected;
+                                    }}
+                                    onChange={() => toggleGroupSelection(groupOpenIds, allGroupSelected)}
+                                    aria-label={`Select all open alerts in ${group.title} on ${group.pbxName}`}
+                                    className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-teal-600 w-4 h-4 shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                                    {renderSeverityBadge(group.severity)}
+                                    <span>
+                                      {group.title}: {group.events.length} calls · {group.pbxName}
+                                    </span>
+                                  </div>
+                                  <div className="text-slate-600 dark:text-slate-400 mt-0.5 truncate">
+                                    Latest: {latest.details}
+                                  </div>
+                                  <div
+                                    className="text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums"
+                                    title={formatTimestamp(latest.created_at)}
+                                  >
+                                    Latest {formatRelativeTime(latest.created_at)}
+                                    {groupOpenIds.length > 0 ? ` · ${groupOpenIds.length} open` : ' · All acknowledged'}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  onClick={() =>
+                                    setExpandedAlertGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
+                                  }
+                                  className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                                >
+                                  {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                  <span>{isExpanded ? 'Hide' : `Expand (${group.events.length})`}</span>
+                                </button>
+                                {canAckAlerts && groupOpenIds.length > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={ackingSelected}
+                                    onClick={() => handleAckSelectedAlerts(groupOpenIds)}
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Ack group ({groupOpenIds.length})</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isExpanded && (
+                              <div className="border-t border-[var(--glass-line)] divide-y divide-[var(--glass-line)] bg-slate-500/[0.03] pl-6">
+                                {group.events.map((ev) => (
+                                  <div key={ev.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                      {canAckAlerts && !ev.acknowledged && (
+                                        <input
+                                          type="checkbox"
+                                          checked={selectedAlertIds.includes(ev.id)}
+                                          onChange={() => toggleId(ev.id)}
+                                          aria-label={`Select alert event ${ev.id}`}
+                                          className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-teal-600 w-4 h-4 shrink-0"
+                                        />
+                                      )}
+                                      <div className="min-w-0">
+                                        <div className="text-slate-700 dark:text-slate-300">{ev.details}</div>
+                                        <div
+                                          className="text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums"
+                                          title={formatTimestamp(ev.created_at)}
+                                        >
+                                          {formatRelativeTime(ev.created_at)}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      {onNavigateCalls && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onNavigateCalls(getCallPresetForEvent(ev))}
+                                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                                        >
+                                          <ExternalLink className="w-3 h-3" />
+                                          <span>View calls</span>
+                                        </button>
+                                      )}
+                                      {ev.acknowledged ? (
+                                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                                          Ack by {ev.acknowledged_by}
+                                        </span>
+                                      ) : canAckAlerts ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleAckAlert(ev.id)}
+                                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                          <span>Acknowledge</span>
+                                        </button>
+                                      ) : (
+                                        <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="glass-panel rounded-[14px] px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
               These are post-call alerts based on completed SMDR records. They flag activity after it ends and cannot
@@ -1383,6 +1635,8 @@ export function ReportsAlertsView({
                         option={deptLimitOption}
                         height={Math.max(170, orderedDepts.length * 34 + 44)}
                         dark={darkMode}
+                        ariaLabel="Department spend against configured alert limit"
+                        summaryText={`${orderedDepts.length} departments compared against a ${formatPhp(deptLimitCentavos)} limit`}
                         onItemClick={(payload) => {
                           const dept = orderedDepts[payload.dataIndex];
                           if (dept && onNavigateCalls) {
@@ -1625,7 +1879,7 @@ export function ReportsAlertsView({
 
             <div className="p-5 space-y-4 text-xs">
               {/* Filter & Grouping Toolbar */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-3 items-end">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Group by</span>
                   <select
@@ -1894,18 +2148,20 @@ export function ReportsAlertsView({
                       return `<div style="font-weight:600;margin-bottom:4px">${heading}</div>${lines}${extra}`;
                     },
                   },
-                  legend: {
-                    bottom: 0,
-                    textStyle: { color: tokens.textSecondary, fontSize: 11 },
-                  },
-                  grid: { top: 14, right: 12, bottom: 32, left: 48 },
-                  xAxis: {
-                    type: 'category' as const,
-                    data: barSource.map((r) => (r.label.length > 14 ? `${r.label.slice(0, 13)}…` : r.label)),
-                    axisLine: { lineStyle: { color: tokens.axisLine } },
-                    axisTick: { show: false },
-                    axisLabel: { color: tokens.textSecondary, fontSize: 10 },
-                  },
+                  ...(() => {
+                    const layout = buildBarChartLayout(tokens, { top: 34, bottom: 16, left: 10, right: 12, maxLabelWidth: 88 });
+                    return {
+                      legend: layout.legend,
+                      grid: layout.grid,
+                      xAxis: {
+                        type: 'category' as const,
+                        data: barSource.map((r) => r.label),
+                        axisLine: { lineStyle: { color: tokens.axisLine } },
+                        axisTick: { show: false },
+                        axisLabel: layout.xAxisLabel,
+                      },
+                    };
+                  })(),
                   yAxis: {
                     type: 'value' as const,
                     splitNumber: 3,
@@ -1972,8 +2228,14 @@ export function ReportsAlertsView({
                       </div>
                       <EChartPanel
                         option={barOption}
-                        height={186}
+                        height={216}
                         dark={darkMode}
+                        ariaLabel={
+                          isCostMode
+                            ? `Cost reconciliation bar chart by ${rec.byTrunk.length > 1 ? 'trunk' : 'site'}`
+                            : `Call volume and answer rate bar chart by ${rec.byTrunk.length > 1 ? 'trunk' : 'site'}`
+                        }
+                        summaryText={`${barSource.length} entries, ${rec.totals.calls.toLocaleString()} total calls`}
                         onItemClick={(payload) => {
                           const row = barSource[payload.dataIndex];
                           if (row) {
@@ -1987,7 +2249,7 @@ export function ReportsAlertsView({
                       />
                     </div>
 
-                    <div className="xl:col-span-5 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 flex flex-col justify-between">
+                    <div className="xl:col-span-5 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 flex flex-col justify-between min-w-0">
                       <div className="flex items-center justify-between gap-2 mb-2">
                         <span className="font-semibold text-slate-900 dark:text-slate-100">
                           {isCostMode ? 'Billed Share by Destination' : 'Traffic Share by Destination'}
@@ -2005,6 +2267,7 @@ export function ReportsAlertsView({
                         dark={darkMode}
                         accentHue={accentHue}
                         height={164}
+                        ariaLabel={isCostMode ? 'Billed share by destination donut chart' : 'Traffic share by destination donut chart'}
                         emptyText={isCostMode ? 'No billed charges in scope' : 'No traffic in scope'}
                         onSelect={(item) => {
                           const match = rec.byDestination.find(

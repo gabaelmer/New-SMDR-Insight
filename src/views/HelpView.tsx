@@ -312,7 +312,7 @@ const MODULE_GUIDE: Array<{
     tab: 'alerts',
     title: 'Alerts',
     icon: ShieldAlert,
-    roles: 'View: All · Acknowledge: Super/System/Billing Admin, Dept Manager, Supervisor · Edit Rules: Super/System/Billing Admin',
+    roles: 'View: All · Acknowledge: Super/System/Billing Admin, Dept Manager & Supervisor (own dept) · Edit Rules: Super/System/Billing Admin',
     description:
       'Automated toll-fraud and telephony anomaly detection evaluating live SMDR streams and historical open-period metrics.',
     keyActions: [
@@ -406,11 +406,11 @@ const RBAC_ROWS: Array<{
   },
   {
     role: 'Supervisor',
-    scope: 'Enterprise-wide',
-    callsReports: 'All sites · Preview & export',
+    scope: 'Assigned Department only',
+    callsReports: 'Own department calls, summaries & reports',
     accountingTariffs: 'Read-only',
     pbxOrg: 'Read-only',
-    auditAdmin: 'Acknowledge alerts · No Admin/Audit access',
+    auditAdmin: 'Acknowledge own-dept alerts only · No Admin/Audit access',
   },
   {
     role: 'Auditor',
@@ -926,7 +926,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     </div>
                   </div>
                   <a
-                    href="/assets/aistudio/SMDR_Options_MIVB_bc501d60.pdf"
+                    href="/assets/docs/SMDR_Options_MIVB.pdf"
                     download="SMDR_Options_MIVB.pdf"
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
                   >

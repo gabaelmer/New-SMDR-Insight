@@ -122,11 +122,15 @@ describe('Brand-New Production Install Clean Seeding', () => {
       const postStatus = (await postStatusRes.json()) as {
         needsBootstrap: boolean;
         enterpriseName: string;
-        pbxLocation: string;
+        pbxLocation?: string;
+        pbxHomeAreaCode?: string;
+        areaCodes?: unknown;
       };
       expect(postStatus.needsBootstrap).toBe(false);
       expect(postStatus.enterpriseName).toBe('Production Corp');
-      expect(postStatus.pbxLocation).toBe('Manila HQ');
+      expect(postStatus.pbxLocation).toBeUndefined();
+      expect(postStatus.pbxHomeAreaCode).toBeUndefined();
+      expect(postStatus.areaCodes).toBeUndefined();
 
       const headers = {
         Authorization: `Bearer ${bootJson.token}`,

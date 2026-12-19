@@ -1,3 +1,4 @@
+import { ArrowDownRight, ArrowRight, ArrowUpRight } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { EChartPanel, escapeHtml, getChartTokens } from './EChartPanel.tsx';
 import type { UiThemeSettings } from '../types/smdr.ts';
@@ -19,6 +20,7 @@ interface InteractiveRingDonutProps {
   dark: boolean;
   accentHue?: UiThemeSettings['accentHue'];
   height?: number;
+  ariaLabel?: string;
   emptyText?: string;
   onSelect?: (item: DonutSliceItem) => void;
 }
@@ -30,6 +32,7 @@ export function InteractiveRingDonut({
   dark,
   accentHue = 'teal',
   height = 176,
+  ariaLabel,
   emptyText = 'No activity yet',
   onSelect,
 }: InteractiveRingDonutProps) {
@@ -111,13 +114,21 @@ export function InteractiveRingDonut({
     );
   }
 
+  const summaryText = items
+    .filter((i) => i.value > 0)
+    .slice(0, 6)
+    .map((i) => `${i.label} ${i.pct.toFixed(1)}% (${i.displayValue})`)
+    .join(', ');
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[164px_minmax(0,1fr)] items-center gap-4">
-      <div className="relative mx-auto w-[164px]" style={{ height: `${height}px` }}>
+    <div className="flex flex-col gap-3 min-w-0">
+      <div className="relative mx-auto w-[148px] max-w-full shrink-0" style={{ height: `${Math.min(height, 156)}px` }}>
         <EChartPanel
           option={option}
-          height={height}
+          height={Math.min(height, 156)}
           dark={dark}
+          ariaLabel={ariaLabel || `${defaultCenterSecondary} breakdown`}
+          summaryText={summaryText}
           highlightIndex={legendHighlightIndex}
           onItemHover={(p) => {
             if (!p) {
@@ -134,17 +145,17 @@ export function InteractiveRingDonut({
             if (item && onSelect) onSelect(item);
           }}
         />
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center">
-          <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 leading-tight truncate max-w-[100px]">
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
+          <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 leading-tight truncate max-w-[92px]">
             {centerPrimary}
           </div>
-          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400 truncate max-w-[96px] mt-0.5">
+          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400 truncate max-w-[88px] mt-0.5">
             {centerSecondary}
           </div>
         </div>
       </div>
 
-      <div className="space-y-1.5 min-w-0">
+      <div className="space-y-1 min-w-0 w-full">
         {items.map((item) => {
           const isHovered = hoveredKey === item.key;
           const isDimmed = Boolean(hoveredKey && !isHovered);
@@ -152,6 +163,7 @@ export function InteractiveRingDonut({
             <button
               key={item.key}
               type="button"
+              title={`${item.label}: ${item.displayValue} (${item.pct.toFixed(1)}%)`}
               onMouseEnter={() => {
                 setHoverSource('legend');
                 setHoveredKey(item.key);
@@ -161,7 +173,7 @@ export function InteractiveRingDonut({
                 setHoveredKey(null);
               }}
               onClick={() => onSelect?.(item)}
-              className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-[9px] text-xs transition-all text-left ${
+              className={`w-full min-w-0 min-h-[36px] md:min-h-[28px] flex items-center justify-between gap-2 px-2 py-1 rounded-[9px] text-xs transition-all text-left ${
                 onSelect ? 'cursor-pointer' : 'cursor-default'
               } ${
                 isHovered
@@ -169,21 +181,21 @@ export function InteractiveRingDonut({
                   : 'hover:bg-[var(--glass-hover)]'
               } ${isDimmed ? 'opacity-55' : 'opacity-100'}`}
             >
-              <span className="flex items-center gap-2 min-w-0">
+              <span className="flex items-center gap-2 min-w-0 flex-1">
                 <span
                   className="w-2.5 h-2.5 rounded-[3px] shrink-0"
                   style={{ backgroundColor: item.color }}
                 />
-                <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                <span className="font-medium text-slate-800 dark:text-slate-200 truncate" title={item.label}>
                   {item.label}
                 </span>
               </span>
-              <span className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
-                <span className="text-slate-600 dark:text-slate-400 text-[11px]">
-                  {item.displayValue}
-                </span>
-                <span className="font-semibold text-slate-900 dark:text-slate-100 w-11 text-right">
+              <span className="flex flex-col sm:flex-row sm:items-center sm:gap-2 shrink-0 font-mono tabular-nums text-right leading-tight">
+                <span className="font-semibold text-slate-900 dark:text-slate-100 sm:order-2 sm:w-11">
                   {item.pct.toFixed(1)}%
+                </span>
+                <span className="text-slate-600 dark:text-slate-400 text-[10px] sm:text-[11px] sm:order-1">
+                  {item.displayValue}
                 </span>
               </span>
             </button>
@@ -199,6 +211,8 @@ interface SparklineTileProps {
   value: string;
   deltaLabel?: string | null;
   deltaTone?: 'positive' | 'negative' | 'neutral';
+  deltaDirection?: 'up' | 'down' | 'flat';
+  deltaTitle?: string;
   series: number[];
   labels?: string[];
   color: string;
@@ -210,6 +224,8 @@ export function SparklineMetricTile({
   value,
   deltaLabel,
   deltaTone = 'neutral',
+  deltaDirection,
+  deltaTitle,
   series,
   labels = [],
   color,
@@ -257,13 +273,23 @@ export function SparklineMetricTile({
         <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1 truncate">
           {hoverIdx !== null && coords[hoverIdx] && formatPoint ? formatPoint(coords[hoverIdx].val) : value}
         </div>
-        <div className={`text-[11px] font-medium font-mono tabular-nums mt-0.5 ${deltaColorClass}`}>
-          {hoverIdx !== null && coords[hoverIdx] ? coords[hoverIdx].label : deltaLabel || 'Current window'}
+        <div
+          title={deltaTitle}
+          className={`text-[11px] font-medium font-mono tabular-nums mt-0.5 inline-flex items-center gap-1 max-w-full ${deltaColorClass}`}
+        >
+          {hoverIdx === null && deltaDirection === 'up' && <ArrowUpRight className="w-3 h-3 shrink-0" aria-hidden="true" />}
+          {hoverIdx === null && deltaDirection === 'down' && <ArrowDownRight className="w-3 h-3 shrink-0" aria-hidden="true" />}
+          {hoverIdx === null && deltaDirection === 'flat' && <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />}
+          <span className="truncate">
+            {hoverIdx !== null && coords[hoverIdx] ? coords[hoverIdx].label : deltaLabel || 'Current window'}
+          </span>
         </div>
       </div>
 
       <div className="mt-2.5 h-10 w-full">
         <svg
+          role="img"
+          aria-label={`${label} trend sparkline: ${value}`}
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-full overflow-visible"
           preserveAspectRatio="none"

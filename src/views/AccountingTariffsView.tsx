@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
-import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
+import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiFetch, formatPhp, getLocalIsoDate, getLocalYearMonth } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -1515,18 +1515,20 @@ export function AccountingTariffsView({
                       return `<div style="font-weight:600;margin-bottom:4px">${heading}</div>${lines}`;
                     },
                   },
-                  legend: {
-                    bottom: 0,
-                    textStyle: { color: tokens.textSecondary, fontSize: 11 },
-                  },
-                  grid: { top: 14, right: 12, bottom: 32, left: 52 },
-                  xAxis: {
-                    type: 'category' as const,
-                    data: chartDepts.map((r) => (r.departmentName.length > 13 ? `${r.departmentName.slice(0, 12)}…` : r.departmentName)),
-                    axisLine: { lineStyle: { color: tokens.axisLine } },
-                    axisTick: { show: false },
-                    axisLabel: { color: tokens.textSecondary, fontSize: 10 },
-                  },
+                  ...(() => {
+                    const layout = buildBarChartLayout(tokens, { top: 34, bottom: 16, left: 10, right: 12, maxLabelWidth: 84 });
+                    return {
+                      legend: layout.legend,
+                      grid: layout.grid,
+                      xAxis: {
+                        type: 'category' as const,
+                        data: chartDepts.map((r) => r.departmentName),
+                        axisLine: { lineStyle: { color: tokens.axisLine } },
+                        axisTick: { show: false },
+                        axisLabel: layout.xAxisLabel,
+                      },
+                    };
+                  })(),
                   yAxis: {
                     type: 'value' as const,
                     splitNumber: 3,
@@ -1565,7 +1567,7 @@ export function AccountingTariffsView({
 
                 return (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                    <section className="lg:col-span-7 glass-panel p-4 flex flex-col justify-between">
+                    <section className="lg:col-span-7 glass-panel p-4 flex flex-col justify-between min-w-0">
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <div>
                           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1581,8 +1583,10 @@ export function AccountingTariffsView({
                       </div>
                       <EChartPanel
                         option={deptCompareOption}
-                        height={186}
+                        height={216}
                         dark={darkMode}
+                        ariaLabel="Cost versus billed price by department bar chart"
+                        summaryText={`${chartDepts.length} departments, total due ${formatPhp(chargeback.totals.totalDueCentavos)}`}
                         onItemClick={(payload) => {
                           const dept = chartDepts[payload.dataIndex];
                           if (dept) {
@@ -1592,7 +1596,7 @@ export function AccountingTariffsView({
                       />
                     </section>
 
-                    <section className="lg:col-span-5 glass-panel p-4 flex flex-col justify-between">
+                    <section className="lg:col-span-5 glass-panel p-4 flex flex-col justify-between min-w-0">
                       <div className="mb-2">
                         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                           Charge Allocation by Category
@@ -1608,6 +1612,7 @@ export function AccountingTariffsView({
                         dark={darkMode}
                         accentHue={accentHue}
                         height={166}
+                        ariaLabel="Charge allocation by category donut chart"
                         emptyText="No rated category charges"
                         onSelect={(item) => {
                           if (onNavigateCalls) {
@@ -2872,18 +2877,20 @@ export function AccountingTariffsView({
                               return `<div style="font-weight:600;margin-bottom:4px">Duration: ${heading}</div>${lines}`;
                             },
                           },
-                          legend: {
-                            bottom: 0,
-                            textStyle: { color: tokens.textSecondary, fontSize: 10 },
-                          },
-                          grid: { top: 10, right: 12, bottom: 28, left: 44 },
-                          xAxis: {
-                            type: 'category' as const,
-                            data: samples.map((s) => s.label),
-                            axisLine: { lineStyle: { color: tokens.axisLine } },
-                            axisTick: { show: false },
-                            axisLabel: { color: tokens.textSecondary, fontSize: 10, fontFamily: 'JetBrains Mono' },
-                          },
+                          ...(() => {
+                            const layout = buildBarChartLayout(tokens, { top: 30, bottom: 12, left: 8, right: 12, legendFontSize: 10, maxLabelWidth: 64 });
+                            return {
+                              legend: layout.legend,
+                              grid: layout.grid,
+                              xAxis: {
+                                type: 'category' as const,
+                                data: samples.map((s) => s.label),
+                                axisLine: { lineStyle: { color: tokens.axisLine } },
+                                axisTick: { show: false },
+                                axisLabel: { ...layout.xAxisLabel, fontFamily: 'JetBrains Mono' },
+                              },
+                            };
+                          })(),
                           yAxis: {
                             type: 'value' as const,
                             splitNumber: 3,
@@ -2929,7 +2936,15 @@ export function AccountingTariffsView({
                             },
                           ],
                         };
-                        return <EChartPanel option={curveOption} height={150} dark={darkMode} />;
+                        return (
+                          <EChartPanel
+                            option={curveOption}
+                            height={176}
+                            dark={darkMode}
+                            ariaLabel="Tariff rule sample cost curve"
+                            summaryText={`Provider cost and billed total incl. VAT across ${samples.length} durations`}
+                          />
+                        );
                       })()}
                       <div className="glass-notice px-3 py-2.5 rounded-[12px] text-xs text-slate-700 dark:text-slate-300">
                         Enter the prices on your own provider bill, then set the markup the company wants to apply. The app does not depend on which provider carries the call.
@@ -3668,6 +3683,7 @@ export function AccountingTariffsView({
                               dark={darkMode}
                               accentHue={accentHue}
                               height={146}
+                              ariaLabel="Simulated call charge composition donut chart"
                               emptyText="₱0.00 call charge"
                             />
                           </div>

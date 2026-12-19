@@ -38,14 +38,34 @@ async function bootstrapServer() {
 
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', 'loopback');
   const port = Number(process.env.PORT || 3000);
+  const listenHost =
+    process.env.SMDR_HTTP_HOST?.trim() || (process.env.NODE_ENV === 'production' ? '127.0.0.1' : '0.0.0.0');
+  const isProd = process.env.NODE_ENV === 'production';
+  const frameAncestors = process.env.SMDR_CSP_FRAME_ANCESTORS?.trim() || "'self'";
 
   // Security headers compatible with embedded iframes (never set X-Frame-Options)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (isProd) {
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self' 'unsafe-inline'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob:",
+          "font-src 'self' data:",
+          "connect-src 'self'",
+          "object-src 'none'",
+          "base-uri 'self'",
+          `frame-ancestors ${frameAncestors}`,
+        ].join('; ')
+      );
+    }
     next();
   });
 
@@ -59,15 +79,11 @@ async function bootstrapServer() {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  if (process.env.NODE_ENV === 'production') {
+  if (isProd) {
     const distDir = path.resolve(process.cwd(), 'dist');
     const assetsDir = path.join(distDir, 'assets');
-    const aistudioAssetsDir = path.join(assetsDir, 'aistudio');
     const indexHtmlPath = path.join(distDir, 'index.html');
 
-    if (fs.existsSync(aistudioAssetsDir)) {
-      app.use('/assets/aistudio', express.static(aistudioAssetsDir, { maxAge: '1d' }));
-    }
     if (fs.existsSync(assetsDir)) {
       app.use('/assets', express.static(assetsDir, { maxAge: '1y', immutable: true }));
     }
@@ -150,8 +166,8 @@ async function bootstrapServer() {
     }
   );
 
-  const httpServer = app.listen(port, '0.0.0.0', () => {
-    console.log(`SMDR Insight server listening on http://0.0.0.0:${port}`);
+  const httpServer = app.listen(port, listenHost, () => {
+    console.log(`SMDR Insight server listening on http://${listenHost}:${port}`);
   });
 
   let shuttingDown = false;

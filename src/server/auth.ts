@@ -45,10 +45,22 @@ const SESSION_SECRET = hasConfiguredSecret
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
+const LOGIN_IP_MAX_FAILURES = 50;
 const loginFailures = new Map<string, number[]>();
+const loginIpFailures = new Map<string, number[]>();
 
 function pruneLoginWindow(timestamps: number[], now: number): number[] {
   return timestamps.filter((ts) => now - ts < LOGIN_WINDOW_MS);
+}
+
+function pruneMapEntries(map: Map<string, number[]>, now: number): void {
+  if (map.size > 2000) {
+    for (const [k, tsList] of map.entries()) {
+      if (pruneLoginWindow(tsList, now).length === 0) {
+        map.delete(k);
+      }
+    }
+  }
 }
 
 export function checkLoginRateLimit(
@@ -57,37 +69,51 @@ export function checkLoginRateLimit(
   now = Date.now()
 ): { allowed: boolean; retryAfterSec: number } {
   const key = `${clientIp}|${username.trim().toLowerCase()}`;
-  const recent = pruneLoginWindow(loginFailures.get(key) ?? [], now);
-  if (recent.length === 0) {
+  const recentUser = pruneLoginWindow(loginFailures.get(key) ?? [], now);
+  if (recentUser.length === 0) {
     loginFailures.delete(key);
-    return { allowed: true, retryAfterSec: 0 };
+  } else {
+    loginFailures.set(key, recentUser);
   }
-  loginFailures.set(key, recent);
-  if (recent.length >= LOGIN_MAX_FAILURES) {
-    const oldest = recent[0];
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + LOGIN_WINDOW_MS - now) / 1000));
-    return { allowed: false, retryAfterSec };
+
+  const recentIp = pruneLoginWindow(loginIpFailures.get(clientIp) ?? [], now);
+  if (recentIp.length === 0) {
+    loginIpFailures.delete(clientIp);
+  } else {
+    loginIpFailures.set(clientIp, recentIp);
+  }
+
+  let retryAfterSec = 0;
+  if (recentUser.length >= LOGIN_MAX_FAILURES) {
+    retryAfterSec = Math.max(retryAfterSec, Math.ceil((recentUser[0] + LOGIN_WINDOW_MS - now) / 1000));
+  }
+  if (recentIp.length >= LOGIN_IP_MAX_FAILURES) {
+    retryAfterSec = Math.max(retryAfterSec, Math.ceil((recentIp[0] + LOGIN_WINDOW_MS - now) / 1000));
+  }
+
+  if (retryAfterSec > 0) {
+    return { allowed: false, retryAfterSec: Math.max(1, retryAfterSec) };
   }
   return { allowed: true, retryAfterSec: 0 };
 }
 
 export function recordLoginFailure(clientIp: string, username: string, now = Date.now()): void {
   const key = `${clientIp}|${username.trim().toLowerCase()}`;
-  const recent = pruneLoginWindow(loginFailures.get(key) ?? [], now);
-  recent.push(now);
-  loginFailures.set(key, recent);
+  const recentUser = pruneLoginWindow(loginFailures.get(key) ?? [], now);
+  recentUser.push(now);
+  loginFailures.set(key, recentUser);
+
+  const recentIp = pruneLoginWindow(loginIpFailures.get(clientIp) ?? [], now);
+  recentIp.push(now);
+  loginIpFailures.set(clientIp, recentIp);
 
   // Prevent unbounded growth on distributed probes
-  if (loginFailures.size > 2000) {
-    for (const [k, tsList] of loginFailures.entries()) {
-      if (pruneLoginWindow(tsList, now).length === 0) {
-        loginFailures.delete(k);
-      }
-    }
-  }
+  pruneMapEntries(loginFailures, now);
+  pruneMapEntries(loginIpFailures, now);
 }
 
 export function clearLoginFailures(clientIp: string, username: string): void {
+  // Only reset the per-user+IP bucket; keep the per-IP cap intact
   loginFailures.delete(`${clientIp}|${username.trim().toLowerCase()}`);
 }
 
@@ -109,6 +135,10 @@ export function verifyPassword(password: string, storedHash: string): boolean {
     return false;
   }
 }
+
+// Fixed dummy hash generated once at startup so unknown/inactive login attempts
+// run the same scrypt derivation cost as real accounts.
+export const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(32).toString('hex'));
 
 const STANDARD_SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 const REMEMBER_ME_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7;
@@ -224,10 +254,6 @@ export function isHttpsRequest(req: Request): boolean {
   if (forwardedProto) {
     const first = forwardedProto.split(',')[0].trim().toLowerCase();
     if (first === 'https') return true;
-  }
-  const origin = req.get('origin');
-  if (origin && origin.toLowerCase().startsWith('https://')) {
-    return true;
   }
   return false;
 }

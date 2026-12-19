@@ -765,6 +765,40 @@ select option {
   animation-delay: 640ms;
 }
 
+.skip-link {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100;
+  transform: translateY(-200%);
+  padding: 0.625rem 1rem;
+  border-radius: 10px;
+  background: var(--accent-primary);
+  color: #ffffff;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.28);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+@media (max-width: 767px) {
+  .glass-btn-primary,
+  .glass-btn-secondary,
+  .glass-seg-btn,
+  .glass-input {
+    min-height: 40px;
+  }
+  .glass-btn-primary:has(> svg:only-child),
+  .glass-btn-secondary:has(> svg:only-child) {
+    min-width: 40px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

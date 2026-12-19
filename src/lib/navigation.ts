@@ -121,3 +121,39 @@ export function getVisibleNavCategories(role: UserRole): NavCategoryConfig[] {
 export function findCategoryForModule(moduleId: NavModuleId): NavCategoryConfig | undefined {
   return NAV_CATEGORIES.find((category) => category.items.some((item) => item.id === moduleId));
 }
+
+export const MODULE_PATHS: Record<NavModuleId, string> = {
+  dashboard: '/',
+  calls: '/calls',
+  reports: '/reports',
+  alerts: '/alerts',
+  accounting: '/accounting',
+  tariffs: '/tariffs',
+  pbx: '/pbx',
+  organization: '/organization',
+  inspector: '/inspector',
+  audit: '/audit',
+  admin: '/admin',
+  help: '/help',
+};
+
+const PATH_TO_MODULE: Record<string, NavModuleId> = Object.entries(MODULE_PATHS).reduce(
+  (acc, [id, p]) => {
+    acc[p] = id as NavModuleId;
+    return acc;
+  },
+  {} as Record<string, NavModuleId>
+);
+
+export function getPathForModule(moduleId: NavModuleId): string {
+  return MODULE_PATHS[moduleId] ?? '/';
+}
+
+/**
+ * Resolves a browser pathname to a NavModuleId, or returns null for unknown paths (404).
+ */
+export function getModuleFromPath(pathname: string): NavModuleId | null {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return PATH_TO_MODULE[normalized] ?? null;
+}
+

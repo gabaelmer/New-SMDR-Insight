@@ -131,7 +131,7 @@ const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: st
   { role: 'System Administrator', calls: 'All Sites', billing: 'Re-rate & Rules', pbx: 'Full Write', admin: 'System & Backups' },
   { role: 'Billing Administrator', calls: 'All Sites', billing: 'Full Write', pbx: 'Assign Tariffs', admin: 'No' },
   { role: 'Department Manager', calls: 'Own Dept', billing: 'Dept Chargeback', pbx: 'Read', admin: 'No' },
-  { role: 'Supervisor', calls: 'All Sites', billing: 'Read + Ack Alerts', pbx: 'Read', admin: 'No' },
+  { role: 'Supervisor', calls: 'Own Dept', billing: 'Read + Ack Alerts', pbx: 'Read', admin: 'No' },
   { role: 'Auditor', calls: 'All Sites', billing: 'Read Only', pbx: 'Read Only', admin: 'Read Audit/Doctor' },
   { role: 'Report Viewer', calls: 'Read Only', billing: 'Reports Only', pbx: 'Read Only', admin: 'No' },
   { role: 'Employee', calls: 'Own Dept', billing: 'Read Only', pbx: 'Read Only', admin: 'No' },
@@ -593,7 +593,7 @@ export function AdminLinuxView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-seg" role="tablist" aria-label="Administration sections">
+          <div className="glass-seg overflow-x-auto flex-nowrap max-w-full" role="tablist" aria-label="Administration sections">
             {(
               [
                 ['users', 'Users & Access'],
@@ -608,7 +608,7 @@ export function AdminLinuxView({
                 role="tab"
                 aria-selected={subTab === id}
                 onClick={() => setSubTab(id)}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
                 {label}
               </button>
@@ -740,6 +740,7 @@ export function AdminLinuxView({
                       maxLength={128}
                       autoComplete="new-password"
                       placeholder="New Password (8+ chars)"
+                      aria-label="New password"
                       value={resetNewPassword}
                       onChange={(e) => setResetNewPassword(e.target.value)}
                       className="glass-input w-full pl-3 pr-8 py-1.5 rounded-[11px]"
@@ -760,6 +761,7 @@ export function AdminLinuxView({
                     maxLength={128}
                     autoComplete="new-password"
                     placeholder="Confirm New Password"
+                    aria-label="Confirm new password"
                     value={resetConfirmPassword}
                     onChange={(e) => setResetConfirmPassword(e.target.value)}
                     className="glass-input w-full px-3 py-1.5 rounded-[11px]"
@@ -798,6 +800,7 @@ export function AdminLinuxView({
                   type="text"
                   required
                   placeholder="Username"
+                  aria-label="New user username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -806,6 +809,7 @@ export function AdminLinuxView({
                   type="text"
                   required
                   placeholder="Full Name"
+                  aria-label="New user full name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -814,11 +818,13 @@ export function AdminLinuxView({
                   type="email"
                   required
                   placeholder="Email"
+                  aria-label="New user email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
                 />
                 <select
+                  aria-label="New user role"
                   value={role}
                   onChange={(e) => setRole(e.target.value as UserRole)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -853,6 +859,7 @@ export function AdminLinuxView({
                   required
                   minLength={8}
                   placeholder="Password (8+ chars)"
+                  aria-label="New user password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -1017,6 +1024,7 @@ export function AdminLinuxView({
               </div>
               <input
                 type="range"
+                aria-label="Backdrop blur radius in pixels"
                 min={8}
                 max={32}
                 step={1}
@@ -1040,6 +1048,7 @@ export function AdminLinuxView({
               </div>
               <input
                 type="range"
+                aria-label="Glass surface tint opacity percentage"
                 min={45}
                 max={92}
                 step={1}
@@ -1374,6 +1383,7 @@ export function AdminLinuxView({
                   </div>
                   <input
                     type="range"
+                    aria-label="SMDR records per day"
                     min={1000}
                     max={200000}
                     step={1000}
@@ -1386,6 +1396,7 @@ export function AdminLinuxView({
                   <div>
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">Retention</label>
                     <select
+                      aria-label="Storage estimator retention period"
                       value={retentionMonths}
                       onChange={(e) => setRetentionMonths(Number(e.target.value))}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -1399,6 +1410,7 @@ export function AdminLinuxView({
                   <div>
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">Footprint / Record</label>
                     <select
+                      aria-label="Storage estimator footprint per record"
                       value={kbPerRecord}
                       onChange={(e) => setKbPerRecord(Number(e.target.value))}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -1493,6 +1505,7 @@ export function AdminLinuxView({
                   </label>
                   <input
                     type="number"
+                    aria-label="Raw SMDR retention days"
                     min={0}
                     max={3650}
                     disabled={isAuditor}
@@ -1513,6 +1526,7 @@ export function AdminLinuxView({
                   </label>
                   <input
                     type="number"
+                    aria-label="Call records retention days"
                     min={0}
                     max={3650}
                     disabled={isAuditor}
@@ -1533,6 +1547,7 @@ export function AdminLinuxView({
                   </label>
                   <input
                     type="number"
+                    aria-label="Alerts and events retention days"
                     min={0}
                     max={3650}
                     disabled={isAuditor}
@@ -1553,6 +1568,7 @@ export function AdminLinuxView({
                   </label>
                   <input
                     type="number"
+                    aria-label="Audit logs retention days"
                     min={0}
                     max={3650}
                     disabled={isAuditor}
@@ -1573,6 +1589,7 @@ export function AdminLinuxView({
                   </label>
                   <input
                     type="number"
+                    aria-label="Database backups to keep"
                     min={0}
                     max={365}
                     disabled={isAuditor}
@@ -1907,7 +1924,7 @@ export function AdminLinuxView({
                 </div>
 
                 <a
-                  href="/assets/aistudio/SMDR_Options_MIVB_bc501d60.pdf"
+                  href="/assets/docs/SMDR_Options_MIVB.pdf"
                   download="SMDR_Options_MIVB.pdf"
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
                 >

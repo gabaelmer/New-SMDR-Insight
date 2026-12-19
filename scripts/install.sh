@@ -251,11 +251,11 @@ echo "[4/6] Installing Node.js application dependencies and building production 
 cd "${APP_DIR}"
 chmod +x scripts/*.sh
 
-if [[ -f package-lock.json ]]; then
-  NODE_ENV=development npm ci --include=dev --no-audit --no-fund
-else
-  NODE_ENV=development npm install --include=dev --no-audit --no-fund
+if [[ ! -f package-lock.json ]]; then
+  echo "ERROR: package-lock.json is missing. Refusing to run unpinned npm install." >&2
+  exit 1
 fi
+NODE_ENV=development npm ci --include=dev --no-audit --no-fund
 
 npm run build
 

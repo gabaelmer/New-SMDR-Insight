@@ -8,6 +8,7 @@ import {
   checkLoginRateLimit,
   clearLoginFailures,
   clearSessionCookie,
+  DUMMY_PASSWORD_HASH,
   envPasscodeConfigured,
   extractCookieToken,
   hasAdminUser,
@@ -159,6 +160,7 @@ function getDepartmentScope(user?: { role: UserRole; departmentId: number | null
 } {
   if (
     user?.role === 'Department Manager' ||
+    user?.role === 'Supervisor' ||
     user?.role === 'Employee' ||
     (user?.role === 'Billing Administrator' && user.departmentId != null)
   ) {
@@ -232,15 +234,15 @@ apiRouter.get('/auth/status', (_req, res) => {
     needsBootstrap,
     envPasscodeActive: envConfigured,
     enterpriseName: uncommissionedFreshSetup ? '' : (enterprise?.name || 'SMDR Insight'),
-    pbxLocation: uncommissionedFreshSetup ? '' : (primarySite?.name || 'Manila HQ'),
-    pbxHomeAreaCode: primaryPbx?.home_area_code ?? primarySite?.home_area_code ?? '02',
     ...(needsBootstrap
       ? {
+          pbxLocation: uncommissionedFreshSetup ? '' : (primarySite?.name || 'Manila HQ'),
+          pbxHomeAreaCode: primaryPbx?.home_area_code ?? primarySite?.home_area_code ?? '02',
           pbxIpAddress: primaryPbx?.ip_address ?? '127.0.0.1',
           pbxSmdrPort: primaryPbx?.smdr_port ?? 11752,
+          areaCodes,
         }
       : {}),
-    areaCodes,
     uiTheme: getUiThemeSettings(),
   });
 });
@@ -545,7 +547,9 @@ apiRouter.post('/auth/login', (req, res) => {
       }
     | undefined;
 
-  if (!row || !row.active || !verifyPassword(password, row.password_hash)) {
+  const hashToVerify = row && row.active ? row.password_hash : DUMMY_PASSWORD_HASH;
+  const passwordMatches = verifyPassword(password, hashToVerify);
+  if (!row || !row.active || !passwordMatches) {
     recordLoginFailure(clientIp, username);
     res.status(401).json({ error: 'Invalid credentials or inactive account.' });
     return;

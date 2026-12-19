@@ -79,12 +79,46 @@ function assertNpmPackClean() {
   }
 }
 
+const FORBIDDEN_PUBLIC_ASSET_EXT = /\.(md|mp4|html)$/i;
+
+function walkFiles(dir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full));
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function assertPublicAssetsClean() {
+  const roots = ['public/assets', 'dist/assets'];
+  const violations = [];
+  for (const relRoot of roots) {
+    const absRoot = path.join(rootDir, relRoot);
+    for (const filePath of walkFiles(absRoot)) {
+      if (FORBIDDEN_PUBLIC_ASSET_EXT.test(filePath)) {
+        violations.push(path.relative(rootDir, filePath));
+      }
+    }
+  }
+  if (violations.length > 0) {
+    throw new Error(`Forbidden internal files found in served assets: ${violations.join(', ')}`);
+  }
+  return { checkedAssets: true, assetViolations: violations };
+}
+
 export function runRepoHygieneCheck() {
   assertGitignore();
   assertPackageFiles();
+  const assetRes = assertPublicAssetsClean();
   const gitRes = assertGitTrackedFilesClean();
   const packRes = assertNpmPackClean();
-  return { ok: true, ...gitRes, ...packRes };
+  return { ok: true, ...assetRes, ...gitRes, ...packRes };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

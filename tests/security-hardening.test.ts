@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -15,6 +16,7 @@ import {
   checkLoginRateLimit,
   clearLoginFailures,
   hashPassword,
+  isHttpsRequest,
   recordLoginFailure,
   signToken,
   verifyPassword,
@@ -52,10 +54,15 @@ describe('CSV Formula Neutralization', () => {
     expect(escapeCsvCell('\rcmd')).toBe('"\'\rcmd"');
   });
 
-  it('properly quotes commas, quotes, and newlines while leaving plain values intact', () => {
+  it('properly quotes commas, quotes, and newlines while leaving plain values and numeric negatives intact', () => {
     expect(escapeCsvCell('Manila "HQ", PH')).toBe('"Manila ""HQ"", PH"');
     expect(escapeCsvCell('line1\nline2')).toBe('"line1\nline2"');
     expect(escapeCsvCell(1250)).toBe('1250');
+    expect(escapeCsvCell(-5)).toBe('-5');
+    expect(escapeCsvCell('-12.5')).toBe('-12.5');
+    expect(escapeCsvCell('-')).toBe('-');
+    expect(escapeCsvCell('=1+1')).toBe("'=1+1");
+    expect(escapeCsvCell('@cmd')).toBe("'@cmd");
     expect(escapeCsvCell('09175550199')).toBe('09175550199');
   });
 });
@@ -4108,6 +4115,309 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       db.prepare('DELETE FROM users WHERE id = ?').run(userId);
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
+  it('enforces per-IP login failure cap across usernames and does not reset it on a successful login', () => {
+    const ip = '198.51.100.77';
+    const baseTime = 1_750_000_000_000;
+
+    for (let i = 0; i < 50; i++) {
+      expect(checkLoginRateLimit(ip, `user_${i}`, baseTime + i * 10).allowed).toBe(true);
+      recordLoginFailure(ip, `user_${i}`, baseTime + i * 10);
+    }
+
+    // Successful login for one username clears only that username bucket, NOT the per-IP cap
+    clearLoginFailures(ip, 'user_0');
+    const blockedAfterClear = checkLoginRateLimit(ip, 'fresh_user', baseTime + 600);
+    expect(blockedAfterClear.allowed).toBe(false);
+    expect(blockedAfterClear.retryAfterSec).toBeGreaterThan(0);
+
+    // After 15 minutes the per-IP cap expires
+    expect(checkLoginRateLimit(ip, 'fresh_user', baseTime + 16 * 60 * 1000).allowed).toBe(true);
+  });
+
+  it('ignores spoofed X-Forwarded-For from non-loopback peers with loopback trust proxy and returns 429 with Retry-After', async () => {
+    const app = express();
+    app.set('trust proxy', 'loopback');
+    app.get('/ip', (req, res) => {
+      res.json({ ip: req.ip });
+    });
+
+    // Simulate non-loopback remoteAddress with spoofed X-Forwarded-For
+    const fakeReq = {
+      headers: { 'x-forwarded-for': '203.0.113.99' },
+      socket: { remoteAddress: '198.51.100.20' },
+      connection: { remoteAddress: '198.51.100.20' },
+      app,
+    } as unknown as express.Request;
+    const trustFn = app.get('trust proxy fn') as (addr: string, i: number) => boolean;
+    expect(trustFn('198.51.100.20', 0)).toBe(false);
+    expect(trustFn('127.0.0.1', 0)).toBe(true);
+    expect(trustFn('::1', 0)).toBe(true);
+    void fakeReq;
+
+    // Also verify HTTP 429 + Retry-After header after 10 failed logins for same IP + username
+    initSchema();
+    seedInitialData();
+    const loginApp = express();
+    loginApp.set('trust proxy', 'loopback');
+    loginApp.use(express.json());
+    loginApp.use('/api/v1', apiRouter);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = loginApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind server');
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+    const probeUser = `rl_probe_${Date.now()}`;
+
+    try {
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${baseUrl}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: probeUser, password: 'wrong-password' }),
+        });
+        expect(res.status).toBe(401);
+      }
+      const blockedRes = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: probeUser, password: 'wrong-password' }),
+      });
+      expect(blockedRes.status).toBe(429);
+      expect(Number(blockedRes.headers.get('retry-after'))).toBeGreaterThan(0);
+    } finally {
+      clearLoginFailures('127.0.0.1', probeUser);
+      clearLoginFailures('::1', probeUser);
+      clearLoginFailures('::ffff:127.0.0.1', probeUser);
+      db.prepare('DELETE FROM audit_logs WHERE username = ?').run(probeUser);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('performs scrypt password derivation for unknown, inactive, and wrong-password login attempts', async () => {
+    initSchema();
+    seedInitialData();
+    const suf = Date.now();
+    const activeUser = `timing_active_${suf}`;
+    const inactiveUser = `timing_inactive_${suf}`;
+    const unknownUser = `timing_unknown_${suf}`;
+    const pwdHash = hashPassword('CorrectHorse!2026');
+
+    const activeId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Active Timing', 'ta@test.local', 'Report Viewer', ?, 1)")
+        .run(activeUser, pwdHash).lastInsertRowid
+    );
+    const inactiveId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Inactive Timing', 'ti@test.local', 'Report Viewer', ?, 0)")
+        .run(inactiveUser, pwdHash).lastInsertRowid
+    );
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind server');
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    const scryptSpy = vi.spyOn(crypto, 'scryptSync');
+    try {
+      for (const username of [unknownUser, inactiveUser, activeUser]) {
+        scryptSpy.mockClear();
+        const res = await fetch(`${baseUrl}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password: 'WrongPassword!123' }),
+        });
+        expect(res.status).toBe(401);
+        expect(scryptSpy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      scryptSpy.mockRestore();
+      for (const u of [unknownUser, inactiveUser, activeUser]) {
+        clearLoginFailures('127.0.0.1', u);
+        clearLoginFailures('::1', u);
+        clearLoginFailures('::ffff:127.0.0.1', u);
+        db.prepare('DELETE FROM audit_logs WHERE username = ?').run(u);
+      }
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(activeId, inactiveId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('scopes Supervisor users to their assigned department and fails closed when unassigned', async () => {
+    initSchema();
+    seedInitialData();
+    const suf = Date.now();
+    const site = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const rule = db.prepare('SELECT id FROM alert_rules ORDER BY id ASC LIMIT 1').get() as { id: number };
+
+    const deptAId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Ops')").run(site.id, `SupDeptA_${suf}`).lastInsertRowid
+    );
+    const deptBId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Ops')").run(site.id, `SupDeptB_${suf}`).lastInsertRowid
+    );
+
+    const insertCall = db.prepare(
+      `INSERT INTO logical_calls (
+        correlation_key, pbx_id, site_id, direction, outcome, started_at, ended_at,
+        total_duration_sec, calling_party, called_party, dialed_digits, normalized_number,
+        destination_type, department_id, billing_status, base_cost_centavos, subscriber_charge_centavos, leg_count
+      ) VALUES (?, ?, ?, 'OUTBOUND', 'ANSWERED', '2026-12-10 09:00:00', '2026-12-10 09:02:00', 120, '2101', 'T001', ?, ?, 'MOBILE', ?, 'RATED', 1000, 1200, 1)`
+    );
+    const callAId = Number(insertCall.run(`SUPA-${suf}`, pbx.id, site.id, `091700${suf % 100000}`, `091700${suf % 100000}`, deptAId).lastInsertRowid);
+    const callBId = Number(insertCall.run(`SUPB-${suf}`, pbx.id, site.id, `091800${suf % 100000}`, `091800${suf % 100000}`, deptBId).lastInsertRowid);
+
+    const alertAId = Number(
+      db.prepare("INSERT INTO alert_events (alert_rule_id, logical_call_id, pbx_id, severity, title, details, acknowledged) VALUES (?, ?, ?, 'high', 'Dept A alert', 'Test alert A', 0)")
+        .run(rule.id, callAId, pbx.id).lastInsertRowid
+    );
+    const alertBId = Number(
+      db.prepare("INSERT INTO alert_events (alert_rule_id, logical_call_id, pbx_id, severity, title, details, acknowledged) VALUES (?, ?, ?, 'high', 'Dept B alert', 'Test alert B', 0)")
+        .run(rule.id, callBId, pbx.id).lastInsertRowid
+    );
+
+    const supAUser = `sup_a_${suf}`;
+    const supUnUser = `sup_un_${suf}`;
+    const supAId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Sup A', 'supa@test.local', 'Supervisor', ?, ?, 1)")
+        .run(supAUser, deptAId, hashPassword('SupPass!123')).lastInsertRowid
+    );
+    const supUnId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Sup Unassigned', 'supu@test.local', 'Supervisor', NULL, ?, 1)")
+        .run(supUnUser, hashPassword('SupPass!123')).lastInsertRowid
+    );
+
+    const supAToken = signToken({ id: supAId, username: supAUser, fullName: 'Sup A', email: 'supa@test.local', role: 'Supervisor', departmentId: deptAId });
+    const supUnToken = signToken({ id: supUnId, username: supUnUser, fullName: 'Sup Unassigned', email: 'supu@test.local', role: 'Supervisor', departmentId: null });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind server');
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    try {
+      const supACalls = (await (await fetch(`${baseUrl}/calls?limit=100`, { headers: { Authorization: `Bearer ${supAToken}` } })).json()) as {
+        items: Array<{ id: number; department_id: number }>;
+      };
+      expect(supACalls.items.some((c) => c.id === callAId)).toBe(true);
+      expect(supACalls.items.some((c) => c.id === callBId)).toBe(false);
+      expect(supACalls.items.every((c) => c.department_id === deptAId)).toBe(true);
+
+      const supARep = (await (
+        await fetch(`${baseUrl}/reports/preview`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supAToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reportType: 'detailed_calls', groupBy: 'call' }),
+        })
+      ).json()) as { totalCalls: number };
+      expect(supARep.totalCalls).toBe(1);
+
+      const supACb = (await (await fetch(`${baseUrl}/accounting/chargeback`, { headers: { Authorization: `Bearer ${supAToken}` } })).json()) as {
+        rows: Array<{ departmentId: number }>;
+      };
+      expect(supACb.rows.every((r) => r.departmentId === deptAId)).toBe(true);
+
+      const supAAlerts = (await (await fetch(`${baseUrl}/alerts`, { headers: { Authorization: `Bearer ${supAToken}` } })).json()) as {
+        events: Array<{ id: number }>;
+      };
+      expect(supAAlerts.events.some((e) => e.id === alertAId)).toBe(true);
+      expect(supAAlerts.events.some((e) => e.id === alertBId)).toBe(false);
+
+      const ackOwn = await fetch(`${baseUrl}/alerts/${alertAId}/acknowledge`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${supAToken}` },
+      });
+      expect(ackOwn.status).toBe(200);
+
+      const ackOther = await fetch(`${baseUrl}/alerts/${alertBId}/acknowledge`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${supAToken}` },
+      });
+      expect(ackOther.status).toBe(403);
+
+      // Unassigned Supervisor fails closed with empty results across endpoints
+      const unCalls = (await (await fetch(`${baseUrl}/calls`, { headers: { Authorization: `Bearer ${supUnToken}` } })).json()) as {
+        total: number;
+        items: unknown[];
+      };
+      expect(unCalls.total).toBe(0);
+      expect(unCalls.items).toHaveLength(0);
+
+      const unRep = (await (
+        await fetch(`${baseUrl}/reports/preview`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supUnToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reportType: 'detailed_calls', groupBy: 'call' }),
+        })
+      ).json()) as { totalCalls: number };
+      expect(unRep.totalCalls).toBe(0);
+
+      const unCb = (await (await fetch(`${baseUrl}/accounting/chargeback`, { headers: { Authorization: `Bearer ${supUnToken}` } })).json()) as {
+        rows: unknown[];
+      };
+      expect(unCb.rows).toHaveLength(0);
+
+      const unAlerts = (await (await fetch(`${baseUrl}/alerts`, { headers: { Authorization: `Bearer ${supUnToken}` } })).json()) as {
+        events: unknown[];
+      };
+      expect(unAlerts.events).toHaveLength(0);
+    } finally {
+      db.prepare('DELETE FROM alert_events WHERE id IN (?, ?)').run(alertAId, alertBId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?)').run(callAId, callBId);
+      db.prepare('DELETE FROM audit_logs WHERE username IN (?, ?)').run(supAUser, supUnUser);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(supAId, supUnId);
+      db.prepare('DELETE FROM departments WHERE id IN (?, ?)').run(deptAId, deptBId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('keeps public/assets free of internal md, mp4, and html files and preserves the Mitel PDF manual', () => {
+    const publicAssetsDir = path.join(process.cwd(), 'public', 'assets');
+    const foundForbidden: string[] = [];
+    const walk = (dir: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(md|mp4|html)$/i.test(entry.name)) foundForbidden.push(path.relative(process.cwd(), full));
+      }
+    };
+    walk(publicAssetsDir);
+    expect(foundForbidden).toEqual([]);
+    expect(fs.existsSync(path.join(publicAssetsDir, 'docs', 'SMDR_Options_MIVB.pdf'))).toBe(true);
+  });
+
+  it('does not trust the Origin header when determining HTTPS for cookie security', () => {
+    const plainHttpWithHttpsOrigin = {
+      secure: false,
+      get: (name: string) => {
+        if (name.toLowerCase() === 'origin') return 'https://attacker.example';
+        return undefined;
+      },
+    } as unknown as express.Request;
+    expect(isHttpsRequest(plainHttpWithHttpsOrigin)).toBe(false);
+
+    const proxiedHttps = {
+      secure: false,
+      get: (name: string) => (name.toLowerCase() === 'x-forwarded-proto' ? 'https' : undefined),
+    } as unknown as express.Request;
+    expect(isHttpsRequest(proxiedHttps)).toBe(true);
   });
 });
 

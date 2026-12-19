@@ -1,6 +1,6 @@
 import { Menu, Moon, Sun } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AppSidebar } from './components/AppSidebar.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
@@ -13,6 +13,8 @@ import { useReducedMotion } from './hooks/useReducedMotion.ts';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import {
   findCategoryForModule,
+  getModuleFromPath,
+  getPathForModule,
   getVisibleNavCategories,
   isNavModuleAllowedForRole,
   NAV_ITEMS,
@@ -28,15 +30,48 @@ import {
   saveStoredColorMode,
 } from './lib/theme.ts';
 import type { CallFilterPreset, SessionUser, UiThemeSettings } from './types/smdr.ts';
-import { AccountingTariffsView } from './views/AccountingTariffsView.tsx';
-import { AdminLinuxView } from './views/AdminLinuxView.tsx';
-import { AuditLogsView } from './views/AuditLogsView.tsx';
-import { CallRecordsView } from './views/CallRecordsView.tsx';
-import { DashboardView } from './views/DashboardView.tsx';
-import { HelpView } from './views/HelpView.tsx';
-import { PbxOrganizationView } from './views/PbxOrganizationView.tsx';
-import { ReportsAlertsView } from './views/ReportsAlertsView.tsx';
-import { SmdrInspectorView } from './views/SmdrInspectorView.tsx';
+
+const AccountingTariffsView = lazy(() =>
+  import('./views/AccountingTariffsView.tsx').then((m) => ({ default: m.AccountingTariffsView }))
+);
+const AdminLinuxView = lazy(() =>
+  import('./views/AdminLinuxView.tsx').then((m) => ({ default: m.AdminLinuxView }))
+);
+const AuditLogsView = lazy(() =>
+  import('./views/AuditLogsView.tsx').then((m) => ({ default: m.AuditLogsView }))
+);
+const CallRecordsView = lazy(() =>
+  import('./views/CallRecordsView.tsx').then((m) => ({ default: m.CallRecordsView }))
+);
+const DashboardView = lazy(() =>
+  import('./views/DashboardView.tsx').then((m) => ({ default: m.DashboardView }))
+);
+const HelpView = lazy(() =>
+  import('./views/HelpView.tsx').then((m) => ({ default: m.HelpView }))
+);
+const PbxOrganizationView = lazy(() =>
+  import('./views/PbxOrganizationView.tsx').then((m) => ({ default: m.PbxOrganizationView }))
+);
+const ReportsAlertsView = lazy(() =>
+  import('./views/ReportsAlertsView.tsx').then((m) => ({ default: m.ReportsAlertsView }))
+);
+const SmdrInspectorView = lazy(() =>
+  import('./views/SmdrInspectorView.tsx').then((m) => ({ default: m.SmdrInspectorView }))
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="space-y-4 animate-pulse" aria-live="polite" aria-busy="true">
+      <div className="h-8 w-56 rounded-[12px] bg-slate-400/20 dark:bg-slate-600/25" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="h-28 rounded-[18px] bg-slate-400/15 dark:bg-slate-600/20" />
+        <div className="h-28 rounded-[18px] bg-slate-400/15 dark:bg-slate-600/20" />
+        <div className="h-28 rounded-[18px] bg-slate-400/15 dark:bg-slate-600/20" />
+      </div>
+      <div className="h-72 rounded-[18px] bg-slate-400/15 dark:bg-slate-600/20" />
+    </div>
+  );
+}
 
 export type { NavModuleId } from './lib/navigation.ts';
 
@@ -95,6 +130,55 @@ function readStoredExpandedCategories(initialActiveTab: NavModuleId): Record<Nav
   return next;
 }
 
+function readInitialRoute(): { tab: NavModuleId; notFound: boolean; siteId: string | null; callPreset: CallFilterPreset | null } {
+  if (typeof window === 'undefined') {
+    return { tab: 'dashboard', notFound: false, siteId: null, callPreset: null };
+  }
+  const pathname = window.location.pathname;
+  const params = new URLSearchParams(window.location.search);
+  const rawSite = params.get('siteId');
+  const siteId = rawSite && (rawSite === 'all' || /^\d+$/.test(rawSite)) ? rawSite : null;
+
+  const matched = getModuleFromPath(pathname);
+  if (matched === null) {
+    return { tab: 'dashboard', notFound: true, siteId, callPreset: null };
+  }
+
+  let callPreset: CallFilterPreset | null = null;
+  if (matched === 'calls') {
+    const direction = params.get('direction') || undefined;
+    const startDate = params.get('startDate') || undefined;
+    const endDate = params.get('endDate') || undefined;
+    const search = params.get('search') || undefined;
+    if (direction || startDate || endDate || search) {
+      callPreset = { direction, startDate, endDate, search };
+    }
+  }
+
+  // Only fall back to sessionStorage when at root with no query string
+  if (matched === 'dashboard' && !window.location.search) {
+    return { tab: readStoredTab(), notFound: false, siteId, callPreset };
+  }
+
+  return { tab: matched, notFound: false, siteId, callPreset };
+}
+
+function buildRouteUrl(moduleId: NavModuleId, siteFilter: string, callPreset: CallFilterPreset | null): string {
+  const path = getPathForModule(moduleId);
+  const params = new URLSearchParams();
+  if (siteFilter && siteFilter !== 'all') {
+    params.set('siteId', siteFilter);
+  }
+  if (moduleId === 'calls' && callPreset) {
+    if (callPreset.direction) params.set('direction', callPreset.direction);
+    if (callPreset.startDate) params.set('startDate', callPreset.startDate);
+    if (callPreset.endDate) params.set('endDate', callPreset.endDate);
+    if (callPreset.search) params.set('search', callPreset.search);
+  }
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
 function readStoredSiteFilter(): string {
   try {
     const saved = window.sessionStorage.getItem(SITE_FILTER_STORAGE_KEY);
@@ -122,15 +206,17 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sessionRestoring, setSessionRestoring] = useState(true);
   const [sessionNotice, setSessionNotice] = useState('');
-  const [activeTab, setActiveTab] = useState<NavModuleId>(() => readStoredTab());
-  const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(null);
+  const [initialRoute] = useState(() => readInitialRoute());
+  const [activeTab, setActiveTab] = useState<NavModuleId>(initialRoute.tab);
+  const [routeNotFound, setRouteNotFound] = useState<boolean>(initialRoute.notFound);
+  const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(initialRoute.callPreset);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
     durationSec?: number;
     tariffPlanId?: number;
     direction?: string;
   } | null>(null);
-  const [siteFilter, setSiteFilter] = useState<string>(() => readStoredSiteFilter());
+  const [siteFilter, setSiteFilter] = useState<string>(() => initialRoute.siteId ?? readStoredSiteFilter());
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
   const [openAlertsCount, setOpenAlertsCount] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
@@ -164,10 +250,27 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
-    if (!isNavModuleAllowedForRole(activeTab, user.role)) {
+    if (!routeNotFound && !isNavModuleAllowedForRole(activeTab, user.role)) {
       setActiveTab('dashboard');
+      window.history.replaceState(null, '', buildRouteUrl('dashboard', siteFilter, null));
     }
-  }, [user, activeTab]);
+  }, [user, activeTab, routeNotFound, siteFilter]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readInitialRoute();
+      setRouteNotFound(next.notFound);
+      setActiveTab(next.tab);
+      if (next.siteId !== null) {
+        setSiteFilter(next.siteId);
+      } else {
+        setSiteFilter('all');
+      }
+      setCallFilterPreset(next.callPreset);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useEffect(() => {
     if (prevActiveTabRef.current !== activeTab) {
@@ -282,7 +385,14 @@ export default function App() {
     } catch {
       // Ignore storage access errors
     }
-  }, [user, activeTab, siteFilter]);
+    if (!routeNotFound) {
+      const desiredUrl = buildRouteUrl(activeTab, siteFilter, callFilterPreset);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (desiredUrl !== currentUrl) {
+        window.history.replaceState(null, '', desiredUrl);
+      }
+    }
+  }, [user, activeTab, siteFilter, callFilterPreset, routeNotFound]);
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
@@ -317,10 +427,16 @@ export default function App() {
   }, [refreshOpenAlerts, activeTab]);
 
   function navigateToModule(target: NavModuleId, preset?: CallFilterPreset) {
+    const nextPreset = target === 'calls' ? preset ?? null : null;
     if (target === 'calls') {
-      setCallFilterPreset(preset ?? null);
+      setCallFilterPreset(nextPreset);
     }
+    setRouteNotFound(false);
     setActiveTab(target);
+    const nextUrl = buildRouteUrl(target, siteFilter, nextPreset);
+    if (nextUrl !== `${window.location.pathname}${window.location.search}`) {
+      window.history.pushState(null, '', nextUrl);
+    }
   }
 
   async function toggleColorMode() {
@@ -408,10 +524,7 @@ export default function App() {
   }
 
   function handleSidebarSelectModule(moduleId: NavModuleId, closeMobile: boolean) {
-    if (moduleId === 'calls') {
-      setCallFilterPreset(null);
-    }
-    setActiveTab(moduleId);
+    navigateToModule(moduleId, undefined);
     if (closeMobile) {
       setMobileNavOpen(false);
     }
@@ -438,6 +551,9 @@ export default function App() {
         }
         className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex md:p-3 md:gap-3"
       >
+        <a href="#main-content" className="skip-link">
+          Skip to main content
+        </a>
         {/* Desktop & Tablet Floating Collapsible Frosted Glass Sidebar */}
         <motion.aside
           data-app-sidebar="desktop"
@@ -523,12 +639,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="md:hidden p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-white/10 shrink-0"
+              className="md:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-white/10 shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <span className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
+            <span className="hidden sm:inline font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
               {authStatus.enterpriseName}
             </span>
             {activeCategory && (
@@ -541,11 +657,11 @@ export default function App() {
                 </span>
               </>
             )}
-            <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">
+            <span aria-hidden="true" className="hidden sm:inline text-slate-400 dark:text-slate-500">
               /
             </span>
-            <span className="truncate font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-              {activeNav.label}
+            <span className="truncate font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap text-sm sm:text-xs">
+              {routeNotFound ? 'Page not found' : activeNav.label}
             </span>
           </div>
 
@@ -566,7 +682,7 @@ export default function App() {
 
             <button
               onClick={toggleColorMode}
-              className="glass-btn-secondary p-2 rounded-[11px] shrink-0"
+              className="glass-btn-secondary min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-2 rounded-[11px] shrink-0"
               aria-label="Toggle color theme"
               title={darkMode ? 'Switch to Light Glass' : 'Switch to Dark Glass'}
             >
@@ -576,11 +692,29 @@ export default function App() {
           </motion.header>
 
           <main
-            className={`flex-1 p-4 md:px-1 md:py-1 max-w-[1680px] w-full mx-auto ${
+            id="main-content"
+            tabIndex={-1}
+            className={`flex-1 p-4 md:px-1 md:py-1 max-w-[1680px] w-full mx-auto outline-none ${
               isEnteringDashboard && !reducedMotion ? 'dashboard-stagger-enter' : ''
             }`}
           >
-            <div key={activeTab} className="ui-view-enter">
+            <div key={routeNotFound ? '404' : activeTab} className="ui-view-enter">
+              {routeNotFound ? (
+                <div className="glass-panel rounded-[18px] p-8 max-w-lg mx-auto mt-8 text-center space-y-4">
+                  <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Page not found</h1>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    The requested route does not exist in SMDR Insight. Return to the dashboard to continue.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigateToModule('dashboard')}
+                    className="glass-btn-primary px-4 py-2 rounded-[11px] text-xs font-semibold"
+                  >
+                    Back to Dashboard
+                  </button>
+                </div>
+              ) : (
+                <Suspense fallback={<ViewLoadingFallback />}>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   siteFilter={siteFilter}
@@ -668,7 +802,7 @@ export default function App() {
                   userRole={user.role}
                   onThemeChange={updateThemeState}
                   onDatabaseRestored={handleDatabaseRestored}
-                  onOpenAuditLogs={() => setActiveTab('audit')}
+                  onOpenAuditLogs={() => navigateToModule('audit')}
                 />
               )}
               {activeTab === 'help' && (
@@ -676,6 +810,8 @@ export default function App() {
                   userRole={user.role}
                   onNavigate={(target) => navigateToModule(target)}
                 />
+              )}
+                </Suspense>
               )}
             </div>
           </main>

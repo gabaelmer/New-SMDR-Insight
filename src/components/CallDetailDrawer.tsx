@@ -117,6 +117,9 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const [errorMsg, setErrorMsg] = useState('');
   const [highlightField, setHighlightField] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!callId) {
@@ -149,11 +152,39 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
 
   useEffect(() => {
     if (!callId) return;
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusTimer = window.setTimeout(() => {
+      closeBtnRef.current?.focus();
+    }, 0);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && drawerRef.current) {
+        const focusables = drawerRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !drawerRef.current.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !drawerRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      returnFocusRef.current?.focus?.();
+    };
   }, [callId, onClose]);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -220,10 +251,16 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl glass-drawer h-full flex flex-col ui-drawer-enter">
+      <div
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`call-detail-title-${callId}`}
+        className="w-full max-w-3xl glass-drawer h-full flex flex-col ui-drawer-enter"
+      >
         <div className="px-6 py-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h2 id={`call-detail-title-${callId}`} className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Call Record #{callId}
             </h2>
             {data && (
@@ -233,8 +270,10 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
             )}
           </div>
           <button
+            ref={closeBtnRef}
+            type="button"
             onClick={onClose}
-            className="glass-btn-secondary p-2"
+            className="glass-btn-secondary p-2 min-w-[40px] min-h-[40px] flex items-center justify-center"
             aria-label="Close detail"
           >
             <X className="w-4 h-4" />

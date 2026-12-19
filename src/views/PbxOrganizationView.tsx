@@ -1546,6 +1546,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Site Name</label>
           <input
             type="text"
+            aria-label="New site name"
             required
             placeholder="e.g. Makati Satellite Office"
             value={siteForm.name}
@@ -1557,6 +1558,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Site Code</label>
           <input
             type="text"
+            aria-label="New site code"
             required
             placeholder="e.g. MKT-SAT"
             value={siteForm.siteCode}
@@ -1567,6 +1569,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         <div>
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Home Area Code</label>
           <select
+            aria-label="New site home area code"
             value={siteForm.homeAreaCode}
             onChange={(e) => setSiteForm({ ...siteForm, homeAreaCode: e.target.value })}
             className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -1582,6 +1585,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
           <input
             type="text"
+            aria-label="New site timezone"
             required
             value={siteForm.timezone}
             onChange={(e) => setSiteForm({ ...siteForm, timezone: e.target.value })}
@@ -1619,6 +1623,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Site Name</label>
           <input
             type="text"
+            aria-label="Edit site name"
             required
             value={editSiteForm.name}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, name: e.target.value })}
@@ -1629,6 +1634,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Site Code</label>
           <input
             type="text"
+            aria-label="Edit site code"
             required
             value={editSiteForm.siteCode}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, siteCode: e.target.value.toUpperCase() })}
@@ -1638,6 +1644,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         <div>
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Home Area Code (PH NTC)</label>
           <select
+            aria-label="Edit site home area code"
             value={editSiteForm.homeAreaCode}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, homeAreaCode: e.target.value })}
             className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -1653,6 +1660,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           <label className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
           <input
             type="text"
+            aria-label="Edit site timezone"
             required
             value={editSiteForm.timezone}
             onChange={(e) => setEditSiteForm({ ...editSiteForm, timezone: e.target.value })}
@@ -2240,6 +2248,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                             type="button"
                             role="switch"
                             aria-checked={pbxForm.collectionEnabled}
+                            aria-label={`Enable SMDR collection for ${selectedPbx.name}`}
                             disabled={!canManageInfra}
                             onClick={() =>
                               setPbxForm((prev) => ({ ...prev, collectionEnabled: !prev.collectionEnabled }))
@@ -2515,7 +2524,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         </div>
       ) : (
         <div className="space-y-5">
-          <div className="glass-seg" role="tablist" aria-label="Organization workspace tabs">
+          <div className="glass-seg overflow-x-auto flex-nowrap max-w-full" role="tablist" aria-label="Organization workspace tabs">
             {(
               [
                 ['structure', 'Structure & Sites'],
@@ -2531,7 +2540,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 role="tab"
                 aria-selected={orgTab === id}
                 onClick={() => setOrgTab(id)}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
                 {label}
               </button>
@@ -2561,6 +2570,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">Company Name</label>
                     <input
                       type="text"
+                      aria-label="Company name"
                       required
                       disabled={!canManageInfra}
                       value={entName}
@@ -2572,6 +2582,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">Currency</label>
                     <input
                       type="text"
+                      aria-label="Enterprise currency"
                       required
                       maxLength={6}
                       disabled={!canManageInfra}
@@ -2584,6 +2595,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
                     <input
                       type="text"
+                      aria-label="Enterprise timezone"
                       required
                       disabled={!canManageInfra}
                       value={entTimezone}
@@ -2748,6 +2760,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       )}
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                         <select
+                          aria-label="Department site"
                           value={deptSiteId}
                           onChange={(e) => setDeptSiteId(e.target.value)}
                           className="glass-input px-2 py-1.5 rounded-[11px]"
@@ -2760,6 +2773,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         </select>
                         <input
                           type="text"
+                          aria-label="Department name"
                           required
                           placeholder="Dept Name"
                           value={deptName}
@@ -2768,6 +2782,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         />
                         <input
                           type="text"
+                          aria-label="Department division"
                           required
                           placeholder="Division"
                           value={deptDivision}
@@ -2776,6 +2791,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         />
                         <input
                           type="text"
+                          aria-label="Department cost center code"
                           placeholder="Cost Center (CC-10)"
                           value={deptCostCenter}
                           onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
@@ -2892,6 +2908,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                       <input
                         type="text"
+                        aria-label="Cost center code"
                         required
                         placeholder="Code (e.g. CC-100)"
                         value={ccForm.code}
@@ -2900,6 +2917,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       />
                       <input
                         type="text"
+                        aria-label="Cost center name"
                         required
                         placeholder="Cost Center Name"
                         value={ccForm.name}
@@ -2907,6 +2925,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"
                       />
                       <select
+                        aria-label="Cost center linked department"
                         value={ccForm.departmentId}
                         onChange={(e) => setCcForm({ ...ccForm, departmentId: e.target.value })}
                         className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
@@ -2957,6 +2976,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 <form onSubmit={handleBulkImport} className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-3 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <select
+                      aria-label="Bulk import target site"
                       value={empSiteId}
                       onChange={(e) => setEmpSiteId(e.target.value)}
                       className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -2968,6 +2988,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       ))}
                     </select>
                     <select
+                      aria-label="Bulk import target PBX controller"
                       value={empPbxId}
                       onChange={(e) => setEmpPbxId(e.target.value)}
                       className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -2980,6 +3001,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </select>
                   </div>
                   <textarea
+                    aria-label="Bulk employee CSV rows"
                     rows={4}
                     required
                     value={bulkRowsText}
@@ -3022,6 +3044,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Employee Code</label>
                       <input
                         type="text"
+                        aria-label="Edit employee code"
                         required
                         value={editEmpForm.employeeCode}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, employeeCode: e.target.value })}
@@ -3032,6 +3055,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Full Name</label>
                       <input
                         type="text"
+                        aria-label="Edit employee full name"
                         required
                         value={editEmpForm.fullName}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, fullName: e.target.value })}
@@ -3042,6 +3066,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Email</label>
                       <input
                         type="email"
+                        aria-label="Edit employee email"
                         value={editEmpForm.email}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, email: e.target.value })}
                         placeholder="Optional"
@@ -3051,6 +3076,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <div>
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Site</label>
                       <select
+                        aria-label="Edit employee site"
                         value={editEmpForm.siteId}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, siteId: e.target.value })}
                         className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3065,6 +3091,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <div>
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Department</label>
                       <select
+                        aria-label="Edit employee department"
                         value={editEmpForm.departmentId}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, departmentId: e.target.value })}
                         className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3080,6 +3107,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <div>
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Cost Center</label>
                       <select
+                        aria-label="Edit employee cost center"
                         value={editEmpForm.costCenterId}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, costCenterId: e.target.value })}
                         className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3095,6 +3123,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <div>
                       <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">PBX Controller</label>
                       <select
+                        aria-label="Edit employee PBX controller"
                         value={editEmpForm.pbxId}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, pbxId: e.target.value })}
                         className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3112,6 +3141,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </label>
                       <input
                         type="text"
+                        aria-label="Edit employee primary extension"
                         value={editEmpForm.extensionNumber}
                         onChange={(e) => setEditEmpForm({ ...editEmpForm, extensionNumber: e.target.value })}
                         placeholder="Unassigned"
@@ -3218,6 +3248,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 >
                   <input
                     type="text"
+                    aria-label="New employee code"
                     required
                     placeholder="Emp Code (EMP-01)"
                     value={empCode}
@@ -3226,6 +3257,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   />
                   <input
                     type="text"
+                    aria-label="New employee full name"
                     required
                     placeholder="Full Name"
                     value={empName}
@@ -3234,12 +3266,14 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   />
                   <input
                     type="email"
+                    aria-label="New employee email"
                     placeholder="Email (optional)"
                     value={empEmail}
                     onChange={(e) => setEmpEmail(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   />
                   <select
+                    aria-label="New employee site"
                     value={empSiteId}
                     onChange={(e) => setEmpSiteId(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -3251,6 +3285,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     ))}
                   </select>
                   <select
+                    aria-label="New employee department"
                     value={empDeptId}
                     onChange={(e) => setEmpDeptId(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -3263,6 +3298,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     ))}
                   </select>
                   <select
+                    aria-label="New employee PBX controller"
                     value={empPbxId}
                     onChange={(e) => setEmpPbxId(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -3275,6 +3311,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   </select>
                   <input
                     type="text"
+                    aria-label="New employee extension number"
                     placeholder="Ext # (e.g. 2015)"
                     value={empExtension}
                     onChange={(e) => setEmpExtension(e.target.value)}
@@ -3329,6 +3366,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div>
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">PBX Controller</label>
                         <select
+                          aria-label="Edit extension PBX controller"
                           value={editExtForm.pbxId}
                           onChange={(e) => setEditExtForm({ ...editExtForm, pbxId: e.target.value })}
                           className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3344,6 +3382,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Extension #</label>
                         <input
                           type="text"
+                          aria-label="Edit extension number"
                           required
                           value={editExtForm.extensionNumber}
                           onChange={(e) => setEditExtForm({ ...editExtForm, extensionNumber: e.target.value })}
@@ -3354,6 +3393,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Label</label>
                         <input
                           type="text"
+                          aria-label="Edit extension label"
                           value={editExtForm.label}
                           onChange={(e) => setEditExtForm({ ...editExtForm, label: e.target.value })}
                           placeholder="Directory label"
@@ -3363,6 +3403,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div>
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Type</label>
                         <select
+                          aria-label="Edit extension type"
                           value={editExtForm.extensionType}
                           onChange={(e) =>
                             setEditExtForm({
@@ -3382,6 +3423,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div>
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Assigned Employee</label>
                         <select
+                          aria-label="Edit extension assigned employee"
                           value={editExtForm.employeeId}
                           onChange={(e) => setEditExtForm({ ...editExtForm, employeeId: e.target.value })}
                           className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3400,6 +3442,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         </label>
                         <input
                           type="date"
+                          aria-label="Edit extension effective date"
                           value={editExtForm.effectiveFrom}
                           onChange={(e) => setEditExtForm({ ...editExtForm, effectiveFrom: e.target.value })}
                           className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
@@ -3575,6 +3618,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   className="p-4 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs"
                 >
                   <select
+                    aria-label="New extension PBX controller"
                     value={newExtPbxId}
                     onChange={(e) => setNewExtPbxId(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -3587,6 +3631,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   </select>
                   <input
                     type="text"
+                    aria-label="New extension number"
                     required
                     placeholder="Extension # (e.g. 2099)"
                     value={newExtNumber}
@@ -3595,12 +3640,14 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   />
                   <input
                     type="text"
+                    aria-label="New extension label"
                     placeholder="Label (e.g. Boardroom A)"
                     value={newExtLabel}
                     onChange={(e) => setNewExtLabel(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   />
                   <select
+                    aria-label="New extension type"
                     value={newExtType}
                     onChange={(e) => setNewExtType(e.target.value as typeof newExtType)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -3633,6 +3680,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   <div>
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">PBX Home Area</label>
                     <select
+                      aria-label="Classifier PBX home area code"
                       value={testHomeArea}
                       onChange={(e) => setTestHomeArea(e.target.value)}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3647,6 +3695,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   <div>
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">Input Digit Source</label>
                     <select
+                      aria-label="Classifier input digit source"
                       value={testDigitMode}
                       onChange={(e) => setTestDigitMode(e.target.value as 'user' | 'smdr')}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -3661,6 +3710,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   <label className="block text-slate-600 dark:text-slate-400 mb-1">Dialed Number</label>
                   <input
                     type="text"
+                    aria-label="Test dialed number"
                     value={testDialed}
                     onChange={(e) => setTestDialed(e.target.value)}
                     className="glass-input w-full px-3 py-2 rounded-[11px] font-mono"
@@ -3714,6 +3764,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   </div>
                   <input
                     type="text"
+                    aria-label="Filter area code directory"
                     value={areaFilter}
                     onChange={(e) => setAreaFilter(e.target.value)}
                     placeholder="Filter code, province, region..."
@@ -3759,6 +3810,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   >
                     <input
                       type="text"
+                      aria-label="New area code"
                       required
                       placeholder="038"
                       value={newAreaCode}
@@ -3767,6 +3819,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     />
                     <input
                       type="text"
+                      aria-label="New area name"
                       required
                       placeholder="Bohol"
                       value={newAreaName}
@@ -3775,6 +3828,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     />
                     <input
                       type="number"
+                      aria-label="Subscriber digit length"
                       min={5}
                       max={9}
                       value={newAreaLen}
@@ -3875,6 +3929,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div>
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">PBX Controller</label>
                         <select
+                          aria-label="Trunk group PBX controller"
                           required
                           value={tgForm.pbxId}
                           onChange={(e) => setTgForm({ ...tgForm, pbxId: e.target.value })}
@@ -3891,6 +3946,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">Group Code</label>
                         <input
                           type="text"
+                          aria-label="Trunk group code"
                           required
                           placeholder="e.g. TG1 or SIP1"
                           value={tgForm.groupCode}
@@ -3902,6 +3958,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">Trunk Group Name</label>
                         <input
                           type="text"
+                          aria-label="Trunk group name"
                           required
                           placeholder="e.g. Primary SIP Trunk (Carrier SBC)"
                           value={tgForm.name}
@@ -3912,6 +3969,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div>
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">Trunk Classification</label>
                         <select
+                          aria-label="Trunk classification"
                           value={tgForm.trunkType}
                           onChange={(e) => {
                             const nextType = e.target.value as 'public' | 'private';
@@ -3933,6 +3991,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div>
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">Signaling / Transport</label>
                         <select
+                          aria-label="Trunk signaling transport"
                           value={tgForm.transport}
                           onChange={(e) =>
                             setTgForm({ ...tgForm, transport: e.target.value as 'UDP' | 'TCP' | 'TLS' | 'PRI' })
@@ -3949,6 +4008,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">SIP Proxy / SBC Endpoint</label>
                         <input
                           type="text"
+                          aria-label="SIP proxy or SBC endpoint"
                           placeholder="e.g. 10.20.1.10:5060 or sbc.carrier.ph"
                           value={tgForm.sipHost}
                           onChange={(e) => setTgForm({ ...tgForm, sipHost: e.target.value })}
@@ -3959,6 +4019,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">Pilot / Main DID</label>
                         <input
                           type="text"
+                          aria-label="Pilot or main DID"
                           placeholder="e.g. 0288102000"
                           value={tgForm.pilotDid}
                           onChange={(e) => setTgForm({ ...tgForm, pilotDid: e.target.value })}
@@ -3969,6 +4030,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">SIP Channels</label>
                         <input
                           type="number"
+                          aria-label="SIP channel count"
                           min={0}
                           max={5000}
                           value={tgForm.channelCount}
@@ -3979,6 +4041,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div>
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan</label>
                         <select
+                          aria-label="Trunk group tariff plan"
                           disabled={tgForm.trunkType === 'private'}
                           value={tgForm.trunkType === 'private' ? '' : tgForm.tariffPlanId}
                           onChange={(e) => setTgForm({ ...tgForm, tariffPlanId: e.target.value })}
@@ -4001,6 +4064,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <label className="block text-slate-600 dark:text-slate-400 mb-1">Route / ARS Notes (Optional)</label>
                         <input
                           type="text"
+                          aria-label="Route or ARS notes"
                           placeholder="e.g. ARS Route 1 — Outbound NDD/IDD via Carrier SBC"
                           value={tgForm.notes}
                           onChange={(e) => setTgForm({ ...tgForm, notes: e.target.value })}
@@ -4085,6 +4149,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 <span className="text-slate-500 dark:text-slate-400">Zero-Rated Tie Trunk</span>
                               ) : canAssignTariffs ? (
                                 <select
+                                  aria-label={`Assign tariff plan for trunk group ${tg.group_code}`}
                                   value={tg.tariff_plan_id ?? ''}
                                   onChange={(e) =>
                                     handleAssignTrunkPlan(tg.id, e.target.value ? Number(e.target.value) : null)
@@ -4319,6 +4384,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                         <select
+                          aria-label="Trunk ID PBX controller"
                           required
                           value={trunkForm.pbxId}
                           onChange={(e) => {
@@ -4340,6 +4406,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         </select>
                         <input
                           type="text"
+                          aria-label="Trunk identifier"
                           required
                           placeholder="Trunk ID (e.g. T004)"
                           value={trunkForm.trunkIdentifier}
@@ -4349,6 +4416,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           className="glass-input sm:col-span-2 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
                         />
                         <select
+                          aria-label="Mapped trunk group"
                           value={trunkForm.trunkGroupId}
                           onChange={(e) => setTrunkForm({ ...trunkForm, trunkGroupId: e.target.value })}
                           className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
@@ -4364,6 +4432,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         </select>
                         <input
                           type="text"
+                          aria-label="Trunk description"
                           placeholder="Description (e.g. Carrier SIP Ch 3)"
                           value={trunkForm.description}
                           onChange={(e) => setTrunkForm({ ...trunkForm, description: e.target.value })}
@@ -4548,6 +4617,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                         <input
                           type="text"
+                          aria-label="Account code"
                           required
                           placeholder="Code (e.g. 4001)"
                           value={acForm.code}
@@ -4556,6 +4626,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         />
                         <input
                           type="text"
+                          aria-label="Account code description"
                           required
                           placeholder="Project / Client Description"
                           value={acForm.description}
@@ -4563,6 +4634,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           className="glass-input sm:col-span-5 px-2.5 py-1.5 rounded-[11px]"
                         />
                         <select
+                          aria-label="Account code cost center"
                           value={acForm.costCenterId}
                           onChange={(e) => setAcForm({ ...acForm, costCenterId: e.target.value })}
                           className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"

@@ -279,15 +279,15 @@ export function TouchscreenDisplay({
                 <span className="w-1.5 h-1.5 rounded-full border border-slate-400" />
                 <span className="w-1.5 h-1.5 rounded-full border border-slate-400" />
               </div>
-              <div className="flex gap-1.5" role="group" aria-label="Phone softkeys">
+              <div className="flex gap-1.5" aria-hidden="true">
                 {softkeys.map((key) => (
                   <button
                     key={key.label === 'Hide' ? 'Show' : key.label}
                     type="button"
+                    tabIndex={-1}
                     onClick={key.run}
                     disabled={key.disabled}
-                    aria-pressed={key.label === 'Sound' ? soundEnabled : undefined}
-                    className="flex-1 min-w-0 h-9 rounded-[4px] border border-slate-400/40 bg-slate-100 dark:bg-white/10 text-[11px] font-bold text-[#1B3566] dark:text-slate-100 cursor-pointer active:translate-y-px active:bg-slate-300 dark:active:bg-white/25 hover:bg-slate-200 dark:hover:bg-white/15 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] whitespace-nowrap"
+                    className="flex-1 min-w-0 h-9 rounded-[4px] border border-slate-400/40 bg-slate-100 dark:bg-white/10 text-[11px] font-bold text-[#1B3566] dark:text-slate-100 cursor-pointer active:translate-y-px active:bg-slate-300 dark:active:bg-white/25 hover:bg-slate-200 dark:hover:bg-white/15 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                   >
                     {key.label}
                   </button>

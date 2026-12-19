@@ -1,7 +1,10 @@
 import {
   Activity,
   AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   Pause,
   Play,
@@ -235,11 +238,13 @@ export function DashboardView({
   const [monthlyMetric, setMonthlyMetric] = useState<'extensions' | 'charge'>('extensions');
   const [livePolling, setLivePolling] = useState(false);
   const [feedExpanded, setFeedExpanded] = useState(false);
+  const [simMenuOpen, setSimMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [simRunning, setSimRunning] = useState(false);
   const [simNotice, setSimNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const loadSeqRef = useRef(0);
+  const simMenuRef = useRef<HTMLDivElement | null>(null);
 
   const loadDashboard = useCallback(
     async (silent = false) => {
@@ -279,6 +284,17 @@ export function DashboardView({
     }, 5000);
     return () => window.clearInterval(timer);
   }, [livePolling, loadDashboard]);
+
+  useEffect(() => {
+    if (!simMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (simMenuRef.current && !simMenuRef.current.contains(e.target as Node)) {
+        setSimMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [simMenuOpen]);
 
   const burstRefreshTimerRef = useRef<number | null>(null);
   const dashboardMountedRef = useRef(true);
@@ -562,7 +578,7 @@ export function DashboardView({
           </div>`;
       },
     },
-    grid: { top: 20, right: 64, bottom: 16, left: 102 },
+    grid: { top: 10, right: 64, bottom: 12, left: 8, containLabel: true },
     xAxis: {
       type: 'value' as const,
       splitLine: { lineStyle: { color: tokens.gridLine } },
@@ -570,10 +586,15 @@ export function DashboardView({
     },
     yAxis: {
       type: 'category' as const,
-      data: deptOrdered.map((d) => (d.name.length > 14 ? `${d.name.slice(0, 13)}…` : d.name)),
+      data: deptOrdered.map((d) => d.name),
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: tokens.textPrimary, fontSize: 11 },
+      axisLabel: {
+        color: tokens.textPrimary,
+        fontSize: 11,
+        width: 112,
+        overflow: 'truncate' as const,
+      },
     },
     series: [
       {
@@ -607,15 +628,9 @@ export function DashboardView({
           deptTargetPhp > 0
             ? {
                 symbol: ['none', 'none'],
-                label: {
-                  formatter: deptTargetLabel,
-                  position: 'insideEndTop' as const,
-                  color: tokens.textSecondary,
-                  fontSize: 10,
-                  fontFamily: 'JetBrains Mono',
-                },
-                lineStyle: { color: tokens.textMuted, type: 'dashed' as const, width: 1.2 },
-                data: [{ xAxis: deptTargetPhp }],
+                label: { show: false },
+                lineStyle: { color: tokens.textMuted, type: 'dashed' as const, width: 1.4 },
+                data: [{ xAxis: deptTargetPhp, name: deptTargetLabel }],
               }
             : undefined,
         data: deptOrdered.map((d) => (deptMetricUsesCharge ? Number((d.chargeCentavos / 100).toFixed(2)) : d.calls)),
@@ -632,12 +647,14 @@ export function DashboardView({
     avgCostCentavos: [],
     chargeCentavos: [],
   };
-  const answeredDelta = formatSignedDelta(data.keyMetrics?.answeredDeltaPct);
-  const asrDelta = formatSignedDelta(data.keyMetrics?.asrDeltaPct, ' pts');
-  const avgCostDelta = formatSignedDelta(data.keyMetrics?.avgCostDeltaPct);
-  const heroDelta = formatSignedDelta(
-    heroMetric === 'charge' ? data.keyMetrics?.chargeDeltaPct : data.keyMetrics?.callsDeltaPct
-  );
+  const hasEnoughTrendSample = totalCalls >= 20;
+  const lowSampleHint = `Not enough data to compare halves (${totalCalls} ${totalCalls === 1 ? 'call' : 'calls'} in window; minimum 20 recommended).`;
+  const answeredDelta = hasEnoughTrendSample ? formatSignedDelta(data.keyMetrics?.answeredDeltaPct) : null;
+  const asrDelta = hasEnoughTrendSample ? formatSignedDelta(data.keyMetrics?.asrDeltaPct, ' pts') : null;
+  const avgCostDelta = hasEnoughTrendSample ? formatSignedDelta(data.keyMetrics?.avgCostDeltaPct) : null;
+  const heroDelta = hasEnoughTrendSample
+    ? formatSignedDelta(heroMetric === 'charge' ? data.keyMetrics?.chargeDeltaPct : data.keyMetrics?.callsDeltaPct)
+    : null;
 
   // 6. Collector & Rating Health Speedometer Gauge
   const health = data.health ?? {
@@ -912,23 +929,53 @@ export function DashboardView({
           </button>
 
           {canRunSimulator && (
-            <>
+            <div className="relative" ref={simMenuRef}>
               <button
-                onClick={() => handleSimulatorBurst(false)}
+                type="button"
+                aria-expanded={simMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setSimMenuOpen((v) => !v)}
                 disabled={simRunning}
-                className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-60"
+                className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <Play className="w-3.5 h-3.5" />
-                <span>Stream Live SMDR Burst</span>
+                <span>Advanced</span>
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
-              <button
-                onClick={() => handleSimulatorBurst(true)}
-                disabled={simRunning}
-                className="glass-btn-secondary px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-60"
-              >
-                Test Fragmented TCP
-              </button>
-            </>
+              {simMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Simulator tools"
+                  className="absolute right-0 mt-1.5 w-56 glass-panel p-1.5 z-30 shadow-lg space-y-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={simRunning}
+                    onClick={() => {
+                      setSimMenuOpen(false);
+                      void handleSimulatorBurst(false);
+                    }}
+                    className="w-full text-left flex items-center gap-2 px-3 py-2 rounded-[9px] text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-[var(--glass-hover)] disabled:opacity-60"
+                  >
+                    <Play className="w-3.5 h-3.5 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+                    <span>Stream Live SMDR Burst</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={simRunning}
+                    onClick={() => {
+                      setSimMenuOpen(false);
+                      void handleSimulatorBurst(true);
+                    }}
+                    className="w-full text-left flex items-center gap-2 px-3 py-2 rounded-[9px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-[var(--glass-hover)] disabled:opacity-60"
+                  >
+                    <Server className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Test Fragmented TCP</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -945,13 +992,13 @@ export function DashboardView({
         </div>
       )}
 
-      {/* ROW 1: Hero Trend Chart + Twin Interactive Donuts (Matches Video Top Tier) */}
+      {/* ROW 1: Hero Trend Chart + Twin Interactive Donuts */}
       <div className="grid grid-cols-1 md:grid-cols-6 xl:grid-cols-12 gap-4">
         {/* Hero Trend: Revenue / Call Volume + Moving Baseline */}
-        <section className="md:col-span-6 xl:col-span-6 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 md:col-span-6 xl:col-span-6 glass-panel p-5 flex flex-col justify-between">
           <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
-            <div>
-              <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
                   {heroMetric === 'charge' ? 'Subscriber Charge' : 'Correlated Call Volume'}
                 </span>
@@ -968,15 +1015,30 @@ export function DashboardView({
                 <span className="text-3xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-slate-100">
                   {heroMetric === 'charge' ? formatPhp(totalChargeCentavos) : totalCalls.toLocaleString()}
                 </span>
-                {heroDelta && (
+                {heroDelta ? (
                   <span
-                    className={`text-xs font-mono font-semibold tabular-nums ${
-                      heroDelta.startsWith('+')
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
+                    title={`Comparing window halves across ${totalCalls.toLocaleString()} calls`}
+                    className={`text-xs font-mono font-semibold tabular-nums inline-flex items-center gap-0.5 ${
+                      heroMetric === 'charge'
+                        ? 'text-slate-600 dark:text-slate-300'
+                        : heroDelta.startsWith('+')
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
                     }`}
                   >
+                    {heroDelta.startsWith('+') ? (
+                      <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ArrowDownRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    )}
                     {heroDelta} vs prior half
+                  </span>
+                ) : (
+                  <span
+                    title={lowSampleHint}
+                    className="text-xs font-medium text-slate-500 dark:text-slate-400"
+                  >
+                    n/a (low sample)
                   </span>
                 )}
               </div>
@@ -1036,6 +1098,12 @@ export function DashboardView({
               option={heroOption}
               height={196}
               dark={darkMode}
+              ariaLabel={heroMetric === 'charge' ? 'Subscriber charge trend chart' : 'Correlated call volume trend chart'}
+              summaryText={
+                heroMetric === 'charge'
+                  ? `Total ${formatPhp(totalChargeCentavos)} across ${totalCalls.toLocaleString()} calls`
+                  : `Total ${totalCalls.toLocaleString()} calls`
+              }
               onItemClick={(payload) => {
                 if (activeVolumeSeries === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(payload.name)) {
                   onNavigate('calls', { startDate: payload.name, endDate: payload.name });
@@ -1048,7 +1116,7 @@ export function DashboardView({
         </section>
 
         {/* Twin Donut 1: Traffic / Direction Mix */}
-        <section className="md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
           <div className="mb-2">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Traffic Mix</h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">Calls by direction · click to drill</p>
@@ -1057,16 +1125,17 @@ export function DashboardView({
             items={directionDonutItems}
             defaultCenterPrimary={formatCompactCount(totalCalls)}
             defaultCenterSecondary="Total calls"
+            ariaLabel="Traffic mix by call direction"
             dark={darkMode}
             accentHue={accentHue}
-            height={178}
+            height={152}
             emptyText="No calls in scope"
             onSelect={(item) => onNavigate('calls', { direction: item.key, ...activeDateRange })}
           />
         </section>
 
         {/* Twin Donut 2: Charge by Destination */}
-        <section className="md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
           <div className="mb-2">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Charge by Destination</h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -1079,9 +1148,10 @@ export function DashboardView({
               useChargeForDest ? formatCompactPhp(totalChargeCentavos) : formatCompactCount(totalCalls)
             }
             defaultCenterSecondary={useChargeForDest ? 'Billed' : 'Calls'}
+            ariaLabel="Charge share by destination"
             dark={darkMode}
             accentHue={accentHue}
-            height={178}
+            height={152}
             emptyText="No destination charges"
             onSelect={(item) => onNavigate('calls', { destinationType: item.key, ...activeDateRange })}
           />
@@ -1091,18 +1161,24 @@ export function DashboardView({
       {/* ROW 2: Department Spend vs Target + Key Metrics Sparklines + Collector Health Dial */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Card 1: Department Spend Target Bar Chart */}
-        <section className="lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2 mb-1">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Spend by Department</h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Allocation against {data.deptSpendLimitCentavos ? 'spending limit' : 'department average'}
+              <p className="text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                <span>Allocation against {data.deptSpendLimitCentavos ? 'spending limit' : 'average'}</span>
+                {deptTargetPhp > 0 && (
+                  <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="w-3 border-t border-dashed border-slate-500 dark:border-slate-400" aria-hidden="true" />
+                    {deptTargetLabel}
+                  </span>
+                )}
               </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('accounting')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap shrink-0"
             >
               Chargeback
             </button>
@@ -1117,6 +1193,8 @@ export function DashboardView({
               option={deptBarOption}
               height={205}
               dark={darkMode}
+              ariaLabel="Spend by department horizontal bar chart"
+              summaryText={topDepts.map((d) => `${d.name} ${deptMetricUsesCharge ? formatCompactPhp(d.chargeCentavos) : `${d.calls} calls`}`).join(', ')}
               onItemClick={(payload) => {
                 const match = deptOrdered[payload.dataIndex];
                 if (match) {
@@ -1134,7 +1212,7 @@ export function DashboardView({
         </section>
 
         {/* Card 2: Unified Key Metrics + Gradient Sparklines */}
-        <section className="lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2 mb-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Key Metrics</h2>
@@ -1151,13 +1229,15 @@ export function DashboardView({
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 divide-x divide-[var(--glass-line)] flex-1 items-stretch">
-            <div className="pr-1">
+          <div className="grid grid-cols-3 gap-3 divide-x divide-[var(--glass-line)] flex-1 items-stretch min-w-0">
+            <div className="pr-1 min-w-0">
               <SparklineMetricTile
                 label="Answered"
                 value={answeredCalls.toLocaleString()}
-                deltaLabel={answeredDelta ? `${answeredDelta} half/half` : `${totalCalls.toLocaleString()} total`}
+                deltaLabel={answeredDelta ? `${answeredDelta} half/half` : hasEnoughTrendSample ? `${totalCalls.toLocaleString()} total` : 'n/a'}
                 deltaTone={answeredDelta?.startsWith('+') ? 'positive' : answeredDelta?.startsWith('-') ? 'negative' : 'neutral'}
+                deltaDirection={answeredDelta ? (answeredDelta.startsWith('+') ? 'up' : 'down') : undefined}
+                deltaTitle={hasEnoughTrendSample ? `${answeredCalls} answered of ${totalCalls} calls` : lowSampleHint}
                 series={spark.answered}
                 labels={spark.labels}
                 color={tokens.palette[0]}
@@ -1165,12 +1245,14 @@ export function DashboardView({
               />
             </div>
 
-            <div className="pl-3 pr-1">
+            <div className="pl-3 pr-1 min-w-0">
               <SparklineMetricTile
                 label="Answer Rate"
                 value={`${asrPct.toFixed(1)}%`}
-                deltaLabel={asrDelta ? `${asrDelta} vs prior` : `${data.kpis.unansweredCalls} missed`}
+                deltaLabel={asrDelta ? `${asrDelta} vs prior` : hasEnoughTrendSample ? `${data.kpis.unansweredCalls} missed` : 'n/a'}
                 deltaTone={asrDelta?.startsWith('+') ? 'positive' : asrDelta?.startsWith('-') ? 'negative' : 'neutral'}
+                deltaDirection={asrDelta ? (asrDelta.startsWith('+') ? 'up' : 'down') : undefined}
+                deltaTitle={hasEnoughTrendSample ? `${data.kpis.unansweredCalls} unanswered of ${totalCalls} calls` : lowSampleHint}
                 series={spark.asr}
                 labels={spark.labels}
                 color={tokens.palette[1]}
@@ -1178,12 +1260,14 @@ export function DashboardView({
               />
             </div>
 
-            <div className="pl-3">
+            <div className="pl-3 min-w-0">
               <SparklineMetricTile
                 label="Avg Call Cost"
                 value={formatPhp(avgCallCostCentavos)}
-                deltaLabel={avgCostDelta ? `${avgCostDelta} vs prior` : `Avg ${formatDuration(data.kpis.avgDurationSec ?? 0)}`}
+                deltaLabel={avgCostDelta ? `${avgCostDelta} vs prior` : hasEnoughTrendSample ? `Avg ${formatDuration(data.kpis.avgDurationSec ?? 0)}` : 'n/a'}
                 deltaTone={avgCostDelta?.startsWith('-') ? 'positive' : avgCostDelta?.startsWith('+') ? 'negative' : 'neutral'}
+                deltaDirection={avgCostDelta ? (avgCostDelta.startsWith('+') ? 'up' : 'down') : undefined}
+                deltaTitle={hasEnoughTrendSample ? `Lower average cost is highlighted green` : lowSampleHint}
                 series={spark.avgCostCentavos}
                 labels={spark.labels}
                 color={tokens.palette[2]}
@@ -1192,14 +1276,14 @@ export function DashboardView({
             </div>
           </div>
 
-          <div className="mt-3 pt-2.5 border-t border-[var(--glass-line)] flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-            <span>Avg Talk: {formatDuration(data.kpis.totalCalls > 0 ? Math.round(data.kpis.totalDurationSec / data.kpis.totalCalls) : 0)}</span>
-            <span>Margin: {formatPhp(data.kpis.subscriberChargeCentavos - data.kpis.baseCostCentavos)}</span>
+          <div className="mt-3 pt-2.5 border-t border-[var(--glass-line)] flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+            <span className="truncate">Avg Talk: {formatDuration(data.kpis.totalCalls > 0 ? Math.round(data.kpis.totalDurationSec / data.kpis.totalCalls) : 0)}</span>
+            <span className="truncate">Margin: {formatPhp(data.kpis.subscriberChargeCentavos - data.kpis.baseCostCentavos)}</span>
           </div>
         </section>
 
         {/* Card 3: Collector & Rating Health Dial */}
-        <section className="lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 lg:col-span-4 glass-panel p-5 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2 mb-1">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Collector &amp; Rating Health</h2>
@@ -1208,7 +1292,7 @@ export function DashboardView({
               </p>
             </div>
             <span
-              className={`text-xs font-semibold inline-flex items-center gap-1 ${
+              className={`text-xs font-semibold inline-flex items-center gap-1 shrink-0 ${
                 health.scorePct >= 85
                   ? 'text-emerald-700 dark:text-emerald-400'
                   : health.scorePct >= 60
@@ -1224,8 +1308,14 @@ export function DashboardView({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-[155px_minmax(0,1fr)] items-center gap-3">
-            <EChartPanel option={healthGaugeOption} height={152} dark={darkMode} />
+          <div className="grid grid-cols-1 sm:grid-cols-[155px_minmax(0,1fr)] items-center gap-3 min-w-0">
+            <EChartPanel
+              option={healthGaugeOption}
+              height={152}
+              dark={darkMode}
+              ariaLabel="Collector and rating health score gauge"
+              summaryText={`${health.scorePct}% (${health.statusLabel}), ${health.connectedCount} of ${health.enabledCount} controllers connected, ${health.parsedPct.toFixed(1)}% parsed`}
+            />
 
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between">
@@ -1297,7 +1387,7 @@ export function DashboardView({
       {/* ROW 3: Grouped Outbound vs Inbound Flow + Monthly Highlighted Trend Columns */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Outbound vs Inbound Comparison */}
-        <section className="lg:col-span-6 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 lg:col-span-6 glass-panel p-5 flex flex-col justify-between">
           <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1337,6 +1427,8 @@ export function DashboardView({
               option={flowOption}
               height={176}
               dark={darkMode}
+              ariaLabel="Outbound versus inbound call traffic chart"
+              summaryText={`${data.kpis.outboundCalls} outbound, ${data.kpis.inboundCalls} inbound, ${asrPct.toFixed(1)}% answer rate`}
               onItemClick={(payload) => {
                 const clickedDay = activeVolumeSeries === 'day' ? daySeries.slice(-10)[payload.dataIndex] : undefined;
                 onNavigate('calls', {
@@ -1349,7 +1441,7 @@ export function DashboardView({
         </section>
 
         {/* Monthly Active Extensions & Spend Trend (Current Bar Highlighted) */}
-        <section className="lg:col-span-6 glass-panel p-5 flex flex-col justify-between">
+        <section className="min-w-0 lg:col-span-6 glass-panel p-5 flex flex-col justify-between">
           <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1407,7 +1499,13 @@ export function DashboardView({
             </div>
           ) : (
             <>
-              <EChartPanel option={monthlyOption} height={150} dark={darkMode} />
+              <EChartPanel
+                option={monthlyOption}
+                height={150}
+                dark={darkMode}
+                ariaLabel={monthlyMetric === 'extensions' ? 'Active extensions by month chart' : 'Monthly chargeback trend chart'}
+                summaryText={`${months.length} months shown${latestMonth ? `, latest ${monthlyMetric === 'extensions' ? `${latestMonth.activeExtensions} extensions` : formatPhp(latestMonth.chargeCentavos)}` : ''}`}
+              />
               <div
                 className="grid gap-1 pt-1 text-center font-mono text-[10px] tabular-nums"
                 style={{ gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))` }}
@@ -1540,7 +1638,7 @@ export function DashboardView({
 
       {/* ROW 5: Controllers + Top Extensions + Trunk Groups Usage */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-4 glass-panel p-5">
+        <section className="min-w-0 lg:col-span-4 glass-panel p-5">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">PBX Collectors</h2>
             <button
@@ -1588,7 +1686,7 @@ export function DashboardView({
           </div>
         </section>
 
-        <section className="lg:col-span-4 glass-panel p-5">
+        <section className="min-w-0 lg:col-span-4 glass-panel p-5">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Top Extensions by Charge</h2>
             <button
@@ -1649,7 +1747,7 @@ export function DashboardView({
           </div>
         </section>
 
-        <section className="lg:col-span-4 glass-panel p-5">
+        <section className="min-w-0 lg:col-span-4 glass-panel p-5">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Trunk Groups Usage</h2>
             <button

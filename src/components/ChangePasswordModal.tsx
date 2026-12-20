@@ -115,7 +115,7 @@ export function ChangePasswordModal({
         <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-[10px] bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
-              <KeyRound className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+              <KeyRound className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--accent-bright)]" />
             </span>
             <div className="min-w-0">
               <h2 id="change-password-title" className="text-sm font-bold text-slate-900 dark:text-slate-100">

@@ -29,7 +29,7 @@ const CATEGORY_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'pbx', label: 'PBX & SMDR' },
   { value: 'organization', label: 'Organization & Trunks' },
   { value: 'reports', label: 'Reports & Schedules' },
-  { value: 'alerts', label: 'Alerts & Rules' },
+  { value: 'alerts', label: 'Alerts & Delivery' },
   { value: 'system', label: 'System & Backups' },
   { value: 'auth', label: 'Sign-In & Setup' },
 ];
@@ -155,7 +155,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Audit Logs</h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Track configuration, billing, user access, and system changes made by other operators and your current session ({currentUsername}).
+            Security &amp; configuration audit log tracking user access, billing, reconciliation, delivery, and system changes across other operators and your current session ({currentUsername}).
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -423,9 +423,25 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
         </div>
       )}
 
-      {/* Audit Event Table */}
+      {/* Security & Configuration Audit Log */}
       <div className="glass-panel overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Security &amp; Configuration Audit Log
+            </h2>
+          </div>
+          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {total.toLocaleString()} event(s)
+          </span>
+        </div>
+        <div
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+          tabIndex={0}
+          role="region"
+          aria-label="Security and configuration audit log table"
+        >
           <table className="w-full text-xs">
             <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>

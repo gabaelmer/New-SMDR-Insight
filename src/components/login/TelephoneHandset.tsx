@@ -43,15 +43,11 @@ export function TelephoneHandset({
             ? '0 10px 22px -6px rgba(190, 18, 60, 0.40), inset 0 1px 0 rgba(255,255,255,0.16)'
             : '0 6px 14px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.12)',
         }}
-        animate={
-          reducedMotion
-            ? undefined
-            : {
-                y: offHook ? -3 : hovered ? -1.5 : 0,
-                x: isError ? [0, -4, 4, -3, 3, 0] : 0,
-              }
-        }
-        transition={{ type: 'spring', stiffness: 320, damping: 22 }}
+        animate={{
+          y: offHook ? -3 : hovered && !reducedMotion ? -1.5 : 0,
+          x: isError && !reducedMotion ? [0, -4, 4, -3, 3, 0] : 0,
+        }}
+        transition={reducedMotion ? { duration: 0 } : { type: 'spring', stiffness: 320, damping: 22 }}
       >
         <div className="flex items-center gap-2.5">
           <span className="flex gap-1" aria-hidden="true">
@@ -85,22 +81,31 @@ export function TelephoneHandset({
       aria-pressed={offHook}
       aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
       className="relative block w-full h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] rounded-[24px] select-none"
-      initial={!reducedMotion ? { y: -14, opacity: 0.4 } : false}
+      style={{ transformOrigin: '45% 75%' }}
+      initial={!reducedMotion ? { opacity: 0.85 } : false}
       animate={
         reducedMotion
-          ? { y: 0, x: 0, rotate: 0, scale: 1, opacity: 1 }
+          ? {
+              y: offHook ? -15 : 0,
+              x: offHook ? -7 : 0,
+              rotate: offHook ? -2.8 : 0,
+              scale: offHook ? 1.022 : 1,
+              opacity: 1,
+            }
           : {
-              y: offHook ? -14 : hovered ? -7 : 0,
-              x: isError ? [0, -4, 4, -3, 3, 0] : offHook ? -6 : 0,
-              rotate: offHook ? -3.2 : hovered ? -1.4 : 0,
-              scale: offHook ? 1.028 : hovered ? 1.015 : 1,
+              y: offHook ? -16 : hovered ? -6 : 0,
+              x: isError ? [0, -4, 4, -3, 3, 0] : offHook ? -8 : hovered ? -3 : 0,
+              rotate: offHook ? -3 : hovered ? -1.2 : 0,
+              scale: offHook ? 1.028 : hovered ? 1.012 : 1,
               opacity: 1,
             }
       }
       transition={
-        isError && shakeTick > 0
-          ? { duration: 0.36, ease: 'easeInOut' }
-          : { type: 'spring', stiffness: 260, damping: 22 }
+        reducedMotion
+          ? { duration: 0 }
+          : isError && shakeTick > 0
+            ? { duration: 0.36, ease: 'easeInOut' }
+            : { type: 'spring', stiffness: 250, damping: 20 }
       }
     >
       <svg

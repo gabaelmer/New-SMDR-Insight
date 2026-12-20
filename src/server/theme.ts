@@ -2,7 +2,7 @@ import { db } from './db.ts';
 
 export type UiDesignStyle = 'glass' | 'solid';
 export type UiColorMode = 'light' | 'dark';
-export type UiAccentHue = 'teal' | 'sky' | 'indigo' | 'emerald';
+export type UiAccentHue = 'teal' | 'sky' | 'indigo' | 'emerald' | 'wood';
 
 export interface UiThemeSettings {
   designStyle: UiDesignStyle;
@@ -27,6 +27,7 @@ export const ACCENT_HEX_MAP: Record<UiAccentHue, { primary: string; hover: strin
   sky: { primary: '#0369a1', hover: '#075985', softLight: '#e0f2fe', softDark: '#0c4a6e' },
   indigo: { primary: '#4338ca', hover: '#3730a3', softLight: '#e0e7ff', softDark: '#312e81' },
   emerald: { primary: '#047857', hover: '#065f46', softLight: '#d1fae5', softDark: '#064e3b' },
+  wood: { primary: '#8a5328', hover: '#6b3e1b', softLight: '#f5e8da', softDark: '#3b2414' },
 };
 
 export function getUiThemeSettings(): UiThemeSettings {
@@ -51,7 +52,9 @@ export function getUiThemeSettings(): UiThemeSettings {
   const glassTintPct = Number.isFinite(rawTint) ? Math.min(92, Math.max(45, Math.round(rawTint))) : DEFAULT_UI_THEME.glassTintPct;
   const hueVal = map.get('ui_accent_hue')?.value;
   const accentHue: UiAccentHue =
-    hueVal === 'sky' || hueVal === 'indigo' || hueVal === 'emerald' ? hueVal : 'teal';
+    hueVal === 'sky' || hueVal === 'indigo' || hueVal === 'emerald' || hueVal === 'wood'
+      ? hueVal
+      : 'teal';
 
   return {
     designStyle,

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { DEFAULT_CONTROLLER_TIMEZONE, getLocalHourFromIso, isAfterHoursIso } from './smdr/timezone.ts';
 
-const DATA_DIR = process.env.SMDR_DATA_DIR
+export const DATA_DIR = process.env.SMDR_DATA_DIR
   ? path.resolve(process.env.SMDR_DATA_DIR)
   : path.resolve(process.cwd(), 'data');
 
@@ -477,6 +477,52 @@ export function initSchema(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS carrier_reconciliation_batches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      carrier_name TEXT NOT NULL DEFAULT '',
+      billing_period_id INTEGER REFERENCES billing_periods(id) ON DELETE SET NULL,
+      period_start TEXT,
+      period_end TEXT,
+      file_name TEXT NOT NULL,
+      column_map_json TEXT NOT NULL,
+      duration_tolerance_sec INTEGER NOT NULL DEFAULT 5,
+      amount_tolerance_centavos INTEGER NOT NULL DEFAULT 50,
+      date_tolerance_days INTEGER NOT NULL DEFAULT 0,
+      total_invoice_lines INTEGER NOT NULL DEFAULT 0,
+      matched_count INTEGER NOT NULL DEFAULT 0,
+      variance_count INTEGER NOT NULL DEFAULT 0,
+      unmatched_invoice_count INTEGER NOT NULL DEFAULT 0,
+      unmatched_smdr_count INTEGER NOT NULL DEFAULT 0,
+      invoice_total_centavos INTEGER NOT NULL DEFAULT 0,
+      smdr_total_centavos INTEGER NOT NULL DEFAULT 0,
+      variance_centavos INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS carrier_reconciliation_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id INTEGER NOT NULL REFERENCES carrier_reconciliation_batches(id) ON DELETE CASCADE,
+      row_number INTEGER,
+      status TEXT NOT NULL,
+      invoice_date TEXT,
+      invoice_number TEXT,
+      invoice_normalized_number TEXT,
+      invoice_duration_sec INTEGER,
+      invoice_amount_centavos INTEGER,
+      logical_call_id INTEGER REFERENCES logical_calls(id) ON DELETE SET NULL,
+      smdr_date TEXT,
+      smdr_number TEXT,
+      smdr_duration_sec INTEGER,
+      smdr_base_cost_centavos INTEGER,
+      smdr_subscriber_charge_centavos INTEGER,
+      duration_diff_sec INTEGER,
+      amount_diff_centavos INTEGER,
+      match_note TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_recon_items_batch_status ON carrier_reconciliation_items(batch_id, status);
+
     CREATE TABLE IF NOT EXISTS report_schedules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -491,6 +537,7 @@ export function initSchema(): void {
       next_run_at TEXT,
       last_run_at TEXT,
       last_run_status TEXT,
+      delivery_channel TEXT NOT NULL DEFAULT 'email',
       delivery_status TEXT,
       last_error TEXT,
       created_by TEXT,
@@ -551,6 +598,52 @@ export function initSchema(): void {
       acknowledged_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS notification_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      smtp_enabled INTEGER NOT NULL DEFAULT 0,
+      smtp_host TEXT NOT NULL DEFAULT '',
+      smtp_port INTEGER NOT NULL DEFAULT 587,
+      smtp_secure TEXT NOT NULL DEFAULT 'starttls',
+      smtp_username TEXT NOT NULL DEFAULT '',
+      smtp_password_enc TEXT,
+      smtp_from TEXT NOT NULL DEFAULT '',
+      smtp_reject_unauthorized INTEGER NOT NULL DEFAULT 1,
+      webhook_enabled INTEGER NOT NULL DEFAULT 0,
+      webhook_format TEXT NOT NULL DEFAULT 'json',
+      webhook_url TEXT NOT NULL DEFAULT '',
+      webhook_secret_enc TEXT,
+      webhook_allow_http INTEGER NOT NULL DEFAULT 0,
+      alerts_email_enabled INTEGER NOT NULL DEFAULT 0,
+      alerts_webhook_enabled INTEGER NOT NULL DEFAULT 0,
+      alerts_min_severity TEXT NOT NULL DEFAULT 'warning',
+      alerts_recipients TEXT NOT NULL DEFAULT '',
+      alerts_cooldown_sec INTEGER NOT NULL DEFAULT 300,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_deliveries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_kind TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      target TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      attachment_path TEXT,
+      attachment_name TEXT,
+      alert_event_id INTEGER REFERENCES alert_events(id) ON DELETE SET NULL,
+      schedule_id INTEGER REFERENCES report_schedules(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      next_retry_at TEXT,
+      last_error TEXT,
+      response_code INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      sent_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status ON notification_deliveries(status, next_retry_at);
+    CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created ON notification_deliveries(created_at DESC);
 
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -919,6 +1012,9 @@ function migratePipelineAndSchedulerFields(): void {
     }
     if (!hasColumn('report_schedules', 'created_by')) {
       db.exec('ALTER TABLE report_schedules ADD COLUMN created_by TEXT');
+    }
+    if (!hasColumn('report_schedules', 'delivery_channel')) {
+      db.exec("ALTER TABLE report_schedules ADD COLUMN delivery_channel TEXT NOT NULL DEFAULT 'email'");
     }
   }
 }

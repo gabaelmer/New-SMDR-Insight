@@ -10,7 +10,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
-import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
+import { CarrierReconciliationPanel } from '../components/CarrierReconciliationPanel.tsx';
+import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens, hexToRgba } from '../components/EChartPanel.tsx';
 import { apiFetch, formatPhp, getLocalIsoDate, getLocalYearMonth } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -602,6 +603,7 @@ export function AccountingTariffsView({
   const [newAreaDigits, setNewAreaDigits] = useState('7');
 
   // Accounting period, chargeback, statement, adjustments & markup preview state
+  const [accountingTab, setAccountingTab] = useState<'periods' | 'reconciliation'>('periods');
   const [selectedPeriodId, setSelectedPeriodId] = useState<number | null>(null);
   const [confirmLockId, setConfirmLockId] = useState<number | null>(null);
   const [showOpenMonthForm, setShowOpenMonthForm] = useState(false);
@@ -1069,7 +1071,7 @@ export function AccountingTariffsView({
         body: JSON.stringify({
           name: planName,
           description: planDesc,
-          taxPercent: planTax.trim() === '' || Number.isNaN(Number(planTax)) ? 12 : Number(planTax),
+          taxPercent: planTax.trim() === '' || !Number.isFinite(Number(planTax)) ? 12 : Number(planTax),
           localCallsFree: planLocalFree,
           isDefault: planDefault,
           seedDefaultRules: true,
@@ -1295,43 +1297,67 @@ export function AccountingTariffsView({
         <div className="flex flex-wrap items-center gap-2">
           {mode === 'accounting' ? (
             <>
-              <div className="glass-seg" role="tablist" aria-label="Billing periods">
-                {data.periods.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={currentPeriod?.id === p.id}
-                    onClick={() => {
-                      setSelectedPeriodId(p.id);
-                      setConfirmLockId(null);
-                      setStatementDeptId(null);
-                    }}
-                    className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                  >
-                    {formatPeriodLabel(p.period_code)} ({p.status === 'locked' ? 'locked' : 'open'})
-                  </button>
-                ))}
+              <div className="glass-seg" role="tablist" aria-label="Call accounting sections">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={accountingTab === 'periods'}
+                  onClick={() => setAccountingTab('periods')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                >
+                  Chargebacks & Periods
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={accountingTab === 'reconciliation'}
+                  onClick={() => setAccountingTab('reconciliation')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                >
+                  Carrier Reconciliation
+                </button>
               </div>
-              {canManageTariffs && (
-                <button
-                  type="button"
-                  onClick={() => setShowOpenMonthForm((s) => !s)}
-                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Open Month</span>
-                </button>
-              )}
-              {canRerate && !periodLocked && (
-                <button
-                  type="button"
-                  onClick={() => handleRerate(false)}
-                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Re-rate Open Period</span>
-                </button>
+              {accountingTab === 'periods' && (
+                <>
+                  <div className="glass-seg" role="tablist" aria-label="Billing periods">
+                    {data.periods.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={currentPeriod?.id === p.id}
+                        onClick={() => {
+                          setSelectedPeriodId(p.id);
+                          setConfirmLockId(null);
+                          setStatementDeptId(null);
+                        }}
+                        className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                      >
+                        {formatPeriodLabel(p.period_code)} ({p.status === 'locked' ? 'locked' : 'open'})
+                      </button>
+                    ))}
+                  </div>
+                  {canManageTariffs && (
+                    <button
+                      type="button"
+                      onClick={() => setShowOpenMonthForm((s) => !s)}
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Open Month</span>
+                    </button>
+                  )}
+                  {canRerate && !periodLocked && (
+                    <button
+                      type="button"
+                      onClick={() => handleRerate(false)}
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Re-rate Open Period</span>
+                    </button>
+                  )}
+                </>
               )}
             </>
           ) : (
@@ -1392,6 +1418,13 @@ export function AccountingTariffsView({
       )}
 
       {mode === 'accounting' ? (
+        accountingTab === 'reconciliation' ? (
+          <CarrierReconciliationPanel
+            periods={data.periods}
+            userRole={userRole}
+            defaultPeriodId={currentPeriod?.id ?? null}
+          />
+        ) : (
         <div className="space-y-5">
           {/* Optional Open New Billing Period Form */}
           {showOpenMonthForm && canManageTariffs && (
@@ -2303,6 +2336,7 @@ export function AccountingTariffsView({
             </>
           )}
         </div>
+        )
       ) : (
         <div className="space-y-5">
           {/* Sub-tab bar + Plan settings toolbar */}
@@ -2927,8 +2961,8 @@ export function AccountingTariffsView({
                                   x2: 0,
                                   y2: 1,
                                   colorStops: [
-                                    { offset: 0, color: darkMode ? 'rgba(45, 212, 191, 0.25)' : 'rgba(15, 118, 110, 0.2)' },
-                                    { offset: 1, color: 'rgba(15, 118, 110, 0.01)' },
+                                    { offset: 0, color: hexToRgba(tokens.palette[0], darkMode ? 0.25 : 0.2) },
+                                    { offset: 1, color: hexToRgba(tokens.palette[0], 0.01) },
                                   ],
                                 },
                               },
@@ -3468,7 +3502,7 @@ export function AccountingTariffsView({
                       value={simDuration}
                       onChange={(e) => setSimDuration(Number(e.target.value))}
                       aria-label="Connected duration in seconds"
-                      className="w-full accent-teal-700"
+                      className="w-full accent-[var(--accent-primary)]"
                     />
                   </div>
 

@@ -204,7 +204,7 @@ export function verifyToken(token: string): SessionUser | null {
         }
       | undefined;
     if (!row || !row.active) return null;
-    if (typeof parsed.tv === 'number' && parsed.tv !== row.token_version) {
+    if (typeof parsed.tv !== 'number' || parsed.tv !== row.token_version) {
       return null;
     }
     return {

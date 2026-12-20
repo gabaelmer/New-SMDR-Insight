@@ -2414,7 +2414,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </div>
                     </div>
 
-                    <div className="p-5 overflow-x-auto">
+                    <div
+                      className="p-5 overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                      tabIndex={0}
+                      role="region"
+                      aria-label="SMDR hourly coverage heatmap"
+                    >
                       <div className="min-w-[540px] space-y-1.5">
                         {pbxData.coverage[selectedPbx.id]
                           .slice()
@@ -2472,7 +2477,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   {pbxData.recommendedOptions.length} settings
                 </span>
               </div>
-              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1">
+              <div
+                className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                tabIndex={0}
+                role="region"
+                aria-label="Recommended MiVoice Business SMDR options"
+              >
                 {pbxData.recommendedOptions.map((o) => (
                   <div key={o.option} className="px-4 py-2.5 flex items-start justify-between gap-4">
                     <div>
@@ -2496,7 +2506,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   {pbxData.events.length} events
                 </span>
               </div>
-              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1">
+              <div
+                className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                tabIndex={0}
+                role="region"
+                aria-label="Collector connection history"
+              >
                 {pbxData.events.length === 0 ? (
                   <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
                     No collector connection events recorded yet.
@@ -3771,7 +3786,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     className="glass-input px-2.5 py-1 text-xs rounded-[11px] w-48 sm:w-56"
                   />
                 </div>
-                <div className="max-h-80 overflow-y-auto">
+                <div
+                  className="max-h-80 overflow-y-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Area code directory table"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0 z-10">
                       <tr>

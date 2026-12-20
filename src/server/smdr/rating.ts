@@ -159,18 +159,20 @@ export function calculateChargeFromRule(params: {
     if (params.roundingMode === 'ceil') {
       const units = Math.ceil(remainingSec / params.subsequentIntervalSec);
       subsequentUnitsDisplay = String(units);
-      subsequentCostCentavos = units * params.subsequentChargeCentavos;
+      subsequentCostCentavos = Math.round(units * params.subsequentChargeCentavos);
       traceSteps.push([
         `${remainingSec}s remaining, ceil(${remainingSec} / ${params.subsequentIntervalSec}) = ${units} intervals × ${fmtPhpCentavos(params.subsequentChargeCentavos)}`,
         fmtPhpCentavos(subsequentCostCentavos),
       ]);
     } else {
       // Exact integer rational multiplication with half-up rounding to centavos
+      const intRemainingSec = Math.round(remainingSec);
+      const intSubsequentIntervalSec = Math.max(1, Math.round(params.subsequentIntervalSec));
       const exactUnits = remainingSec / params.subsequentIntervalSec;
       subsequentUnitsDisplay = exactUnits.toFixed(2);
       subsequentCostCentavos = roundRationalHalfUp(
-        BigInt(remainingSec) * BigInt(Math.round(params.subsequentChargeCentavos)),
-        BigInt(params.subsequentIntervalSec)
+        BigInt(intRemainingSec) * BigInt(Math.round(params.subsequentChargeCentavos)),
+        BigInt(intSubsequentIntervalSec)
       );
       traceSteps.push([
         `${remainingSec}s remaining, proportional: ${remainingSec} / ${params.subsequentIntervalSec} = ${subsequentUnitsDisplay} intervals × ${fmtPhpCentavos(params.subsequentChargeCentavos)}`,

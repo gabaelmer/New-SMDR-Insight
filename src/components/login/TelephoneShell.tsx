@@ -51,7 +51,7 @@ export function TelephoneShell({
         setZoom(1);
         return;
       }
-      setZoom(Math.max(0.72, Math.min(1, (window.innerHeight - 100) / (el.offsetHeight + 40))));
+      setZoom(Math.max(0.62, Math.min(0.95, (window.innerHeight - 120) / (el.offsetHeight + 110))));
     }
     updateZoom();
     window.addEventListener('resize', updateZoom);
@@ -124,7 +124,7 @@ export function TelephoneShell({
           onMouseMove={handleMouseMove}
           ref={shellRef}
           style={{ zoom }}
-          className="relative w-full mx-auto max-w-[900px] md:mt-10"
+          className="relative w-full mx-auto max-w-[900px] md:mt-[76px]"
           initial={
             reducedMotion || enteringFromLogout ? false : { opacity: 0, y: 18, scale: 0.985 }
           }
@@ -231,22 +231,21 @@ export function TelephoneShell({
           </div>
         </motion.div>
 
-        <motion.p
+        <motion.div
           initial={enteringFromLogout ? { opacity: 0 } : false}
           animate={{ opacity: hardwareOpacity }}
           transition={hardwareTransition}
-          className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
+          className="mt-4 flex justify-center select-none"
         >
-          Developed by{' '}
           <a
             href="https://elmertech.work"
             target="_blank"
             rel="noopener noreferrer"
-            className="underline underline-offset-2 hover:text-[var(--dashboard-accent)]"
+            className="brand-footer-capsule px-3.5 py-1.5 text-[11px] font-medium tracking-[0.01em] whitespace-nowrap"
           >
-            elmertech.work
+            Developed by <span className="font-semibold">elmertech.work</span>
           </a>
-        </motion.p>
+        </motion.div>
       </main>
     </motion.div>
   );

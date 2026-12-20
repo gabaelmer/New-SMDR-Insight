@@ -73,6 +73,20 @@ const ACCENT_PALETTE: Record<
     canvasGlow1Dark: 'rgba(4, 120, 87, 0.28)',
     canvasGlow2Dark: 'rgba(3, 105, 161, 0.20)',
   },
+  wood: {
+    bright: '#e0a56d',
+    primary: '#8a5328',
+    hover: '#633818',
+    gradientEnd: '#b0723b',
+    soft: 'rgba(138, 83, 40, 0.12)',
+    softDark: 'rgba(224, 165, 109, 0.16)',
+    border: 'rgba(138, 83, 40, 0.30)',
+    canvasGlow1: 'rgba(180, 118, 66, 0.18)',
+    canvasGlow2: 'rgba(138, 83, 40, 0.14)',
+    canvasGlow3: 'rgba(217, 166, 115, 0.12)',
+    canvasGlow1Dark: 'rgba(138, 83, 40, 0.30)',
+    canvasGlow2Dark: 'rgba(98, 55, 25, 0.24)',
+  },
 };
 
 export function getAccentHex(accentHue?: UiThemeSettings['accentHue']): string {
@@ -154,10 +168,12 @@ export function applyUiThemeToDocument(rawTheme?: UiThemeSettings | null): void 
   const tintDark = Math.min(0.88, Math.max(0.42, (theme.glassTintPct - 6) / 100));
   const palette = ACCENT_PALETTE[theme.accentHue] ?? ACCENT_PALETTE.teal;
 
+  root.dataset.accent = theme.accentHue;
   root.style.setProperty('--glass-blur', `${theme.glassBlurPx}px`);
   root.style.setProperty('--glass-tint', tintLight.toFixed(2));
   root.style.setProperty('--glass-tint-dark', tintDark.toFixed(2));
   root.style.setProperty('--dashboard-accent', isDark ? palette.bright : palette.primary);
+  root.style.setProperty('--accent-bright', palette.bright);
   root.style.setProperty('--accent-primary', palette.primary);
   root.style.setProperty('--accent-hover', palette.hover);
   root.style.setProperty('--accent-gradient-end', palette.gradientEnd);
@@ -165,6 +181,41 @@ export function applyUiThemeToDocument(rawTheme?: UiThemeSettings | null): void 
   root.style.setProperty(
     '--accent-soft-border',
     isDark ? `color-mix(in srgb, ${palette.bright} 35%, transparent)` : palette.border
+  );
+  root.style.setProperty(
+    '--capsule-text',
+    isDark ? `color-mix(in srgb, ${palette.bright} 82%, #ffffff)` : palette.hover
+  );
+  root.style.setProperty(
+    '--capsule-border',
+    isDark
+      ? `color-mix(in srgb, ${palette.bright} 46%, transparent)`
+      : `color-mix(in srgb, ${palette.primary} 34%, transparent)`
+  );
+  root.style.setProperty(
+    '--capsule-fill-top',
+    isDark
+      ? `color-mix(in srgb, ${palette.primary} 20%, rgba(15, 23, 42, 0.72))`
+      : `color-mix(in srgb, ${palette.primary} 6%, rgba(255, 255, 255, 0.88))`
+  );
+  root.style.setProperty(
+    '--capsule-fill-bottom',
+    isDark
+      ? `color-mix(in srgb, ${palette.bright} 18%, rgba(11, 18, 32, 0.86))`
+      : `color-mix(in srgb, ${palette.primary} 14%, rgba(255, 255, 255, 0.94))`
+  );
+  root.style.setProperty(
+    '--capsule-radial-glow',
+    isDark
+      ? `color-mix(in srgb, ${palette.bright} 36%, transparent)`
+      : `color-mix(in srgb, ${palette.gradientEnd} 26%, transparent)`
+  );
+  root.style.setProperty('--capsule-bar', isDark ? palette.bright : palette.primary);
+  root.style.setProperty(
+    '--capsule-glow',
+    isDark
+      ? `color-mix(in srgb, ${palette.bright} 70%, transparent)`
+      : `color-mix(in srgb, ${palette.primary} 48%, transparent)`
   );
   root.style.setProperty('--canvas-glow-1', isDark ? palette.canvasGlow1Dark : palette.canvasGlow1);
   root.style.setProperty('--canvas-glow-2', isDark ? palette.canvasGlow2Dark : palette.canvasGlow2);

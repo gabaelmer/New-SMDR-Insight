@@ -472,6 +472,8 @@ export default function App() {
     setAuthToken(null);
     setSessionNotice('');
     setActiveTab('dashboard');
+    setCallFilterPreset(null);
+    setSimulatorPreset(null);
     setSiteFilter('all');
     setSites([]);
     setOpenAlertsCount(0);
@@ -802,7 +804,6 @@ export default function App() {
                   userRole={user.role}
                   onThemeChange={updateThemeState}
                   onDatabaseRestored={handleDatabaseRestored}
-                  onOpenAuditLogs={() => navigateToModule('audit')}
                 />
               )}
               {activeTab === 'help' && (

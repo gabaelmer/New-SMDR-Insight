@@ -130,7 +130,7 @@ export function AppSidebar({
                     <Icon
                       className={`w-[18px] h-[18px] shrink-0 transition-colors ${
                         active
-                          ? 'text-[var(--accent-primary)] dark:text-teal-300'
+                          ? 'text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]'
                           : 'text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white'
                       }`}
                       strokeWidth={active ? 2.1 : 1.75}
@@ -159,32 +159,28 @@ export function AppSidebar({
                 : 0;
 
             return (
-              <section key={category.id} aria-labelledby={headerId} className="space-y-0.5">
+              <section key={category.id} aria-labelledby={headerId} className="space-y-1">
                 <button
                   id={headerId}
                   type="button"
                   onClick={() => onToggleCategory(category.id)}
                   aria-expanded={isSectionOpen}
                   aria-controls={panelId}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[9px] transition-colors duration-150 ${
-                    hasActiveChild && !isSectionOpen
-                      ? 'nav-category-active text-[var(--accent-primary)] dark:text-teal-300 font-semibold'
-                      : hasActiveChild
-                        ? 'text-[var(--accent-primary)] dark:text-teal-300 font-semibold hover:bg-white/45 dark:hover:bg-white/6'
-                        : 'text-slate-500 dark:text-slate-400 font-semibold hover:text-slate-800 dark:hover:text-slate-200 hover:bg-white/45 dark:hover:bg-white/6'
+                  className={`nav-category-capsule w-full flex items-center justify-center px-8 py-1.5 min-h-[30px] relative cursor-pointer ${
+                    hasActiveChild ? 'font-bold' : 'font-semibold'
                   }`}
                 >
-                  <span className="font-display text-[11.5px] tracking-[0.01em] whitespace-nowrap truncate">
+                  <span className="font-display text-[10.5px] uppercase tracking-[0.14em] whitespace-nowrap truncate text-center">
                     {category.label}
                   </span>
-                  <span className="flex items-center gap-1.5 shrink-0">
+                  <span className="absolute right-2.5 flex items-center gap-1 shrink-0">
                     {collapsedAlertsCount > 0 && (
                       <span className="text-[10px] px-1.5 leading-4 min-w-[18px] text-center rounded-md bg-red-600 text-white font-semibold tabular-nums">
                         {collapsedAlertsCount > 99 ? '99+' : collapsedAlertsCount}
                       </span>
                     )}
                     <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                      className={`w-3.5 h-3.5 opacity-80 transition-transform duration-150 ${
                         isSectionOpen ? 'rotate-0' : '-rotate-90'
                       }`}
                     />
@@ -201,7 +197,7 @@ export function AppSidebar({
                     aria-hidden={!isSectionOpen}
                     className="overflow-hidden"
                   >
-                    <div className="pt-0.5 pb-1 pl-1.5 space-y-0.5">
+                    <div className="pt-0.5 pb-1 space-y-0.5">
                       {category.items.map((item) => {
                         const Icon = item.icon;
                         const active = activeTab === item.id;
@@ -227,7 +223,7 @@ export function AppSidebar({
                             <Icon
                               className={`w-[17px] h-[17px] shrink-0 transition-colors ${
                                 active
-                                  ? 'text-[var(--accent-primary)] dark:text-teal-300'
+                                  ? 'text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]'
                                   : 'text-slate-500 dark:text-slate-400 group-hover:text-slate-800 dark:group-hover:text-slate-200'
                               }`}
                               strokeWidth={active ? 2.1 : 1.75}
@@ -260,7 +256,7 @@ export function AppSidebar({
           <>
             <div
               title={`${currentUser.fullName} · ${currentUser.role}`}
-              className="w-9 h-9 mx-auto rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] text-[var(--accent-primary)] dark:text-teal-300 font-display font-bold text-xs flex items-center justify-center select-none"
+              className="w-9 h-9 mx-auto rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-display font-bold text-xs flex items-center justify-center select-none"
             >
               {initials}
             </div>
@@ -269,7 +265,7 @@ export function AppSidebar({
               onClick={onOpenChangePassword}
               title="Change Password"
               aria-label="Change Password"
-              className="w-9 h-9 mx-auto flex items-center justify-center rounded-[10px] text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 hover:bg-white/60 dark:hover:bg-white/10 transition-colors"
+              className="w-9 h-9 mx-auto flex items-center justify-center rounded-[10px] text-slate-600 dark:text-slate-300 hover:text-[var(--accent-primary)] dark:hover:text-[var(--dashboard-accent)] hover:bg-white/60 dark:hover:bg-white/10 transition-colors"
             >
               <KeyRound className="w-4 h-4 shrink-0" />
             </button>
@@ -282,13 +278,13 @@ export function AppSidebar({
             >
               <LogOut className="w-4 h-4 shrink-0" />
             </button>
-            <div className="pt-1.5 border-t border-slate-200/50 dark:border-white/10">
+            <div className="pt-2 border-t border-slate-200/50 dark:border-white/10 flex justify-center">
               <a
                 href="https://elmertech.work"
                 target="_blank"
                 rel="noopener noreferrer"
-                title="Developed by: elmertech.work"
-                className="block text-[10px] font-medium text-center text-[#15325F] dark:text-[#4CC3FF] hover:text-[#00A1F4] dark:hover:text-[#7DD3FC] transition-colors truncate"
+                title="Developed by elmertech.work"
+                className="brand-footer-capsule px-2 py-1 text-[9.5px] font-semibold tracking-wide whitespace-nowrap"
               >
                 et.w
               </a>
@@ -297,7 +293,7 @@ export function AppSidebar({
         ) : (
           <>
             <div className="flex items-center gap-2.5 px-1">
-              <div className="w-8 h-8 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] text-[var(--accent-primary)] dark:text-teal-300 font-display font-bold text-xs flex items-center justify-center shrink-0 select-none">
+              <div className="w-8 h-8 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-display font-bold text-xs flex items-center justify-center shrink-0 select-none">
                 {initials}
               </div>
               <div className="min-w-0 flex-1">
@@ -315,7 +311,7 @@ export function AppSidebar({
                 type="button"
                 onClick={onOpenChangePassword}
                 title="Change Password"
-                className={`w-full flex items-center gap-2.5 px-2.5 rounded-[10px] text-[12.5px] font-medium text-slate-700 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 hover:bg-white/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 ${
+                className={`w-full flex items-center gap-2.5 px-2.5 rounded-[10px] text-[12.5px] font-medium text-slate-700 dark:text-slate-300 hover:text-[var(--accent-primary)] dark:hover:text-[var(--dashboard-accent)] hover:bg-white/60 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 ${
                   isMobileDrawer ? 'min-h-[40px] py-2' : 'min-h-[34px] py-1.5'
                 }`}
               >
@@ -335,14 +331,14 @@ export function AppSidebar({
               </button>
             </div>
 
-            <div className="pt-2 border-t border-slate-200/50 dark:border-white/10 px-1">
+            <div className="pt-2 border-t border-slate-200/50 dark:border-white/10 flex justify-center">
               <a
                 href="https://elmertech.work"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="block text-[11px] font-medium text-[#15325F] dark:text-[#4CC3FF] hover:text-[#00A1F4] dark:hover:text-[#7DD3FC] hover:underline transition-colors truncate"
+                className="brand-footer-capsule px-3.5 py-1.5 text-[10.5px] font-medium tracking-[0.01em] whitespace-nowrap max-w-full truncate"
               >
-                Developed by: elmertech.work
+                Developed by <span className="font-semibold">elmertech.work</span>
               </a>
             </div>
           </>

@@ -3,7 +3,16 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { db, initSchema } from './src/server/db.ts';
-import { startReportScheduler, stopReportScheduler } from './src/server/reportScheduler.ts';
+import {
+  createOutboundReportDeliveryTransport,
+  startNotificationWorker,
+  stopNotificationWorker,
+} from './src/server/notifications.ts';
+import {
+  setReportDeliveryTransport,
+  startReportScheduler,
+  stopReportScheduler,
+} from './src/server/reportScheduler.ts';
 import { startRetentionScheduler, stopRetentionScheduler } from './src/server/retention.ts';
 import { apiRouter } from './src/server/routes.ts';
 import { seedInitialData } from './src/server/seed.ts';
@@ -34,7 +43,9 @@ async function bootstrapServer() {
   }
   smdrCollector.startAll();
   startRetentionScheduler();
+  setReportDeliveryTransport(createOutboundReportDeliveryTransport());
   startReportScheduler();
+  startNotificationWorker();
 
   const app = express();
   app.disable('x-powered-by');
@@ -109,7 +120,7 @@ async function bootstrapServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, allowedHosts: true },
       appType: 'spa',
     });
     app.get('/@vite/client', async (_req, res, next) => {
@@ -175,6 +186,7 @@ async function bootstrapServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(walCheckpointTimer);
+    stopNotificationWorker();
     stopReportScheduler();
     stopRetentionScheduler();
     smdrCollector.stopAll();

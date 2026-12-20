@@ -1,7 +1,8 @@
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Info, Plus, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Info, Play, Plus, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
+import { DeliverySettingsPanel } from '../components/DeliverySettingsPanel.tsx';
 import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallFilterPreset, CallRecordRow, UiThemeSettings, UserRole } from '../types/smdr.ts';
@@ -131,6 +132,7 @@ interface ReportSchedule {
   next_run_at?: string | null;
   last_run_at?: string | null;
   last_run_status?: string | null;
+  delivery_channel?: 'email' | 'webhook' | 'both' | 'archive_only' | null;
   delivery_status?: string | null;
   last_error?: string | null;
 }
@@ -384,10 +386,12 @@ export function ReportsAlertsView({
   const [schedFrequency, setSchedFrequency] = useState('1st of month, 06:00');
   const [schedTimezone, setSchedTimezone] = useState('Asia/Manila');
   const [schedFormat, setSchedFormat] = useState<'pdf' | 'xlsx' | 'csv'>('pdf');
+  const [schedChannel, setSchedChannel] = useState<'email' | 'webhook' | 'both' | 'archive_only'>('email');
   const [schedRecipients, setSchedRecipients] = useState('');
+  const [runningScheduleId, setRunningScheduleId] = useState<number | null>(null);
 
   // Alerts state
-  const [alertTab, setAlertTab] = useState<'feed' | 'rules'>('feed');
+  const [alertTab, setAlertTab] = useState<'feed' | 'rules' | 'delivery'>('feed');
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
   const [selectedAlertIds, setSelectedAlertIds] = useState<number[]>([]);
   const [expandedAlertGroups, setExpandedAlertGroups] = useState<Record<string, boolean>>({});
@@ -786,6 +790,7 @@ export function ReportsAlertsView({
           reportType: selectedReport,
           frequency: schedFrequency,
           format: schedFormat,
+          deliveryChannel: schedChannel,
           recipients: schedRecipients,
           timezone: schedTimezone.trim() || undefined,
           filters: buildScheduleFilterPayload(),
@@ -794,15 +799,42 @@ export function ReportsAlertsView({
       });
       setSchedName('');
       setSchedRecipients('');
+      setSchedChannel('email');
       setShowAddSchedule(false);
       const deliveryNote =
-        created.schedulerStatus?.deliveryConfigured || created.delivery_status === 'pending'
-          ? 'configured transport delivery enabled'
-          : 'outputs saved to archive only (no mail transport configured)';
+        schedChannel === 'archive_only'
+          ? 'outputs saved to Export Archive only'
+          : created.schedulerStatus?.deliveryConfigured || created.delivery_status === 'pending'
+            ? `configured ${schedChannel} delivery enabled`
+            : 'outputs saved to archive only (configure SMTP or webhook under Alerts → Delivery)';
       setNotice(`Scheduled report "${createdName}" saved — next run ${formatTimestamp(created.next_run_at)} (${deliveryNote}).`);
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add scheduled report');
+    }
+  }
+
+  async function handleRunScheduleNow(s: ReportSchedule) {
+    setRunningScheduleId(s.id);
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{
+        status: 'completed' | 'failed';
+        deliveryStatus: string;
+        fileName?: string;
+        message: string;
+      }>(`/api/v1/reports/schedules/${s.id}/run`, { method: 'POST' });
+      if (res.status === 'failed') {
+        setErrorMsg(res.message);
+      } else {
+        setNotice(`${s.name}: ${res.message}`);
+      }
+      await loadReports();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to run scheduled report');
+    } finally {
+      setRunningScheduleId(null);
     }
   }
 
@@ -1063,6 +1095,15 @@ export function ReportsAlertsView({
               >
                 Call Accounting Rules
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={alertTab === 'delivery'}
+                onClick={() => setAlertTab('delivery')}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+              >
+                Delivery
+              </button>
             </div>
           </div>
         </div>
@@ -1079,7 +1120,9 @@ export function ReportsAlertsView({
           </div>
         )}
 
-        {alertTab === 'feed' ? (
+        {alertTab === 'delivery' ? (
+          <DeliverySettingsPanel userRole={userRole} />
+        ) : alertTab === 'feed' ? (
           <div key="feed" className="space-y-4 ui-view-enter">
             {(() => {
               const openFilteredIds = filteredEvents.filter((ev) => !ev.acknowledged).map((ev) => ev.id);
@@ -1178,7 +1221,7 @@ export function ReportsAlertsView({
                                     checked={selectedAlertIds.includes(ev.id)}
                                     onChange={() => toggleId(ev.id)}
                                     aria-label={`Select alert ${ev.title} on ${group.pbxName}`}
-                                    className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-teal-600 w-4 h-4 shrink-0"
+                                    className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-[var(--accent-primary)] w-4 h-4 shrink-0"
                                   />
                                 )}
                                 <div className="min-w-0">
@@ -1241,7 +1284,7 @@ export function ReportsAlertsView({
                                     }}
                                     onChange={() => toggleGroupSelection(groupOpenIds, allGroupSelected)}
                                     aria-label={`Select all open alerts in ${group.title} on ${group.pbxName}`}
-                                    className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-teal-600 w-4 h-4 shrink-0"
+                                    className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-[var(--accent-primary)] w-4 h-4 shrink-0"
                                   />
                                 )}
                                 <div className="min-w-0 flex-1">
@@ -1301,7 +1344,7 @@ export function ReportsAlertsView({
                                           checked={selectedAlertIds.includes(ev.id)}
                                           onChange={() => toggleId(ev.id)}
                                           aria-label={`Select alert event ${ev.id}`}
-                                          className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-teal-600 w-4 h-4 shrink-0"
+                                          className="mt-0.5 rounded border-slate-400 dark:border-slate-600 accent-[var(--accent-primary)] w-4 h-4 shrink-0"
                                         />
                                       )}
                                       <div className="min-w-0">
@@ -2587,7 +2630,12 @@ export function ReportsAlertsView({
               ) : (
                 /* Standard Summary Output Table */
                 <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
-                  <div className="overflow-x-auto max-h-[380px]">
+                  <div
+                    className="overflow-x-auto max-h-[380px] focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Report preview table"
+                  >
                     {preview ? (
                       <table className="w-full text-xs">
                         <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
@@ -2806,7 +2854,7 @@ export function ReportsAlertsView({
                   onSubmit={handleCreateSchedule}
                   className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-2.5 text-xs ui-notice-enter"
                 >
-                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
                     <label className="flex flex-col gap-1">
                       <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>
                       <input
@@ -2854,10 +2902,27 @@ export function ReportsAlertsView({
                       </select>
                     </label>
                     <label className="flex flex-col gap-1">
-                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Recipients</span>
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Delivery channel</span>
+                      <select
+                        value={schedChannel}
+                        onChange={(e) =>
+                          setSchedChannel(e.target.value as 'email' | 'webhook' | 'both' | 'archive_only')
+                        }
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        <option value="email">SMTP Email</option>
+                        <option value="webhook">Webhook</option>
+                        <option value="both">Email + Webhook</option>
+                        <option value="archive_only">Archive only</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 sm:col-span-2">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                        Recipients {schedChannel === 'webhook' || schedChannel === 'archive_only' ? '(optional)' : ''}
+                      </span>
                       <input
                         type="text"
-                        required
+                        required={schedChannel === 'email' || schedChannel === 'both'}
                         placeholder="finance@example.com"
                         value={schedRecipients}
                         onChange={(e) => setSchedRecipients(e.target.value)}
@@ -2962,7 +3027,16 @@ export function ReportsAlertsView({
                           <td className="px-4 py-2.5 font-mono uppercase text-slate-600 dark:text-slate-300">
                             {s.format}
                           </td>
-                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.recipients}</td>
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
+                            <div>{s.recipients || '—'}</div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 capitalize">
+                              {s.delivery_channel === 'both'
+                                ? 'Email + Webhook'
+                                : s.delivery_channel === 'archive_only'
+                                  ? 'Archive only'
+                                  : s.delivery_channel || 'email'}
+                            </div>
+                          </td>
                           <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
                             <div className="flex items-center gap-2">
                               <span
@@ -2992,31 +3066,46 @@ export function ReportsAlertsView({
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-2.5 text-right">
-                            {canManageSchedules ? (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleSchedule(s)}
-                                className={`font-semibold hover:underline ${
-                                  s.enabled
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-slate-500 dark:text-slate-400'
-                                }`}
-                                title="Click to toggle schedule Active / Paused"
-                              >
-                                {s.enabled ? 'Active' : 'Paused'}
-                              </button>
-                            ) : (
-                              <span
-                                className={`font-semibold ${
-                                  s.enabled
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                {s.enabled ? 'Active' : 'Paused'}
-                              </span>
-                            )}
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              {canManageSchedules && (
+                                <button
+                                  type="button"
+                                  disabled={runningScheduleId === s.id}
+                                  onClick={() => handleRunScheduleNow(s)}
+                                  title="Generate and deliver this report now"
+                                  aria-label={`Run schedule ${s.name} now`}
+                                  className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-1 rounded-[8px] text-[11px] font-medium disabled:opacity-60"
+                                >
+                                  <Play className="w-3 h-3" />
+                                  <span>{runningScheduleId === s.id ? 'Running...' : 'Run'}</span>
+                                </button>
+                              )}
+                              {canManageSchedules ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSchedule(s)}
+                                  className={`font-semibold hover:underline ${
+                                    s.enabled
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                  title="Click to toggle schedule Active / Paused"
+                                >
+                                  {s.enabled ? 'Active' : 'Paused'}
+                                </button>
+                              ) : (
+                                <span
+                                  className={`font-semibold ${
+                                    s.enabled
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {s.enabled ? 'Active' : 'Paused'}
+                                </span>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );

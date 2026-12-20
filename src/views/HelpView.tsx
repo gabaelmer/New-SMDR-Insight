@@ -101,7 +101,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'ops',
     title: '07. Audit Logs, Backups & Retention',
     summary: 'Peer change tracking, database snapshots, verified restores, and automated .json.gz archival.',
-    keywords: 'audit logs other users export csv backup restore checkpoint sqlite quick_check diagnostics linux theme retention archival purge json gz',
+    keywords: 'audit logs other users export csv backup restore checkpoint sqlite quick_check diagnostics appearance theme wooden wood retention archival purge json gz',
   },
   {
     id: 'faq',
@@ -353,12 +353,13 @@ const MODULE_GUIDE: Array<{
     title: 'Administration',
     icon: Settings,
     roles: 'Super Administrator, System Administrator, Auditor (User mutations restricted to Super Administrator)',
-    subTabs: ['Users & Access', 'Appearance', 'System & Backups', 'Commissioning'],
+    subTabs: ['Users & Access', 'Appearance & System', 'Backups', 'Commissioning'],
     description:
-      'Operator RBAC management, admin password resets, UI glass/solid appearance controls, SQLite health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
+      'Operator RBAC management, admin password resets, UI glass/solid appearance & themes (including Teal, Sky Blue, Indigo, Emerald, and Wooden), SQLite health diagnostics, standalone database backups & retention archival, and MiVB go-live checklists.',
     keyActions: [
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
-      'Configure Automated Data Retention & Archival to preview impact, archive historical records to .json.gz bundles, and prune excess .db backups while protecting open billing periods.',
+      'Customize Light/Dark mode, Frosted Glass/Classic Solid surfaces, accent palettes (including Wooden), and run Live System Doctor checks inside Appearance & System.',
+      'Manage SQLite snapshots, verified .db restores, storage sizing, and Automated Data Retention & Archival (.json.gz) inside the standalone Backups tab.',
       'Use the Commissioning checklist and 36-field MiVB SMDR Options Configuration Guidelines during PBX cutover.',
     ],
   },
@@ -386,7 +387,7 @@ const RBAC_ROWS: Array<{
     callsReports: 'All sites · Preview & export',
     accountingTariffs: 'Re-rate open calls & edit alert rules',
     pbxOrg: 'Full write (controllers, SMDR import, trunks, org)',
-    auditAdmin: 'Audit Logs + System, Backups & Theme (no user mutations)',
+    auditAdmin: 'Audit Logs + Appearance, System & Backups (no user mutations)',
   },
   {
     role: 'Billing Administrator',
@@ -462,7 +463,7 @@ const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
   {
     q: 'Why does a PBX controller show Disconnected or 0 records received?',
     symptom: 'PBX Systems shows status disconnected/error or empty 24-hour coverage cells.',
-    fix: 'Use Test TCP in PBX Systems to verify the Linux host can reach the MiVB IP on TCP port 1752 (check firewall/VLAN ACLs). On the MiVoice Business controller, verify SMDR Port Enabled = Yes, SMDR Real Time Reporting = Yes, and SMDR File Transfer = No.',
+    fix: 'Use Test TCP in PBX Systems to verify the server host can reach the MiVB IP on TCP port 1752 (check firewall/VLAN ACLs). On the MiVoice Business controller, verify SMDR Port Enabled = Yes, SMDR Real Time Reporting = Yes, and SMDR File Transfer = No.',
   },
   {
     q: 'Why cannot past-month call charges or tariff versions be modified?',
@@ -1334,7 +1335,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       SQLite Snapshots &amp; Verified Database Restore
                     </div>
                     <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                      In Administration &rarr; System &amp; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. Before replacing the live database, the server validates SQLite header + <span className="font-mono">quick_check</span> + required schema tables, writes an automatic pre-restore checkpoint, and rolls back automatically if replacement fails.
+                      In Administration &rarr; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. Before replacing the live database, the server validates SQLite header + <span className="font-mono">quick_check</span> + required schema tables, writes an automatic pre-restore checkpoint, and rolls back automatically if replacement fails.
                     </p>
                   </div>
                 </div>
@@ -1344,16 +1345,16 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     Automated Data Retention &amp; Compressed Archival (.json.gz)
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    In Administration &rarr; System &amp; Backups, configure day-based retention thresholds for Raw SMDR lines, Logical Call Records, Alerts &amp; PBX Events, Audit Logs, and maximum retained <span className="font-mono">.db</span> snapshots. Run <span className="font-medium text-slate-800 dark:text-slate-200">Preview Impact</span> anytime to check counts before purging. Calls belonging to <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> billing periods are always skipped and preserved, and when <span className="font-medium text-slate-800 dark:text-slate-200">Archive to .json.gz Before Purge</span> is enabled, rows are written to downloadable gzipped JSON bundles before deletion.
+                    In Administration &rarr; Backups, configure day-based retention thresholds for Raw SMDR lines, Logical Call Records, Alerts &amp; PBX Events, Audit Logs, and maximum retained <span className="font-mono">.db</span> snapshots. Run <span className="font-medium text-slate-800 dark:text-slate-200">Preview Impact</span> anytime to check counts before purging. Calls belonging to <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> billing periods are always skipped and preserved, and when <span className="font-medium text-slate-800 dark:text-slate-200">Archive to .json.gz Before Purge</span> is enabled, rows are written to downloadable gzipped JSON bundles before deletion.
                   </p>
                 </div>
 
                 <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1">
                   <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    System Diagnostics &amp; Commissioning Reference
+                    Appearance, System Diagnostics &amp; Commissioning Reference
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Backups to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                    In Administration &rarr; Appearance &amp; System, adjust Light/Dark mode, Frosted Glass or Classic Solid surface style, backdrop blur/tint opacity, and accent palettes (Teal, Sky Blue, Indigo, Emerald, and Wooden), which persist in SQLite and apply to PDF exports. Click <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> in the same tab to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
                   </p>
                 </div>
               </section>

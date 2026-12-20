@@ -20,4 +20,5 @@ backups/
 archives/
 imports/
 reports/
-
+playwright-report/
+test-results/

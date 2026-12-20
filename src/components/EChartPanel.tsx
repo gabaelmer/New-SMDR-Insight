@@ -41,6 +41,16 @@ export function escapeHtml(value: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+export function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.trim().replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return hex;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 interface EChartPanelProps {
   option: echarts.EChartsCoreOption;
   height?: number;
@@ -105,7 +115,9 @@ export function getChartTokens(dark: boolean, accentHue: UiThemeSettings['accent
         ? ['#818cf8', '#2dd4bf', '#38bdf8', '#f59e0b', '#fb7185', '#34d399']
         : accentHue === 'emerald'
           ? ['#34d399', '#38bdf8', '#818cf8', '#f59e0b', '#fb7185', '#2dd4bf']
-          : ['#2dd4bf', '#38bdf8', '#818cf8', '#f59e0b', '#fb7185', '#a78bfa'];
+          : accentHue === 'wood'
+            ? ['#e0a56d', '#c9884f', '#f0c492', '#f59e0b', '#fb7185', '#b89a78']
+            : ['#2dd4bf', '#38bdf8', '#818cf8', '#f59e0b', '#fb7185', '#a78bfa'];
 
   const lightPalette =
     accentHue === 'sky'
@@ -114,7 +126,9 @@ export function getChartTokens(dark: boolean, accentHue: UiThemeSettings['accent
         ? ['#4338ca', '#0f766e', '#0284c7', '#d97706', '#e11d48', '#059669']
         : accentHue === 'emerald'
           ? ['#059669', '#0284c7', '#4f46e5', '#d97706', '#e11d48', '#0d9488']
-          : ['#0f766e', '#0284c7', '#4f46e5', '#d97706', '#e11d48', '#7c3aed'];
+          : accentHue === 'wood'
+            ? ['#8a5328', '#b0723b', '#633818', '#b45309', '#be123c', '#7c5c43']
+            : ['#0f766e', '#0284c7', '#4f46e5', '#d97706', '#e11d48', '#7c3aed'];
 
   return {
     accentPrimary,

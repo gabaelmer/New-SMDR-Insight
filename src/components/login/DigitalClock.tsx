@@ -109,7 +109,7 @@ export const DigitalClock = memo(function DigitalClock({ reducedMotion }: Digita
           onClick={handleToggleFormat}
           aria-label={`Switch to ${hourFormat === '12h' ? '24-hour' : '12-hour'} clock format`}
           title={`Clock format: ${hourFormat === '12h' ? '12-hour' : '24-hour'} (click to switch)`}
-          className="text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer whitespace-nowrap shrink-0 px-1 py-0.5 rounded focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+          className="text-[10px] font-mono font-semibold text-slate-700 dark:text-slate-300 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer whitespace-nowrap shrink-0 px-1 py-0.5 rounded focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
         >
           {hourFormat === '12h' ? '12H' : '24H'}
         </button>

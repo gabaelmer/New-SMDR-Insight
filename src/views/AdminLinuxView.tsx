@@ -74,14 +74,6 @@ interface AdminOverview {
     name: string;
     division: string;
   }>;
-  auditLogs: Array<{
-    id: number;
-    username: string;
-    action: string;
-    entity_type: string;
-    details: string;
-    created_at: string;
-  }>;
   backups: Array<{
     fileName: string;
     sizeBytes: number;
@@ -124,6 +116,7 @@ const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; s
   { id: 'sky', label: 'Sky Blue', swatch: '#0369a1' },
   { id: 'indigo', label: 'Indigo', swatch: '#4338ca' },
   { id: 'emerald', label: 'Emerald', swatch: '#047857' },
+  { id: 'wood', label: 'Wooden', swatch: '#8a5328' },
 ];
 
 const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: string; admin: string }> = [
@@ -150,7 +143,7 @@ const ACCEPTANCE_ITEMS: Array<{ id: string; label: string }> = [
   { id: 'acc_rate', label: 'Simulated 3m NDD/Mobile/IDD call matches carrier invoice to the centavo' },
   { id: 'acc_period', label: 'Open billing period reconciled and verified before month-end lock' },
   { id: 'acc_backup', label: 'Manual SQLite backup snapshot created and verified downloadable' },
-  { id: 'acc_systemd', label: 'Linux systemd service & firewall allowlist documented for on-prem cutover' },
+  { id: 'acc_systemd', label: 'Server service & firewall allowlist documented for on-prem cutover' },
 ];
 
 interface AdminLinuxViewProps {
@@ -158,7 +151,6 @@ interface AdminLinuxViewProps {
   userRole?: UserRole;
   onThemeChange: (next: UiThemeSettings) => void;
   onDatabaseRestored?: () => void | Promise<void>;
-  onOpenAuditLogs?: () => void;
 }
 
 export function AdminLinuxView({
@@ -166,11 +158,10 @@ export function AdminLinuxView({
   userRole,
   onThemeChange,
   onDatabaseRestored,
-  onOpenAuditLogs,
 }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
-  const [subTab, setSubTab] = useState<'users' | 'appearance' | 'system' | 'commissioning'>('users');
+  const [subTab, setSubTab] = useState<'users' | 'system' | 'backups' | 'commissioning'>('users');
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
@@ -303,7 +294,7 @@ export function AdminLinuxView({
           `Saved backend UI appearance (${savedTheme.designStyle}, ${savedTheme.colorMode}, ${savedTheme.glassBlurPx}px blur, ${savedTheme.accentHue} accent).`
         );
       }
-      await loadOverview();
+      setData((prev) => (prev ? { ...prev, uiTheme: savedTheme } : prev));
     } catch (err) {
       onThemeChange(data?.uiTheme ? normalizeUiTheme(data.uiTheme, previousTheme) : previousTheme);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to persist theme settings');
@@ -585,10 +576,10 @@ export function AdminLinuxView({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            Administration &amp; Linux Operations
+            Administration &amp; System Operations
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Users &amp; RBAC, glass interface theme, backups, system doctor diagnostics, and commissioning checklists
+            Users &amp; RBAC, appearance &amp; theme, system diagnostics, backups &amp; retention, and commissioning checklists
           </p>
         </div>
 
@@ -597,8 +588,8 @@ export function AdminLinuxView({
             {(
               [
                 ['users', 'Users & Access'],
-                ['appearance', 'Appearance'],
-                ['system', 'System & Backups'],
+                ['system', 'Appearance & System'],
+                ['backups', 'Backups'],
                 ['commissioning', 'Commissioning'],
               ] as const
             ).map(([id, label]) => (
@@ -645,7 +636,12 @@ export function AdminLinuxView({
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Operator Accounts &amp; Roles
             </div>
-            <div className="overflow-x-auto">
+            <div
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+              tabIndex={0}
+              role="region"
+              aria-label="Administration users table"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -879,7 +875,12 @@ export function AdminLinuxView({
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Role Permissions Reference
             </div>
-            <div className="overflow-x-auto">
+            <div
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+              tabIndex={0}
+              role="region"
+              aria-label="Roles and permissions matrix"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -907,8 +908,9 @@ export function AdminLinuxView({
         </div>
       )}
 
-      {subTab === 'appearance' && (
-        <div className="glass-panel rounded-[18px] p-5 space-y-5 ui-view-enter">
+      {subTab === 'system' && (
+        <div className="space-y-5 ui-view-enter">
+          <div className="glass-panel rounded-[18px] p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-teal-700 dark:text-teal-300" />
@@ -984,7 +986,7 @@ export function AdminLinuxView({
 
             <div className="lg:col-span-2">
               <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                 {ACCENT_OPTIONS.map((opt) => {
                   const selected = uiTheme.accentHue === opt.id;
                   return (
@@ -1037,7 +1039,7 @@ export function AdminLinuxView({
                 onKeyUp={(e) =>
                   !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
                 }
-                className="w-full accent-teal-700 disabled:opacity-60"
+                className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
               />
             </div>
 
@@ -1061,15 +1063,12 @@ export function AdminLinuxView({
                 onKeyUp={(e) =>
                   !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
                 }
-                className="w-full accent-teal-700 disabled:opacity-60"
+                className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
               />
             </div>
           </div>
-        </div>
-      )}
+          </div>
 
-      {subTab === 'system' && (
-        <div className="space-y-5 ui-view-enter">
           {/* Services Overview (from runtime services) */}
           <div className="glass-panel rounded-[18px] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
@@ -1084,7 +1083,12 @@ export function AdminLinuxView({
                 Disk Spool {(data.spoolSizeBytes / 1024).toFixed(1)} KiB
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+              tabIndex={0}
+              role="region"
+              aria-label="System services table"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -1174,6 +1178,11 @@ export function AdminLinuxView({
             )}
           </div>
 
+        </div>
+      )}
+
+      {subTab === 'backups' && (
+        <div className="space-y-5 ui-view-enter">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Backups Table + Download */}
             <div className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden flex flex-col">
@@ -1207,7 +1216,12 @@ export function AdminLinuxView({
                 )}
               </div>
 
-              <div className="overflow-x-auto max-h-96">
+              <div
+                className="overflow-x-auto max-h-96 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                tabIndex={0}
+                role="region"
+                aria-label="Database backups table"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -1389,7 +1403,7 @@ export function AdminLinuxView({
                     step={1000}
                     value={dailyRecords}
                     onChange={(e) => setDailyRecords(Number(e.target.value))}
-                    className="w-full accent-teal-700"
+                    className="w-full accent-[var(--accent-primary)]"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-xs">
@@ -1720,7 +1734,12 @@ export function AdminLinuxView({
                   Compressed historical records written before purge
                 </p>
               </div>
-              <div className="overflow-x-auto max-h-96 flex-1">
+              <div
+                className="overflow-x-auto max-h-96 flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                tabIndex={0}
+                role="region"
+                aria-label="Data archives table"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -1777,35 +1796,6 @@ export function AdminLinuxView({
             </div>
           </div>
 
-          <div className="glass-panel rounded-[18px] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold">Security &amp; Configuration Audit Log</span>
-              {onOpenAuditLogs && (
-                <button
-                  type="button"
-                  onClick={onOpenAuditLogs}
-                  className="glass-btn-secondary px-2.5 py-1 text-xs font-medium whitespace-nowrap"
-                >
-                  Filter &amp; Export Full Log
-                </button>
-              )}
-            </div>
-            <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
-              {data.auditLogs.map((log) => (
-                <div key={log.id} className="px-4 py-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{log.action}</span>
-                    <span className="font-mono text-slate-500 dark:text-slate-400">
-                      {formatTimestamp(log.created_at)}
-                    </span>
-                  </div>
-                  <div className="text-slate-600 dark:text-slate-400">
-                    {log.username} · {log.details}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
       )}
 
@@ -1983,7 +1973,12 @@ export function AdminLinuxView({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              <div
+                className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                tabIndex={0}
+                role="region"
+                aria-label="SMDR parser field reference table"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                     <tr>

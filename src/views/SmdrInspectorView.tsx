@@ -170,7 +170,7 @@ export function SmdrInspectorView({
   async function loadStream(incremental = false) {
     const genSnapshot = streamGenRef.current;
     const seq = incremental ? fullStreamSeqRef.current : ++fullStreamSeqRef.current;
-    const pbxFilterSnapshot = streamPbxFilter;
+    const pbxFilterSnapshot = activeStreamFilterRef.current;
     try {
       const params = new URLSearchParams({ limit: '80' });
       if (pbxFilterSnapshot !== 'all') params.set('pbxId', pbxFilterSnapshot);

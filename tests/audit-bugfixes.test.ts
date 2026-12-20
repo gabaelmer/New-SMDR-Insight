@@ -13,6 +13,7 @@ import { hashPassword, signToken } from '../src/server/auth.ts';
 import { db, DB_PATH, initSchema } from '../src/server/db.ts';
 import { batchResolveCallParties, resolveLegParties } from '../src/server/extensionResolver.ts';
 import { buildReportDataset } from '../src/server/reports.ts';
+import { parseDurationSeconds } from '../src/server/reconciliation.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { calculateChargeFromRule } from '../src/server/smdr/rating.ts';
@@ -604,6 +605,74 @@ describe('Application audit regression fixes', () => {
       db.prepare("DELETE FROM employees WHERE employee_code IN ('IMP-OK')").run();
       db.prepare("DELETE FROM departments WHERE name = 'Audit Import Dept'").run();
     }
+  });
+
+  it('normalizes usernames case-insensitively across login and user creation', async () => {
+    const createRes = await fetch(`${baseUrl}/admin/users`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'CaseUser',
+        fullName: 'Case Test User',
+        email: 'caseuser@example.com',
+        role: 'Auditor',
+        password: 'CasePassword!2026',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: number };
+    try {
+      const dupRes = await fetch(`${baseUrl}/admin/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'caseuser',
+          fullName: 'Duplicate Case User',
+          email: 'dupcase@example.com',
+          role: 'Auditor',
+          password: 'CasePassword!2026',
+        }),
+      });
+      expect(dupRes.status).toBe(409);
+
+      const loginRes = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: '  CASEUSER  ',
+          password: 'CasePassword!2026',
+        }),
+      });
+      expect(loginRes.status).toBe(200);
+      const loginJson = (await loginRes.json()) as { user: { id: number; username: string } };
+      expect(loginJson.user.id).toBe(created.id);
+    } finally {
+      db.prepare('DELETE FROM users WHERE id = ?').run(created.id);
+    }
+  });
+
+  it('rejects unsafe integer minDur and guards float/unsafe durations in rating and reconciliation', async () => {
+    const badMinDur = await fetch(`${baseUrl}/calls?minDur=99999999999999999999`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(badMinDur.status).toBe(400);
+
+    expect(parseDurationSeconds('99999999999999999999')).toBeNull();
+    expect(parseDurationSeconds('99999999999999999:00')).toBeNull();
+
+    const charge = calculateChargeFromRule({
+      durationSec: 90.4,
+      initialChargeCentavos: 100,
+      initialIntervalSec: 60,
+      subsequentChargeCentavos: 50,
+      subsequentIntervalSec: 30.2,
+      connectionFeeCentavos: 0,
+      subscriberMarkupPct: 0,
+      taxPercent: 12,
+      roundingMode: 'proportional',
+    });
+    expect(Number.isFinite(charge.baseCostCentavos)).toBe(true);
+    expect(charge.baseCostCentavos).toBeGreaterThanOrEqual(100);
   });
 });
 

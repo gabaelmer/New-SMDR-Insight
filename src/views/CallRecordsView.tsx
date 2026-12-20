@@ -1453,7 +1453,7 @@ export function CallRecordsView({
                               onChange={() =>
                                 setVisibleColumns((prev) => ({ ...prev, [col.key]: !prev[col.key] }))
                               }
-                              className="rounded accent-teal-600"
+                              className="rounded accent-[var(--accent-primary)]"
                             />
                             <span>{col.label}</span>
                           </label>

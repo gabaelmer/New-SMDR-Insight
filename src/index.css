@@ -8,11 +8,19 @@
     --glass-tint: 0.72;
     --glass-tint-dark: 0.66;
     --dashboard-accent: #0f766e;
+    --accent-bright: #40e5cf;
     --accent-primary: #0f766e;
     --accent-hover: #115e59;
     --accent-gradient-end: #0d9488;
     --accent-soft: rgba(15, 118, 110, 0.12);
     --accent-soft-border: rgba(15, 118, 110, 0.28);
+    --capsule-text: #115e59;
+    --capsule-border: rgba(15, 118, 110, 0.34);
+    --capsule-fill-top: rgba(255, 255, 255, 0.86);
+    --capsule-fill-bottom: rgba(15, 118, 110, 0.14);
+    --capsule-radial-glow: rgba(13, 148, 136, 0.26);
+    --capsule-bar: #0f766e;
+    --capsule-glow: rgba(15, 118, 110, 0.48);
     --canvas-glow-1: rgba(20, 184, 166, 0.18);
     --canvas-glow-2: rgba(56, 189, 248, 0.17);
     --canvas-glow-3: rgba(14, 116, 144, 0.12);
@@ -32,6 +40,13 @@
     --dashboard-accent: #40e5cf;
     --accent-soft: rgba(45, 212, 191, 0.14);
     --accent-soft-border: rgba(45, 212, 191, 0.28);
+    --capsule-text: #d7faf5;
+    --capsule-border: rgba(64, 229, 207, 0.46);
+    --capsule-fill-top: rgba(15, 23, 42, 0.72);
+    --capsule-fill-bottom: rgba(15, 118, 110, 0.26);
+    --capsule-radial-glow: rgba(64, 229, 207, 0.36);
+    --capsule-bar: #40e5cf;
+    --capsule-glow: rgba(64, 229, 207, 0.70);
     --canvas-glow-1: rgba(15, 118, 110, 0.28);
     --canvas-glow-2: rgba(3, 105, 161, 0.23);
     --canvas-glow-3: rgba(15, 118, 110, 0.28);
@@ -99,6 +114,15 @@ select option {
       radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3) 0px, transparent 62%),
       radial-gradient(46vmax 42vmax at -4% 96%, rgba(15, 23, 42, 0.45) 0px, transparent 62%);
     background-attachment: fixed;
+  }
+
+  /* Warm wood-tone atmosphere when Wooden accent palette is active */
+  [data-accent="wood"] .glass-canvas {
+    background-color: #f3ebe2;
+  }
+
+  .dark[data-accent="wood"] .glass-canvas {
+    background-color: #110b07;
   }
 
   /* Primary frosted glass surface with outer hairline + inner specular highlight + ambient depth */
@@ -190,6 +214,109 @@ select option {
     box-shadow: inset 0 0 0 1px var(--accent-soft-border);
   }
 
+  /* Full-width glowing capsule for sidebar category headers */
+  .nav-category-capsule {
+    position: relative;
+    overflow: hidden;
+    border-radius: 9999px;
+    border: 1px solid var(--capsule-border);
+    color: var(--capsule-text);
+    background-image:
+      radial-gradient(78% 125% at 50% 108%, var(--capsule-radial-glow), transparent 72%),
+      linear-gradient(180deg, var(--capsule-fill-top), var(--capsule-fill-bottom));
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      0 2px 10px -2px color-mix(in srgb, var(--capsule-glow) 34%, transparent);
+    transition:
+      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      filter 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .nav-category-capsule:hover {
+    filter: brightness(1.04);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      0 4px 14px -2px color-mix(in srgb, var(--capsule-glow) 46%, transparent);
+  }
+
+  .nav-category-capsule::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    width: 48%;
+    height: 2px;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, transparent, var(--capsule-bar), transparent);
+    box-shadow: 0 0 10px 1px var(--capsule-glow);
+    pointer-events: none;
+  }
+
+  /* Compact glowing capsule for Developed by elmertech.work footer links */
+  .brand-footer-capsule {
+    position: relative;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    border-radius: 9999px;
+    border: 1px solid var(--capsule-border);
+    color: var(--capsule-text);
+    background-image:
+      radial-gradient(84% 130% at 50% 108%, var(--capsule-radial-glow), transparent 72%),
+      linear-gradient(180deg, var(--capsule-fill-top), var(--capsule-fill-bottom));
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      0 2px 10px -3px color-mix(in srgb, var(--capsule-glow) 36%, transparent);
+    transition:
+      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      filter 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 120ms ease;
+  }
+
+  .brand-footer-capsule:hover {
+    filter: brightness(1.06);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      0 4px 14px -2px color-mix(in srgb, var(--capsule-glow) 52%, transparent);
+  }
+
+  .brand-footer-capsule::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    width: 56%;
+    height: 2px;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, transparent, var(--capsule-bar), transparent);
+    box-shadow: 0 0 8px 1px var(--capsule-glow);
+    pointer-events: none;
+  }
+
+  /* Subtle warm wood-grain sheen on glowing capsules when Wooden theme is active */
+  [data-accent="wood"] .nav-category-capsule,
+  [data-accent="wood"] .brand-footer-capsule,
+  [data-accent="wood"] .glass-seg-btn[aria-pressed="true"],
+  [data-accent="wood"] .glass-seg-btn[aria-selected="true"],
+  [data-accent="wood"] .glass-seg-btn[data-active="true"] {
+    background-image:
+      repeating-linear-gradient(
+        175deg,
+        transparent 0px,
+        transparent 3px,
+        rgba(138, 83, 40, 0.045) 3px,
+        rgba(138, 83, 40, 0.045) 4px
+      ),
+      radial-gradient(78% 125% at 50% 108%, var(--capsule-radial-glow), transparent 72%),
+      linear-gradient(180deg, var(--capsule-fill-top), var(--capsule-fill-bottom));
+  }
+
   /* Floating frosted top header bar */
   .glass-header {
     background-color: rgba(255, 255, 255, calc(var(--glass-tint) + 0.02));
@@ -224,27 +351,30 @@ select option {
     box-shadow: inset 0 1px 0 var(--glass-hi);
   }
 
-  /* Sunken segmented control tray & raised frosted tab button */
+  /* Rounded pill segmented control tray & glowing active capsule tab */
   .glass-seg {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px;
-    padding: 3px;
-    border-radius: 13px;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 9999px;
+    border: 1px solid var(--glass-line);
     background-color: var(--glass-sunken);
     box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
   }
 
   .dark .glass-seg {
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.38);
   }
 
   .glass-seg-btn {
-    border: 0;
+    position: relative;
+    overflow: hidden;
+    border: 1px solid transparent;
     background: transparent;
-    border-radius: 10px;
-    padding: 5px 12px;
+    border-radius: 9999px;
+    padding: 6px 14px;
     font-size: 0.75rem;
     font-weight: 500;
     line-height: 1.3;
@@ -253,9 +383,14 @@ select option {
     cursor: pointer;
     transition:
       background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
       color 140ms ease,
       box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
       transform 100ms ease;
+  }
+
+  .glass-seg-btn:hover:not(:disabled):not([aria-pressed="true"]):not([aria-selected="true"]):not([data-active="true"]) {
+    background-color: var(--glass-hover);
   }
 
   .glass-seg-btn:active:not(:disabled) {
@@ -265,10 +400,14 @@ select option {
   .glass-seg-btn[aria-pressed="true"],
   .glass-seg-btn[aria-selected="true"],
   .glass-seg-btn[data-active="true"] {
-    background-color: var(--glass-seg-on);
+    border-color: var(--capsule-border);
+    color: var(--capsule-text);
     font-weight: 600;
+    background-image:
+      radial-gradient(82% 130% at 50% 108%, var(--capsule-radial-glow), transparent 72%),
+      linear-gradient(180deg, var(--capsule-fill-top), var(--capsule-fill-bottom));
     box-shadow:
-      0 1px 3px rgba(15, 23, 42, 0.14),
+      0 2px 10px -2px color-mix(in srgb, var(--capsule-glow) 38%, transparent),
       inset 0 1px 0 var(--glass-hi);
   }
 
@@ -276,8 +415,24 @@ select option {
   .dark .glass-seg-btn[aria-selected="true"],
   .dark .glass-seg-btn[data-active="true"] {
     box-shadow:
-      0 1px 3px rgba(0, 0, 0, 0.42),
+      0 3px 12px -2px color-mix(in srgb, var(--capsule-glow) 46%, transparent),
       inset 0 1px 0 var(--glass-hi);
+  }
+
+  .glass-seg-btn[aria-pressed="true"]::after,
+  .glass-seg-btn[aria-selected="true"]::after,
+  .glass-seg-btn[data-active="true"]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    width: min(56%, 46px);
+    height: 2px;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, transparent, var(--capsule-bar), transparent);
+    box-shadow: 0 0 9px 1px var(--capsule-glow);
+    pointer-events: none;
   }
 
   /* Frosted slide-over drawer with deep 34px blur */
@@ -455,7 +610,7 @@ select option {
   }
 
   .dark .raw-smdr-mark {
-    color: #5eead4;
+    color: var(--dashboard-accent);
   }
 
   /* Timeline vertical connector */
@@ -516,6 +671,37 @@ select option {
   .dark.ui-solid .glass-drawer {
     background-color: #0f172a;
     border-color: #1e293b;
+  }
+
+  .ui-solid .glass-seg {
+    background-color: #f1f5f9;
+    border-color: #e2e8f0;
+    box-shadow: none;
+  }
+
+  .dark.ui-solid .glass-seg {
+    background-color: #0b1220;
+    border-color: #1e293b;
+  }
+
+  .ui-solid .nav-category-capsule,
+  .ui-solid .brand-footer-capsule,
+  .ui-solid .glass-seg-btn[aria-pressed="true"],
+  .ui-solid .glass-seg-btn[aria-selected="true"],
+  .ui-solid .glass-seg-btn[data-active="true"] {
+    box-shadow: none;
+  }
+
+  [data-accent="wood"] .voip-login-stage {
+    background:
+      radial-gradient(62% 56% at 50% 42%, rgba(255, 248, 240, 0.78) 0%, rgba(242, 232, 219, 0) 70%),
+      linear-gradient(160deg, #ede2d4 0%, #f5ece1 52%, #e4d4c1 100%);
+  }
+
+  .dark[data-accent="wood"] .voip-login-stage {
+    background:
+      radial-gradient(60% 56% at 50% 44%, rgba(180, 118, 66, 0.18) 0%, rgba(17, 11, 7, 0) 72%),
+      linear-gradient(160deg, #0d0805 0%, #150e09 52%, #0c0704 100%);
   }
 
   /* Sculptural Enterprise IP Telephone Login Stage & Matte-Graphite Hardware */

@@ -45,11 +45,28 @@ import {
   OPEN_PERIOD_CALL_PREDICATE,
 } from './periodLocks.ts';
 import {
+  getDeliverySummaryCounts,
+  getPublicNotificationSettings,
+  isDeliveryInFlight,
+  processNotificationOutbox,
+  sendTestNotification,
+  updateNotificationSettings,
+} from './notifications.ts';
+import {
   computeNextRunAfter,
   getReportDeliveryStatus,
   parseScheduleFrequency,
   processDueReportSchedules,
+  runReportScheduleNow,
 } from './reportScheduler.ts';
+import {
+  detectColumnMapping,
+  exportReconciliationCsv,
+  getReconciliationBatchDetail,
+  listReconciliationBatches,
+  parseCsvTable,
+  runCarrierReconciliation,
+} from './reconciliation.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -257,7 +274,7 @@ apiRouter.put('/system/theme', requireAuth, requireRole('System Administrator'),
     colorMode: z.enum(['light', 'dark']).optional(),
     glassBlurPx: z.number().int().min(8).max(32).optional(),
     glassTintPct: z.number().int().min(45).max(92).optional(),
-    accentHue: z.enum(['teal', 'sky', 'indigo', 'emerald']).optional(),
+    accentHue: z.enum(['teal', 'sky', 'indigo', 'emerald', 'wood']).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -477,7 +494,7 @@ apiRouter.post('/auth/login', (req, res) => {
   if (username.trim().toLowerCase() === 'admin' && passcodeMatches) {
     clearLoginFailures(clientIp, username);
     let adminRow = db
-      .prepare("SELECT id, username, full_name, email, role, department_id, active FROM users WHERE username = 'admin'")
+      .prepare("SELECT id, username, full_name, email, role, department_id, active FROM users WHERE LOWER(TRIM(username)) = 'admin'")
       .get() as
       | {
           id: number;
@@ -533,7 +550,7 @@ apiRouter.post('/auth/login', (req, res) => {
   }
 
   const row = db
-    .prepare('SELECT id, username, full_name, email, role, department_id, password_hash, active FROM users WHERE username = ?')
+    .prepare('SELECT id, username, full_name, email, role, department_id, password_hash, active FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))')
     .get(username.trim()) as
     | {
         id: number;
@@ -1332,8 +1349,13 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       res.status(400).json({ error: 'Invalid minDur query parameter' });
       return;
     }
+    const minDurVal = Number(req.query.minDur.trim());
+    if (!Number.isSafeInteger(minDurVal)) {
+      res.status(400).json({ error: 'Invalid minDur query parameter' });
+      return;
+    }
     baseWhere.push('lc.total_duration_sec >= ?');
-    baseParams.push(Number(req.query.minDur.trim()));
+    baseParams.push(minDurVal);
   }
   if (req.query.minCost !== undefined && req.query.minCost !== '') {
     const minCost = parseNonNegativeInt(req.query.minCost);
@@ -3450,7 +3472,7 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
         res.status(400).json({ error: 'Invalid upload path' });
         return;
       }
-      fileName = req.file.originalname;
+      fileName = path.basename(req.file.originalname || 'smdr.log').replace(/[\r\n"]/g, '').slice(0, 120) || 'smdr.log';
       content = fs.readFileSync(resolvedUpload, 'utf8');
     }
 
@@ -4986,6 +5008,228 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
   );
   res.json({ ok: true, callType, newMarkupPct, patternsUpdated, rerated });
 });
+
+// Carrier Invoice Import & Variance Reconciliation
+apiRouter.post(
+  '/accounting/reconciliation/preview-csv',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator'),
+  upload.single('file'),
+  (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'CSV file is required.' });
+      return;
+    }
+    try {
+      const rawCsv = fs.readFileSync(file.path, 'utf8');
+      const { headers, rows } = parseCsvTable(rawCsv);
+      const suggestedMap = detectColumnMapping(headers);
+      const safeName = path.basename(file.originalname || 'invoice.csv').replace(/[\r\n"]/g, '').slice(0, 120) || 'invoice.csv';
+      res.json({
+        fileName: safeName,
+        headers,
+        suggestedMap,
+        totalRows: rows.length,
+        previewRows: rows.slice(0, 5),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to parse CSV file.' });
+    } finally {
+      try {
+        fs.unlinkSync(file.path);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
+);
+
+apiRouter.post(
+  '/accounting/reconciliation/import',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator'),
+  upload.single('file'),
+  (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'CSV file is required.' });
+      return;
+    }
+    try {
+      const columnMapSchema = z.object({
+        date: z.string().trim().min(1),
+        number: z.string().trim().min(1),
+        duration: z.string().trim().min(1),
+        amount: z.string().trim().min(1),
+      });
+      const bodySchema = z.object({
+        name: z.string().trim().min(1).max(120),
+        carrierName: z.string().trim().max(100).optional().default(''),
+        billingPeriodId: z.preprocess(
+          (v) => (v === '' || v === null || v === undefined ? null : Number(v)),
+          z.number().int().positive().nullable()
+        ),
+        durationToleranceSec: z.preprocess(
+          (v) => (v === '' || v === null || v === undefined ? 5 : Number(v)),
+          z.number().int().min(0).max(3600)
+        ),
+        amountToleranceCentavos: z.preprocess(
+          (v) => (v === '' || v === null || v === undefined ? 50 : Number(v)),
+          z.number().int().min(0).max(1_000_000)
+        ),
+        dateToleranceDays: z.preprocess(
+          (v) => (v === '' || v === null || v === undefined ? 0 : Number(v)),
+          z.number().int().min(0).max(7)
+        ),
+        columnMap: z.preprocess((v) => {
+          if (typeof v === 'string') {
+            try {
+              return JSON.parse(v);
+            } catch {
+              return null;
+            }
+          }
+          return v;
+        }, columnMapSchema),
+      });
+
+      const parsed = bodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid reconciliation import parameters.' });
+        return;
+      }
+
+      if (parsed.data.billingPeriodId !== null) {
+        const periodExists = db
+          .prepare('SELECT id FROM billing_periods WHERE id = ?')
+          .get(parsed.data.billingPeriodId);
+        if (!periodExists) {
+          res.status(404).json({ error: 'Selected billing period was not found.' });
+          return;
+        }
+      }
+
+      const rawCsv = fs.readFileSync(file.path, 'utf8');
+      const safeName = path.basename(file.originalname || 'invoice.csv').replace(/[\r\n"]/g, '').slice(0, 120) || 'invoice.csv';
+      const result = runCarrierReconciliation({
+        name: parsed.data.name,
+        carrierName: parsed.data.carrierName,
+        billingPeriodId: parsed.data.billingPeriodId,
+        fileName: safeName,
+        rawCsv,
+        columnMap: parsed.data.columnMap,
+        durationToleranceSec: parsed.data.durationToleranceSec,
+        amountToleranceCentavos: parsed.data.amountToleranceCentavos,
+        dateToleranceDays: parsed.data.dateToleranceDays,
+        createdBy: req.user!.username,
+      });
+
+      logAudit(
+        req.user!.username,
+        'IMPORT_RECONCILIATION',
+        'carrier_reconciliation_batches',
+        String(result.batch.id),
+        `Imported carrier invoice "${result.batch.name}" (${result.batch.total_invoice_lines} lines: ${result.batch.matched_count} matched, ${result.batch.variance_count} variance, ${result.batch.unmatched_invoice_count} invoice-only, ${result.batch.unmatched_smdr_count} SMDR-only, ${result.skippedRows} skipped).`
+      );
+
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Reconciliation import failed.' });
+    } finally {
+      try {
+        fs.unlinkSync(file.path);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
+);
+
+apiRouter.get(
+  '/accounting/reconciliation',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator', 'Auditor'),
+  (_req, res) => {
+    res.json({ batches: listReconciliationBatches() });
+  }
+);
+
+apiRouter.get(
+  '/accounting/reconciliation/:id',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator', 'Auditor'),
+  (req, res) => {
+    const batchId = parsePositiveInt(req.params.id);
+    if (!batchId) {
+      res.status(400).json({ error: 'Invalid reconciliation batch id.' });
+      return;
+    }
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const limit = parsePositiveInt(req.query.limit) ?? 200;
+    const offset = parseNonNegativeInt(req.query.offset) ?? 0;
+
+    const detail = getReconciliationBatchDetail(batchId, { status, search, limit, offset });
+    if (!detail) {
+      res.status(404).json({ error: 'Reconciliation batch not found.' });
+      return;
+    }
+    res.json(detail);
+  }
+);
+
+apiRouter.get(
+  '/accounting/reconciliation/:id/export',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator', 'Auditor'),
+  (req, res) => {
+    const batchId = parsePositiveInt(req.params.id);
+    if (!batchId) {
+      res.status(400).json({ error: 'Invalid reconciliation batch id.' });
+      return;
+    }
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const exported = exportReconciliationCsv(batchId, status);
+    if (!exported) {
+      res.status(404).json({ error: 'Reconciliation batch not found.' });
+      return;
+    }
+    const safeFileName = exported.fileName.replace(/[\r\n"]/g, '');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+    res.send(exported.csv);
+  }
+);
+
+apiRouter.delete(
+  '/accounting/reconciliation/:id',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator'),
+  (req, res) => {
+    const batchId = parsePositiveInt(req.params.id);
+    if (!batchId) {
+      res.status(400).json({ error: 'Invalid reconciliation batch id.' });
+      return;
+    }
+    const existing = db
+      .prepare('SELECT id, name FROM carrier_reconciliation_batches WHERE id = ?')
+      .get(batchId) as { id: number; name: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Reconciliation batch not found.' });
+      return;
+    }
+    db.prepare('DELETE FROM carrier_reconciliation_batches WHERE id = ?').run(batchId);
+    logAudit(
+      req.user!.username,
+      'DELETE_RECONCILIATION',
+      'carrier_reconciliation_batches',
+      String(batchId),
+      `Deleted carrier reconciliation batch "${existing.name}".`
+    );
+    res.json({ ok: true });
+  }
+);
 
 // Enterprise & Organization Management
 apiRouter.get('/organization', requireAuth, (_req, res) => {
@@ -7282,7 +7526,8 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
     reportType: z.string().min(2),
     frequency: z.string().trim().min(2).max(80),
     format: z.enum(['csv', 'xlsx', 'pdf']).default('pdf'),
-    recipients: z.string().trim().min(3).max(200),
+    recipients: z.string().trim().max(200).default(''),
+    deliveryChannel: z.enum(['email', 'webhook', 'both', 'archive_only']).optional().default('email'),
     timezone: z.string().trim().min(2).max(80).optional(),
     filters: scheduleFilterSchema.optional(),
     enabled: z.boolean().default(true),
@@ -7293,6 +7538,10 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
     return;
   }
   const d = parsed.data;
+  if ((d.deliveryChannel === 'email' || d.deliveryChannel === 'both') && d.recipients.trim().length < 3) {
+    res.status(400).json({ error: 'Provide at least one recipient email for email delivery.' });
+    return;
+  }
   let parsedFrequency;
   try {
     parsedFrequency = parseScheduleFrequency(d.frequency);
@@ -7323,13 +7572,18 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
 
   const nextRunAt = computeNextRunAfter(parsedFrequency, resolvedTz, new Date(), false).toISOString();
   const deliveryStatusInfo = getReportDeliveryStatus();
-  const initialDeliveryStatus = deliveryStatusInfo.deliveryConfigured ? 'pending' : 'saved_only';
+  const initialDeliveryStatus =
+    d.deliveryChannel === 'archive_only'
+      ? 'saved_only'
+      : deliveryStatusInfo.deliveryConfigured
+        ? 'pending'
+        : 'saved_only';
 
   const ins = db
     .prepare(
       `INSERT INTO report_schedules (
-        name, report_type, frequency, format, recipients, timezone, filters_json, filters_verified, enabled, next_run_at, delivery_status, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+        name, report_type, frequency, format, recipients, delivery_channel, timezone, filters_json, filters_verified, enabled, next_run_at, delivery_status, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
     )
     .run(
       d.name,
@@ -7337,6 +7591,7 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
       d.frequency,
       d.format,
       d.recipients,
+      d.deliveryChannel,
       resolvedTz,
       JSON.stringify(scopedFilters),
       d.enabled ? 1 : 0,
@@ -7345,13 +7600,14 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
       req.user!.username
     );
   const scheduleId = Number(ins.lastInsertRowid);
-  logAudit(req.user!.username, 'CREATE_REPORT_SCHEDULE', 'report_schedules', scheduleId, `Created schedule "${d.name}" (${d.frequency}, ${resolvedTz})`);
+  logAudit(req.user!.username, 'CREATE_REPORT_SCHEDULE', 'report_schedules', scheduleId, `Created schedule "${d.name}" (${d.frequency}, ${resolvedTz}, ${d.deliveryChannel})`);
   res.status(201).json({
     id: scheduleId,
     timezone: resolvedTz,
     filters: scopedFilters,
     filters_verified: 1,
     needsFilterReview: false,
+    delivery_channel: d.deliveryChannel,
     next_run_at: nextRunAt,
     delivery_status: initialDeliveryStatus,
     schedulerStatus: deliveryStatusInfo,
@@ -7402,7 +7658,8 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
   const schema = z.object({
     enabled: z.boolean().optional(),
     frequency: z.string().trim().min(2).max(80).optional(),
-    recipients: z.string().trim().min(3).max(200).optional(),
+    recipients: z.string().trim().max(200).optional(),
+    deliveryChannel: z.enum(['email', 'webhook', 'both', 'archive_only']).optional(),
     timezone: z.string().trim().min(2).max(80).optional(),
     filters: scheduleFilterSchema.optional(),
     verifyFilters: z.boolean().optional(),
@@ -7455,25 +7712,69 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
       : existing.next_run_at;
 
   db.prepare(
-    'UPDATE report_schedules SET enabled = ?, frequency = ?, recipients = COALESCE(?, recipients), timezone = ?, filters_json = ?, filters_verified = ?, next_run_at = ? WHERE id = ?'
-  ).run(nextEnabled, nextFrequency, d.recipients ?? null, nextTz, nextFiltersJson, nextFiltersVerified, nextRunAt, id);
+    'UPDATE report_schedules SET enabled = ?, frequency = ?, recipients = COALESCE(?, recipients), delivery_channel = COALESCE(?, delivery_channel), timezone = ?, filters_json = ?, filters_verified = ?, next_run_at = ? WHERE id = ?'
+  ).run(nextEnabled, nextFrequency, d.recipients ?? null, d.deliveryChannel ?? null, nextTz, nextFiltersJson, nextFiltersVerified, nextRunAt, id);
   logAudit(
     req.user!.username,
     'UPDATE_REPORT_SCHEDULE',
     'report_schedules',
     id,
-    `${existing.name} set to ${nextEnabled ? 'Active' : 'Paused'}`
+    `${existing.name} set to ${nextEnabled ? 'Active' : 'Paused'}${d.deliveryChannel ? ` (${d.deliveryChannel})` : ''}`
   );
   res.json({
     ok: true,
     enabled: Boolean(nextEnabled),
     next_run_at: nextRunAt,
     timezone: nextTz,
+    delivery_channel: d.deliveryChannel,
     filters_json: nextFiltersJson,
     filters_verified: nextFiltersVerified,
     needsFilterReview: nextFiltersVerified === 0,
   });
 });
+
+apiRouter.post(
+  '/reports/schedules/:id/run',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid schedule ID.' });
+      return;
+    }
+    const existing = db
+      .prepare('SELECT id, name, filters_json FROM report_schedules WHERE id = ?')
+      .get(id) as { id: number; name: string; filters_json: string | null } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Report schedule not found.' });
+      return;
+    }
+    const deptScope = getDepartmentScope(req.user);
+    if (deptScope.scoped) {
+      let existingDeptId: number | null = null;
+      try {
+        const parsedExisting = JSON.parse(existing.filters_json || '{}') as { departmentId?: number };
+        existingDeptId = typeof parsedExisting.departmentId === 'number' ? parsedExisting.departmentId : null;
+      } catch {
+        existingDeptId = null;
+      }
+      if (!deptScope.departmentId || existingDeptId !== deptScope.departmentId) {
+        res.status(403).json({ error: 'Access denied to report schedule outside your department.' });
+        return;
+      }
+    }
+    const outcome = await runReportScheduleNow(id, { triggeredBy: req.user!.username });
+    logAudit(
+      req.user!.username,
+      'RUN_REPORT_SCHEDULE_MANUAL',
+      'report_schedules',
+      id,
+      `Manual run of "${existing.name}": ${outcome.status} (${outcome.deliveryStatus})`
+    );
+    res.json(outcome);
+  })
+);
 
 apiRouter.get('/reports/schedules/:id/runs', requireAuth, (req, res) => {
   const id = parsePositiveInt(req.params.id);
@@ -7860,7 +8161,194 @@ apiRouter.post(
   }
 );
 
-// Administration, Users, Backups & Native Linux Deployment Console
+// Outbound Notification Delivery (SMTP Email & Webhooks)
+apiRouter.get(
+  '/notifications/settings',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator', 'Auditor'),
+  (_req, res) => {
+    const settings = getPublicNotificationSettings();
+    const summary = getDeliverySummaryCounts();
+    res.json({ settings, summary, schedulerStatus: getReportDeliveryStatus() });
+  }
+);
+
+apiRouter.put(
+  '/notifications/settings',
+  requireAuth,
+  requireRole('System Administrator'),
+  (req, res) => {
+    const schema = z.object({
+      smtpEnabled: z.boolean().optional(),
+      smtpHost: z.string().max(255).optional(),
+      smtpPort: z.number().int().min(1).max(65535).optional(),
+      smtpSecure: z.enum(['starttls', 'tls', 'none']).optional(),
+      smtpUsername: z.string().max(255).optional(),
+      smtpPassword: z.string().max(500).optional(),
+      clearSmtpPassword: z.boolean().optional(),
+      smtpFrom: z.string().max(255).optional(),
+      smtpRejectUnauthorized: z.boolean().optional(),
+      webhookEnabled: z.boolean().optional(),
+      webhookFormat: z.enum(['json', 'slack', 'teams']).optional(),
+      webhookUrl: z.string().max(1000).optional(),
+      webhookSecret: z.string().max(500).optional(),
+      clearWebhookSecret: z.boolean().optional(),
+      webhookAllowHttp: z.boolean().optional(),
+      alertsEmailEnabled: z.boolean().optional(),
+      alertsWebhookEnabled: z.boolean().optional(),
+      alertsMinSeverity: z.enum(['info', 'warning', 'critical']).optional(),
+      alertsRecipients: z.string().max(1000).optional(),
+      alertsCooldownSec: z.number().int().min(0).max(86400).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid outbound delivery settings payload.' });
+      return;
+    }
+    try {
+      const updated = updateNotificationSettings(parsed.data, req.user!.username);
+      const summary = getDeliverySummaryCounts();
+      logAudit(
+        req.user!.username,
+        'UPDATE_NOTIFICATION_SETTINGS',
+        'notification_settings',
+        1,
+        `Updated delivery settings: smtp=${updated.smtpEnabled}, webhook=${updated.webhookEnabled} (${updated.webhookFormat}), alertsEmail=${updated.alertsEmailEnabled}, alertsWebhook=${updated.alertsWebhookEnabled}, minSeverity=${updated.alertsMinSeverity}`
+      );
+      res.json({ settings: updated, summary, schedulerStatus: getReportDeliveryStatus() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save delivery settings.' });
+    }
+  }
+);
+
+apiRouter.post(
+  '/notifications/test',
+  requireAuth,
+  requireRole('System Administrator'),
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      channel: z.enum(['email', 'webhook']),
+      toEmail: z.string().max(255).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Specify channel "email" or "webhook".' });
+      return;
+    }
+    try {
+      const result = await sendTestNotification({
+        channel: parsed.data.channel,
+        toEmail: parsed.data.toEmail,
+        requestedBy: req.user!.username,
+      });
+      logAudit(
+        req.user!.username,
+        'TEST_NOTIFICATION_CHANNEL',
+        'notification_deliveries',
+        result.deliveryId,
+        `Test ${parsed.data.channel}: ${result.ok ? 'sent' : `failed (${result.error ?? 'error'})`}`
+      );
+      res.status(result.ok ? 200 : 502).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Test delivery failed.' });
+    }
+  })
+);
+
+apiRouter.get(
+  '/notifications/deliveries',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator', 'Auditor'),
+  (req, res) => {
+    const statusFilter = typeof req.query.status === 'string' && req.query.status !== 'all' ? req.query.status : null;
+    const channelFilter = typeof req.query.channel === 'string' && req.query.channel !== 'all' ? req.query.channel : null;
+    const kindFilter = typeof req.query.eventKind === 'string' && req.query.eventKind !== 'all' ? req.query.eventKind : null;
+    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 50;
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.floor(limitRaw), 1), 200) : 50;
+
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    if (statusFilter && ['pending', 'retry_pending', 'sent', 'failed'].includes(statusFilter)) {
+      conds.push('status = ?');
+      params.push(statusFilter);
+    }
+    if (channelFilter && ['email', 'webhook'].includes(channelFilter)) {
+      conds.push('channel = ?');
+      params.push(channelFilter);
+    }
+    if (kindFilter && ['alert', 'report', 'test'].includes(kindFilter)) {
+      conds.push('event_kind = ?');
+      params.push(kindFilter);
+    }
+    const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const deliveries = db
+      .prepare(
+        `SELECT id, event_kind, channel, target, subject, attachment_name, alert_event_id, schedule_id,
+                status, attempt_count, next_retry_at, last_error, response_code, created_at, sent_at
+         FROM notification_deliveries
+         ${whereSql}
+         ORDER BY id DESC
+         LIMIT ?`
+      )
+      .all(...params, limit);
+    res.json({ deliveries, summary: getDeliverySummaryCounts() });
+  }
+);
+
+apiRouter.post(
+  '/notifications/deliveries/:id/retry',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid delivery ID.' });
+      return;
+    }
+    const row = db
+      .prepare('SELECT id, status, channel, target FROM notification_deliveries WHERE id = ?')
+      .get(id) as { id: number; status: string; channel: string; target: string } | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Delivery record not found.' });
+      return;
+    }
+    if (row.status === 'sent') {
+      res.status(409).json({ error: 'This delivery has already been sent and cannot be retried.' });
+      return;
+    }
+    if (isDeliveryInFlight(id)) {
+      res.status(409).json({ error: 'This delivery is currently being sent. Please wait a moment and refresh.' });
+      return;
+    }
+    const reset = db
+      .prepare(
+        "UPDATE notification_deliveries SET status = 'pending', attempt_count = 0, next_retry_at = NULL, last_error = NULL WHERE id = ? AND status != 'sent'"
+      )
+      .run(id);
+    if (reset.changes === 0) {
+      res.status(409).json({ error: 'This delivery has already been sent and cannot be retried.' });
+      return;
+    }
+    const out = await processNotificationOutbox({ onlyId: id });
+    const updated = db
+      .prepare(
+        `SELECT id, event_kind, channel, target, subject, attachment_name, status, attempt_count, last_error, response_code, created_at, sent_at
+         FROM notification_deliveries WHERE id = ?`
+      )
+      .get(id);
+    logAudit(
+      req.user!.username,
+      'RETRY_NOTIFICATION_DELIVERY',
+      'notification_deliveries',
+      id,
+      `Retried ${row.channel} delivery to ${row.target} (sent=${out.sent}, failed=${out.failed})`
+    );
+    res.json({ ok: out.sent > 0, result: out, delivery: updated });
+  })
+);
+
+// Administration, Users, Backups & Deployment Console
 apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
   const users = db
     .prepare(
@@ -7868,7 +8356,6 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
     )
     .all();
   const departments = db.prepare('SELECT id, name, division FROM departments ORDER BY name').all();
-  const auditLogs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 80').all();
   const retentionPolicy = getDataRetentionPolicy();
   const archives = listArchiveFiles();
   const backups = fs.existsSync(BACKUPS_DIR)
@@ -7978,7 +8465,6 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
   res.json({
     users,
     departments,
-    auditLogs,
     backups,
     archives,
     retentionPolicy,
@@ -8012,7 +8498,7 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
     return;
   }
   const d = parsed.data;
-  if (db.prepare('SELECT id FROM users WHERE username = ?').get(d.username)) {
+  if (db.prepare('SELECT id FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))').get(d.username)) {
     res.status(409).json({ error: `Username "${d.username}" already exists.` });
     return;
   }
@@ -8140,7 +8626,7 @@ apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator')
     return;
   }
   await db.backup(dest);
-  logAudit(req.user!.username, 'CREATE_BACKUP', 'backup', fileName, `Database snapshot created (${DB_PATH})`);
+  logAudit(req.user!.username, 'CREATE_BACKUP', 'backup', fileName, 'Database snapshot created');
   res.json({ fileName });
 }));
 
@@ -8216,7 +8702,12 @@ apiRouter.post(
           msg.includes('not a valid SQLite') ||
           msg.includes('integrity verification failed') ||
           msg.includes('missing required SMDR Insight tables');
-        res.status(isValidationErr ? 400 : 500).json({ error: msg });
+        if (!isValidationErr) {
+          console.error('[Backup Restore] Unexpected error:', err);
+        }
+        res
+          .status(isValidationErr ? 400 : 500)
+          .json({ error: isValidationErr ? msg : 'Unable to restore uploaded database backup.' });
       } finally {
         smdrCollector.startAll();
       }
@@ -8426,7 +8917,14 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Data retention job failed.';
-    res.status(msg.includes('already running') ? 409 : 500).json({ error: msg });
+    const isConflict = msg.includes('already running') || msg.includes('eligibility changed');
+    const isSafeClientErr = isConflict || msg.includes('Archive verification failed');
+    if (!isSafeClientErr) {
+      console.error('[Retention] Manual run failed:', err);
+    }
+    res
+      .status(isConflict ? 409 : 500)
+      .json({ error: isSafeClientErr ? msg : 'Data retention job failed.' });
   }
 });
 
@@ -8448,12 +8946,12 @@ apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Admi
 const AUDIT_CATEGORY_FILTERS: Record<string, string> = {
   users: "al.entity_type IN ('users', 'user')",
   tariffs: "al.entity_type IN ('tariff_plans', 'digit_patterns', 'rate_versions')",
-  accounting: "al.entity_type IN ('billing_periods', 'billing_adjustments', 'logical_calls')",
-  pbx: "al.entity_type IN ('pbx_system', 'smdr_parse_errors', 'simulator')",
+  accounting: "al.entity_type IN ('billing_periods', 'billing_adjustments', 'logical_calls', 'carrier_reconciliation_batches')",
+  pbx: "al.entity_type IN ('pbx_system', 'smdr_parse_errors', 'simulator', 'raw_smdr_records')",
   organization:
     "al.entity_type IN ('enterprises', 'sites', 'trunk_groups', 'trunks', 'account_codes', 'area_codes', 'employees', 'departments', 'cost_centers', 'extensions')",
   reports: "al.entity_type IN ('report_jobs', 'report_schedules')",
-  alerts: "al.entity_type IN ('alert_rules', 'alert_events')",
+  alerts: "al.entity_type IN ('alert_rules', 'alert_events', 'notification_settings', 'notification_deliveries')",
   system: "al.entity_type IN ('system_settings', 'backup', 'audit_logs')",
   auth: "(al.entity_type = 'session' OR al.action IN ('LOGIN', 'LOGOUT', 'ADMIN_BOOTSTRAP'))",
 };
@@ -8557,7 +9055,7 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
       res.status(400).json({ error: 'Invalid page query parameter' });
       return;
     }
-    page = parsedPage;
+    page = Math.min(100_000, parsedPage);
   }
   let limit = 30;
   if (req.query.limit !== undefined && req.query.limit !== '') {

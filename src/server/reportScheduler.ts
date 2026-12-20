@@ -954,6 +954,129 @@ export async function processDueReportSchedules(options?: {
   return result;
 }
 
+export async function runReportScheduleNow(
+  scheduleId: number,
+  options?: { transport?: ReportDeliveryTransport; triggeredBy?: string }
+): Promise<{
+  runId: number;
+  status: 'completed' | 'failed';
+  deliveryStatus: string;
+  fileName?: string;
+  rowCount?: number;
+  message: string;
+}> {
+  ensureReportSchedulerSchema();
+  const schedule = db
+    .prepare('SELECT * FROM report_schedules WHERE id = ?')
+    .get(scheduleId) as ScheduleRow | undefined;
+  if (!schedule) {
+    throw new Error('Report schedule not found.');
+  }
+  const parsedFreq = parseScheduleFrequency(schedule.frequency);
+  const tz = schedule.timezone && isValidIanaTimeZone(schedule.timezone) ? schedule.timezone : getEnterpriseDefaultTimeZone();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const windowDates = computeDueWindow(parsedFreq, tz, now);
+  const savedFilters = parseScopedFilters(schedule.filters_json);
+  const mergedFilters: ReportFilterInput = {
+    ...savedFilters,
+    startDate: windowDates.startDate,
+    endDate: windowDates.endDate,
+  };
+  const exportFormat = (
+    schedule.format === 'csv' || schedule.format === 'xlsx' || schedule.format === 'pdf'
+      ? schedule.format
+      : 'pdf'
+  ) as 'csv' | 'xlsx' | 'pdf';
+  const idempotencyKey = `manual:${now.getTime()}:${Math.random().toString(36).slice(2, 8)}`;
+  const insRun = db
+    .prepare(
+      `INSERT INTO report_schedule_runs (
+        schedule_id, idempotency_key, scheduled_for_utc, started_at, status, attempt_count, delivery_status
+      ) VALUES (?, ?, ?, ?, 'running', 1, 'pending')`
+    )
+    .run(schedule.id, idempotencyKey, nowIso, nowIso);
+  const runId = Number(insRun.lastInsertRowid);
+  const transport = options?.transport ?? activeDeliveryTransport;
+
+  try {
+    const exported = await writeReportExportFile({
+      reportType: schedule.report_type,
+      format: exportFormat,
+      filters: mergedFilters,
+      generatedBy: `manual:${options?.triggeredBy || schedule.name}`,
+    });
+    db.prepare('UPDATE report_schedule_runs SET report_job_id = ? WHERE id = ?').run(exported.jobId, runId);
+
+    const delivery = await transport.deliver({
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      reportType: schedule.report_type,
+      format: exportFormat,
+      recipients: parseRecipients(schedule.recipients),
+      fileName: exported.fileName,
+      filePath: path.join(REPORTS_DIR, exported.fileName),
+      rowCount: exported.rowCount,
+      scheduledForUtc: nowIso,
+      deliveryKey: `${schedule.id}:${idempotencyKey}`,
+      attemptCount: 1,
+    });
+
+    const completedIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE report_schedule_runs
+       SET status = 'completed',
+           completed_at = ?,
+           delivery_status = ?,
+           delivery_message = ?,
+           error_message = NULL
+       WHERE id = ?`
+    ).run(completedIso, delivery.mode, delivery.message, runId);
+    db.prepare(
+      `UPDATE report_schedules
+       SET last_run_at = ?,
+           last_run_status = 'completed',
+           delivery_status = ?,
+           last_error = NULL
+       WHERE id = ?`
+    ).run(completedIso, delivery.mode, schedule.id);
+
+    return {
+      runId,
+      status: 'completed',
+      deliveryStatus: delivery.mode,
+      fileName: exported.fileName,
+      rowCount: exported.rowCount,
+      message: delivery.message,
+    };
+  } catch (err) {
+    const completedIso = new Date().toISOString();
+    const errMsg = err instanceof Error ? err.message : String(err);
+    db.prepare(
+      `UPDATE report_schedule_runs
+       SET status = 'failed',
+           completed_at = ?,
+           delivery_status = 'failed',
+           error_message = ?
+       WHERE id = ?`
+    ).run(completedIso, errMsg, runId);
+    db.prepare(
+      `UPDATE report_schedules
+       SET last_run_at = ?,
+           last_run_status = 'failed',
+           delivery_status = 'failed',
+           last_error = ?
+       WHERE id = ?`
+    ).run(completedIso, errMsg, schedule.id);
+    return {
+      runId,
+      status: 'failed',
+      deliveryStatus: 'failed',
+      message: errMsg,
+    };
+  }
+}
+
 let schedulerTimer: NodeJS.Timeout | null = null;
 let tickInFlight = false;
 

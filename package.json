@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run tests",
+    "test:e2e": "playwright test",
     "check:hygiene": "node scripts/check-repo-hygiene.mjs"
   },
   "files": [
@@ -31,6 +32,7 @@
     "@fontsource/jetbrains-mono": "^5.3.1",
     "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@tanstack/react-table": "^9.3.1",
+    "@types/nodemailer": "^8.0.2",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
     "echarts": "^6.1.0",
@@ -38,6 +40,7 @@
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "multer": "^2.5.0",
+    "nodemailer": "^10.6.7",
     "pdfkit": "^0.21.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
@@ -46,6 +49,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^4.17.21",

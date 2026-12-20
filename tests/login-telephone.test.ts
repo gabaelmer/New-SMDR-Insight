@@ -12,7 +12,9 @@ import {
   readPreferredClockFormat,
 } from '../src/lib/clock.ts';
 import { phoneAudio } from '../src/lib/phoneAudio.ts';
-import { getPreferredInitialColorMode, readStoredColorMode } from '../src/lib/theme.ts';
+import { getAccentHex, getPreferredInitialColorMode, normalizeUiTheme, readStoredColorMode } from '../src/lib/theme.ts';
+import { ACCENT_HEX_MAP } from '../src/server/theme.ts';
+import { getChartTokens } from '../src/components/EChartPanel.tsx';
 
 describe('Interactive IP Telephone Login Module', () => {
   it('enforces strict LED state priority across all 7 states', () => {
@@ -162,5 +164,25 @@ describe('Interactive IP Telephone Login Module', () => {
     // Caps Lock detection & friendly network failure message present
     expect(loginFormSrc).toContain("getModifierState('CapsLock')");
     expect(authGateSrc).toContain('Unable to connect to the server. Please try again.');
+  });
+
+  it('supports the wooden accent theme consistently across client, server, and charts, and wires capsules + handset lift', () => {
+    const woodTheme = normalizeUiTheme({ accentHue: 'wood', colorMode: 'dark' });
+    expect(woodTheme.accentHue).toBe('wood');
+    expect(getAccentHex('wood')).toBe(ACCENT_HEX_MAP.wood.primary);
+    expect(getChartTokens(true, 'wood').accentPrimary).toBe(ACCENT_HEX_MAP.wood.primary);
+    expect(getChartTokens(false, 'wood').accentPrimary).toBe(ACCENT_HEX_MAP.wood.primary);
+
+    const sidebarSrc = fs.readFileSync(path.resolve('src/components/AppSidebar.tsx'), 'utf8');
+    const shellSrc = fs.readFileSync(path.resolve('src/components/login/TelephoneShell.tsx'), 'utf8');
+    const handsetSrc = fs.readFileSync(path.resolve('src/components/login/TelephoneHandset.tsx'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+
+    expect(sidebarSrc).toContain('nav-category-capsule');
+    expect(sidebarSrc).toContain('brand-footer-capsule');
+    expect(shellSrc).toContain('brand-footer-capsule');
+    expect(cssSrc).toContain('[data-accent="wood"]');
+    expect(handsetSrc).toContain("transformOrigin: '45% 75%'");
+    expect(handsetSrc).toContain('y: offHook ? -15 : 0');
   });
 });

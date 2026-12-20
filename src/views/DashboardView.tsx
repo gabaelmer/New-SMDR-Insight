@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, SparklineMetricTile, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
-import { EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
+import { EChartPanel, escapeHtml, getChartTokens, hexToRgba } from '../components/EChartPanel.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp, getLocalIsoDate } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -470,7 +470,7 @@ export function DashboardView({
             y2: 1,
             colorStops: [
               { offset: 0, color: tokens.palette[0] },
-              { offset: 1, color: darkMode ? 'rgba(45, 212, 191, 0.28)' : 'rgba(15, 118, 110, 0.35)' },
+              { offset: 1, color: hexToRgba(tokens.palette[0], darkMode ? 0.28 : 0.35) },
             ],
           },
         },

@@ -331,12 +331,15 @@ export function parseSmdrRecord(
   }
 
   // Special records: Time Change & Clock Malfunction
+  const safeReceivedIso = Number.isNaN(receivedAt.getTime())
+    ? new Date().toISOString()
+    : receivedAt.toISOString();
   if (rawLine.startsWith('*') && /TIME\s*CHANGE/i.test(rawLine)) {
     return {
       ok: true,
       recordType: 'time_change',
       profileCode: configuredProfileCode ?? 'special',
-      startedAtIso: receivedAt.toISOString(),
+      startedAtIso: safeReceivedIso,
       callingParty: 'SYSTEM',
       calledParty: 'TIME_CHANGE',
       completionStatus: 'S',
@@ -349,7 +352,7 @@ export function parseSmdrRecord(
       ok: true,
       recordType: 'clock_malfunction',
       profileCode: configuredProfileCode ?? 'special',
-      startedAtIso: receivedAt.toISOString(),
+      startedAtIso: safeReceivedIso,
       callingParty: 'SYSTEM',
       calledParty: 'CLOCK_ERR',
       completionStatus: 'E',

@@ -1,5 +1,5 @@
 import { CheckCircle2, Eye, EyeOff, KeyRound, X } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
 
@@ -27,6 +27,9 @@ export function ChangePasswordModal({
   const [successMsg, setSuccessMsg] = useState('');
   const [envNotice, setEnvNotice] = useState('');
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     setCurrentPassword('');
@@ -42,12 +45,12 @@ export function ChangePasswordModal({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

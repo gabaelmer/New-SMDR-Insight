@@ -18,6 +18,10 @@ for (const dir of [DATA_DIR, SPOOL_DIR, IMPORTS_DIR, BACKUPS_DIR, REPORTS_DIR, A
   fs.mkdirSync(dir, { recursive: true });
 }
 
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 function quarantineCorruptedDatabaseFiles(dbPath: string, backupRootDir: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const quarantineDir = path.join(backupRootDir, `corrupted-${stamp}`);

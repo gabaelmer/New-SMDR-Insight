@@ -4,7 +4,7 @@ import path from 'path';
 import PDFDocument from 'pdfkit';
 import writeXlsxFile, { type Row as XlsxRow } from 'write-excel-file/node';
 import { escapeCsvCell } from '../lib/csv.ts';
-import { db, REPORTS_DIR } from './db.ts';
+import { db, escapeLikePattern, REPORTS_DIR } from './db.ts';
 import { batchResolveCallParties, type ResolvableCallInput } from './extensionResolver.ts';
 import { getControllerTimeZone, getZonedParts, utcIsoToLocalDateHour, zonedWallClockToUtcDate } from './smdr/timezone.ts';
 import { ACCENT_HEX_MAP, getUiThemeSettings } from './theme.ts';
@@ -465,9 +465,9 @@ export function buildReportWhereClause(
     }
   }
   if (filters.search && filters.search.trim()) {
-    const q = `%${filters.search.trim()}%`;
+    const q = `%${escapeLikePattern(filters.search.trim())}%`;
     where.push(
-      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.extension_number, '') LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ? OR (COALESCE(emp.full_name, '') || ' (' || COALESCE(lc.extension_number, '') || ')') LIKE ? OR EXISTS (SELECT 1 FROM extensions ext_r JOIN extension_assignments ea_r ON ea_r.extension_id = ext_r.id JOIN employees emp_r ON emp_r.id = ea_r.employee_id WHERE ext_r.pbx_id = lc.pbx_id AND ea_r.effective_from <= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= ea_r.effective_from) AND (TRIM(ext_r.extension_number) = TRIM(lc.calling_party) OR TRIM(ext_r.extension_number) = TRIM(lc.called_party)) AND (emp_r.full_name LIKE ? OR (emp_r.full_name || ' (' || TRIM(ext_r.extension_number) || ')') LIKE ?)))`
+      `(lc.calling_party LIKE ? ESCAPE '\\' OR lc.called_party LIKE ? ESCAPE '\\' OR COALESCE(lc.extension_number, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.dialed_digits, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.normalized_number, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.account_code, '') LIKE ? ESCAPE '\\' OR COALESCE(emp.full_name, '') LIKE ? ESCAPE '\\' OR (COALESCE(emp.full_name, '') || ' (' || COALESCE(lc.extension_number, '') || ')') LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM extensions ext_r JOIN extension_assignments ea_r ON ea_r.extension_id = ext_r.id JOIN employees emp_r ON emp_r.id = ea_r.employee_id WHERE ext_r.pbx_id = lc.pbx_id AND ea_r.effective_from <= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= ea_r.effective_from) AND (TRIM(ext_r.extension_number) = TRIM(lc.calling_party) OR TRIM(ext_r.extension_number) = TRIM(lc.called_party)) AND (emp_r.full_name LIKE ? ESCAPE '\\' OR (emp_r.full_name || ' (' || TRIM(ext_r.extension_number) || ')') LIKE ? ESCAPE '\\')))`
     );
     params.push(q, q, q, q, q, q, q, q, q, q);
   }

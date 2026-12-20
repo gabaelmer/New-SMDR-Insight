@@ -3,6 +3,7 @@ import { DEFAULT_PH_AREA_CODES } from './smdr/classifier.ts';
 import { ingestRawSmdrLine } from './smdr/collector.ts';
 import { encodeFixedWidthRecord, RECOMMENDED_MIVB_SMDR_OPTIONS, SMDR_PROFILES } from './smdr/profiles.ts';
 import { SIMULATOR_PORT } from './smdr/simulator.ts';
+import { utcIsoToLocalDate } from './smdr/timezone.ts';
 
 export function seedInitialData(options?: { cleanProduction?: boolean }): void {
   const isProductionClean =
@@ -202,9 +203,10 @@ export function seedInitialData(options?: { cleanProduction?: boolean }): void {
     }
 
     // Billing Periods
-    const now = new Date();
-    const currentCode = now.toISOString().slice(0, 7);
-    const lastDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+    const nowLocalDate = utcIsoToLocalDate(new Date(), 'Asia/Manila');
+    const currentCode = nowLocalDate.slice(0, 7);
+    const [curYear, curMonth] = currentCode.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(curYear, curMonth, 0)).getUTCDate();
     if (isProductionClean) {
       db.prepare("INSERT OR IGNORE INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')").run(
         currentCode,

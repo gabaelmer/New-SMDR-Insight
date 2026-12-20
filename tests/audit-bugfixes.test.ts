@@ -9,14 +9,17 @@ const tempDir = vi.hoisted(() => {
   return root;
 });
 
+import { formatDuration, formatPhp } from '../src/lib/api.ts';
+import { parseDelimitedRow } from '../src/lib/csv.ts';
 import { hashPassword, signToken } from '../src/server/auth.ts';
-import { db, DB_PATH, initSchema } from '../src/server/db.ts';
+import { db, DB_PATH, escapeLikePattern, initSchema } from '../src/server/db.ts';
 import { batchResolveCallParties, resolveLegParties } from '../src/server/extensionResolver.ts';
 import { buildWebhookBody, normalizeIsoTimestamp, validateWebhookUrl } from '../src/server/notifications.ts';
 import { buildReportDataset } from '../src/server/reports.ts';
-import { parseDurationSeconds } from '../src/server/reconciliation.ts';
+import { getReconciliationBatchDetail, parseDurationSeconds } from '../src/server/reconciliation.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
+import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { calculateChargeFromRule } from '../src/server/smdr/rating.ts';
 import { buildSampleCallSet } from '../src/server/smdr/simulator.ts';
 
@@ -827,6 +830,124 @@ describe('Application audit regression fixes', () => {
       db.prepare('DELETE FROM billing_periods WHERE id = ?').run(lockedPeriodId);
       db.prepare('DELETE FROM rate_versions WHERE id = ?').run(rvId);
       db.prepare('DELETE FROM report_schedules WHERE id = ?').run(createdSched.id);
+    }
+  });
+
+  it('escapes SQLite LIKE wildcards in /calls and reconciliation search, supports quoted CSV employee imports, and guards formatters and special SMDR records', async () => {
+    // 1. Helpers
+    expect(escapeLikePattern('100%_a\\b')).toBe('100\\%\\_a\\\\b');
+    expect(parseDelimitedRow('"EMP-Q1","Dela Cruz, Juan","juan@example.com","Sales, North","2998"')).toEqual([
+      'EMP-Q1',
+      'Dela Cruz, Juan',
+      'juan@example.com',
+      'Sales, North',
+      '2998',
+    ]);
+    expect(formatDuration(123.45)).toBe('00:02:03');
+    expect(formatDuration(-5)).toBe('00:00:00');
+    expect(formatDuration(Number.NaN)).toBe('00:00:00');
+    expect(formatPhp(Number.NaN)).toBe('₱0.00');
+    expect(formatPhp(Number.POSITIVE_INFINITY)).toBe('₱0.00');
+
+    // 2. Special SMDR records with invalid receivedAt Date
+    const timeChange = parseSmdrRecord('*TIME CHANGE 12/19 08:00', 'auto', new Date('invalid'));
+    expect(timeChange.ok).toBe(true);
+    expect(timeChange.recordType).toBe('time_change');
+    expect(Number.isNaN(Date.parse(timeChange.startedAtIso!))).toBe(false);
+
+    const clockErr = parseSmdrRecord('?CLOCK MALFUNCTION', 'auto', new Date('invalid'));
+    expect(clockErr.ok).toBe(true);
+    expect(clockErr.recordType).toBe('clock_malfunction');
+    expect(Number.isNaN(Date.parse(clockErr.startedAtIso!))).toBe(false);
+
+    // 3. Literal LIKE escaping on /calls
+    const callIdA = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, local_business_date,
+            total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, account_code,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES ('like-esc-a', ?, ?, '2026-12-12T04:00:00Z', '2026-12-12T04:01:00Z', '2026-12-12',
+                    60, 60, 'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '2050', '88101000', 'ACCT_100%', 0, 0, 0)`
+        )
+        .run(primaryPbxId, primarySiteId).lastInsertRowid
+    );
+    const callIdB = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, local_business_date,
+            total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, account_code,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES ('like-esc-b', ?, ?, '2026-12-12T04:05:00Z', '2026-12-12T04:06:00Z', '2026-12-12',
+                    60, 60, 'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '2051', '88101001', 'ACCTX1000', 0, 0, 0)`
+        )
+        .run(primaryPbxId, primarySiteId).lastInsertRowid
+    );
+
+    // 4. Literal LIKE escaping on reconciliation search
+    const batchId = Number(
+      db
+        .prepare(
+          `INSERT INTO carrier_reconciliation_batches (
+            name, carrier_name, file_name, column_map_json, period_start, period_end, created_by
+          ) VALUES ('Like Escape Batch', 'Carrier', 'inv.csv', '{}', '2026-12-01', '2026-12-31', 'audit_admin')`
+        )
+        .run().lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO carrier_reconciliation_items (batch_id, row_number, status, invoice_number, match_note)
+       VALUES (?, 1, 'variance', 'INV_100%', 'exact percent note'), (?, 2, 'variance', 'INVX1000', 'decoy note')`
+    ).run(batchId, batchId);
+
+    try {
+      const exactCallsRes = await fetch(
+        `${baseUrl}/calls?searchField=acct&search=${encodeURIComponent('ACCT_100%')}`,
+        { headers: { Authorization: `Bearer ${adminToken}` } }
+      );
+      expect(exactCallsRes.status).toBe(200);
+      const exactCallsJson = (await exactCallsRes.json()) as { items: Array<{ id: number }> };
+      expect(exactCallsJson.items.map((c) => c.id)).toEqual([callIdA]);
+
+      const reconDetail = getReconciliationBatchDetail(batchId, { search: '100%' });
+      expect(reconDetail?.totalItems).toBe(1);
+      expect(reconDetail?.items[0]?.invoice_number).toBe('INV_100%');
+
+      // 5. Quoted CSV fields in employee import
+      const quotedImportRes = await fetch(`${baseUrl}/organization/employees/import`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          siteId: primarySiteId,
+          rowsText: [
+            'employeeCode,fullName,email,deptName,extNum',
+            '"IMP-QUOTED","Dela Cruz, Juan","juan.quoted@example.com","Sales, North",""',
+          ].join('\n'),
+        }),
+      });
+      expect(quotedImportRes.status).toBe(201);
+      const quotedJson = (await quotedImportRes.json()) as { imported: number; skipped: number };
+      expect(quotedJson.imported).toBe(1);
+      expect(quotedJson.skipped).toBe(0);
+
+      const importedRow = db
+        .prepare(
+          `SELECT e.full_name, d.name as dept_name
+           FROM employees e
+           LEFT JOIN departments d ON d.id = e.department_id
+           WHERE e.employee_code = 'IMP-QUOTED'`
+        )
+        .get() as { full_name: string; dept_name: string } | undefined;
+      expect(importedRow).toEqual({ full_name: 'Dela Cruz, Juan', dept_name: 'Sales, North' });
+    } finally {
+      db.prepare("DELETE FROM employees WHERE employee_code = 'IMP-QUOTED'").run();
+      db.prepare("DELETE FROM departments WHERE name = 'Sales, North'").run();
+      db.prepare('DELETE FROM carrier_reconciliation_items WHERE batch_id = ?').run(batchId);
+      db.prepare('DELETE FROM carrier_reconciliation_batches WHERE id = ?').run(batchId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?)').run(callIdA, callIdB);
     }
   });
 });

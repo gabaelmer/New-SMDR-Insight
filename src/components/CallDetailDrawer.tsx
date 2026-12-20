@@ -150,6 +150,9 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     };
   }, [callId, initialTab]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!callId) return;
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -158,7 +161,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     }, 0);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && drawerRef.current) {
@@ -185,7 +188,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
       window.removeEventListener('keydown', onKeyDown);
       returnFocusRef.current?.focus?.();
     };
-  }, [callId, onClose]);
+  }, [callId]);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {

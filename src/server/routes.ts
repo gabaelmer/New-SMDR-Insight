@@ -24,7 +24,8 @@ import {
   verifyToken,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db, DB_PATH, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, SPOOL_DIR } from './db.ts';
+import { parseDelimitedRow } from '../lib/csv.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, DB_PATH, escapeLikePattern, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, SPOOL_DIR } from './db.ts';
 import {
   assignExtensionToEmployee,
   batchResolveCallParties,
@@ -1518,15 +1519,16 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     const searchOp = typeof req.query.searchOp === 'string' ? req.query.searchOp : 'contains';
 
     const matchOp =
-      searchOp === 'exact' ? '= ?' : 'LIKE ?';
+      searchOp === 'exact' ? '= ?' : "LIKE ? ESCAPE '\\'";
+    const escapedTerm = escapeLikePattern(rawTerm);
     const matchVal =
       searchOp === 'exact'
         ? rawTerm
         : searchOp === 'starts'
-          ? `${rawTerm}%`
+          ? `${escapedTerm}%`
           : searchOp === 'ends'
-            ? `%${rawTerm}`
-            : `%${rawTerm}%`;
+            ? `%${escapedTerm}`
+            : `%${escapedTerm}%`;
 
     const assignedPartyMatchSql = `EXISTS (
       SELECT 1
@@ -1813,9 +1815,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       baseParams.push(endDate);
     }
     if (search) {
-      const q = `%${search}%`;
+      const q = `%${escapeLikePattern(search)}%`;
       baseWhere.push(
-        `(${callExtExpr} LIKE ? OR lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR p.name LIKE ?)`
+        `(${callExtExpr} LIKE ? ESCAPE '\\' OR lc.calling_party LIKE ? ESCAPE '\\' OR lc.called_party LIKE ? ESCAPE '\\' OR COALESCE(lc.dialed_digits, '') LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\')`
       );
       baseParams.push(q, q, q, q, q);
     }
@@ -1935,9 +1937,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       regParams.push(siteId);
     }
     if (search) {
-      const q = `%${search}%`;
+      const q = `%${escapeLikePattern(search)}%`;
       regWhere.push(
-        `(ue.extension_number LIKE ? OR p.name LIKE ? OR s.name LIKE ? OR COALESCE(emp.full_name, '') LIKE ?)`
+        `(ue.extension_number LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\' OR COALESCE(emp.full_name, '') LIKE ? ESCAPE '\\')`
       );
       regParams.push(q, q, q, q);
     }
@@ -2226,9 +2228,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     }
   }
   if (search) {
-    const q = `%${search}%`;
+    const q = `%${escapeLikePattern(search)}%`;
     invWhere.push(
-      `(ext.extension_number LIKE ? OR COALESCE(ext.label, '') LIKE ? OR emp.full_name LIKE ? OR COALESCE(d.name, '') LIKE ? OR s.name LIKE ?)`
+      `(ext.extension_number LIKE ? ESCAPE '\\' OR COALESCE(ext.label, '') LIKE ? ESCAPE '\\' OR emp.full_name LIKE ? ESCAPE '\\' OR COALESCE(d.name, '') LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\')`
     );
     invParams.push(q, q, q, q, q);
   }
@@ -2862,9 +2864,11 @@ apiRouter.get('/pbx', requireAuth, (_req, res) => {
     errMap.set(key, (errMap.get(key) ?? 0) + 1);
   }
 
-  const anchorDate = latestDay && isValidIsoDate(latestDay)
-    ? new Date(`${latestDay}T00:00:00Z`)
-    : new Date();
+  const anchorIso =
+    latestDay && isValidIsoDate(latestDay)
+      ? latestDay
+      : utcIsoToLocalDate(new Date(), getDefaultControllerTimeZone());
+  const anchorDate = new Date(`${anchorIso}T00:00:00Z`);
   const days: string[] = [];
   for (let i = 6; i >= 0; i--) {
     const d = new Date(anchorDate.getTime() - i * 86400_000);
@@ -7183,7 +7187,7 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
       if (i === 0 && /employee.?code|full.?name/i.test(line)) {
         continue;
       }
-      const cols = (line.includes('\t') ? line.split('\t') : line.split(',')).map((c) => c.trim());
+      const cols = parseDelimitedRow(line, line.includes('\t') ? '\t' : ',');
       const [rawCode, rawName, rawEmail, deptName, rawExtNum] = cols;
       const employeeCode = (rawCode ?? '').toUpperCase();
       const fullName = rawName ?? '';

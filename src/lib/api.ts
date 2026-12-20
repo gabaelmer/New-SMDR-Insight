@@ -78,16 +78,18 @@ export function getLocalYearMonth(date = new Date()): string {
 }
 
 export function formatPhp(centavos: number): string {
-  return `₱${(centavos / 100).toLocaleString('en-PH', {
+  const safe = Number.isFinite(centavos) ? centavos : 0;
+  return `₱${(safe / 100).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
 }
 
 export function formatDuration(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
+  const total = Number.isFinite(sec) ? Math.max(0, Math.round(sec)) : 0;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 

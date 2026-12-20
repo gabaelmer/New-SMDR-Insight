@@ -1,5 +1,5 @@
 import { escapeCsvCell } from '../lib/csv.ts';
-import { db, initSchema } from './db.ts';
+import { db, escapeLikePattern, initSchema } from './db.ts';
 import { phpToCentavos } from './smdr/rating.ts';
 
 export type ReconciliationStatus = 'matched' | 'variance' | 'unmatched_invoice' | 'unmatched_smdr';
@@ -665,9 +665,9 @@ function queryReconciliationBatchDetail(
     params.push(options.status);
   }
   if (options?.search?.trim()) {
-    const like = `%${options.search.trim()}%`;
+    const like = `%${escapeLikePattern(options.search.trim())}%`;
     conds.push(
-      '(COALESCE(invoice_number, \'\') LIKE ? OR COALESCE(smdr_number, \'\') LIKE ? OR COALESCE(match_note, \'\') LIKE ?)'
+      "(COALESCE(invoice_number, '') LIKE ? ESCAPE '\\' OR COALESCE(smdr_number, '') LIKE ? ESCAPE '\\' OR COALESCE(match_note, '') LIKE ? ESCAPE '\\')"
     );
     params.push(like, like, like);
   }

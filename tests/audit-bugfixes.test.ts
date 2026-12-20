@@ -12,6 +12,7 @@ const tempDir = vi.hoisted(() => {
 import { hashPassword, signToken } from '../src/server/auth.ts';
 import { db, DB_PATH, initSchema } from '../src/server/db.ts';
 import { batchResolveCallParties, resolveLegParties } from '../src/server/extensionResolver.ts';
+import { buildWebhookBody, normalizeIsoTimestamp, validateWebhookUrl } from '../src/server/notifications.ts';
 import { buildReportDataset } from '../src/server/reports.ts';
 import { parseDurationSeconds } from '../src/server/reconciliation.ts';
 import { apiRouter } from '../src/server/routes.ts';
@@ -673,6 +674,160 @@ describe('Application audit regression fixes', () => {
     });
     expect(Number.isFinite(charge.baseCostCentavos)).toBe(true);
     expect(charge.baseCostCentavos).toBeGreaterThanOrEqual(100);
+  });
+
+  it('normalizes alert timestamps without double Z, guards Slack ts, and blocks IPv6 fe80::/10 link-local URLs', () => {
+    expect(normalizeIsoTimestamp('2026-12-19 08:15:30')).toBe('2026-12-19T08:15:30.000Z');
+    expect(normalizeIsoTimestamp('2026-12-19T08:15:30Z')).toBe('2026-12-19T08:15:30.000Z');
+    expect(normalizeIsoTimestamp('2026-12-19T16:15:30+08:00')).toBe('2026-12-19T08:15:30.000Z');
+    const fallback = normalizeIsoTimestamp('not-a-timestamp');
+    expect(Number.isNaN(Date.parse(fallback))).toBe(false);
+
+    const slackBody = buildWebhookBody('slack', {
+      event: 'alert.created',
+      severity: 'warning',
+      title: 'Test Alert',
+      message: 'Body',
+      timestamp: 'invalid-date',
+    }) as { attachments: Array<{ ts: number }> };
+    expect(Number.isFinite(slackBody.attachments[0].ts)).toBe(true);
+
+    expect(validateWebhookUrl('https://[fe80::1]/hook').ok).toBe(false);
+    expect(validateWebhookUrl('https://[fe90::1]/hook').ok).toBe(false);
+    expect(validateWebhookUrl('https://[febf::1]/hook').ok).toBe(false);
+    expect(validateWebhookUrl('https://hooks.example.com/smdr').ok).toBe(true);
+  });
+
+  it('validates schedule emails strictly on create/update, blocks patterns on locked rate versions, and escapes audit LIKE wildcards', async () => {
+    // 1. Strict email validation on POST /reports/schedules
+    const badCreateRes = await fetch(`${baseUrl}/reports/schedules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bad Email Schedule',
+        reportType: 'department_summary',
+        frequency: 'Daily 08:00',
+        format: 'pdf',
+        deliveryChannel: 'email',
+        recipients: 'not-an-email',
+      }),
+    });
+    expect(badCreateRes.status).toBe(400);
+
+    const goodCreateRes = await fetch(`${baseUrl}/reports/schedules`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Valid Webhook Schedule',
+        reportType: 'department_summary',
+        frequency: 'Daily 08:00',
+        format: 'pdf',
+        deliveryChannel: 'webhook',
+        recipients: '',
+      }),
+    });
+    expect(goodCreateRes.status).toBe(201);
+    const createdSched = (await goodCreateRes.json()) as { id: number };
+
+    // 2. Locked rate version blocks POST /tariffs/patterns
+    const planRow = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 ORDER BY id LIMIT 1').get() as {
+      id: number;
+    };
+    const rvId = Number(
+      db
+        .prepare("INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, is_active) VALUES (?, 'Locked Audit v1', '2029-01-01', 0)")
+        .run(planRow.id).lastInsertRowid
+    );
+    const lockedPeriodId = Number(
+      db
+        .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2029-01', '2029-01-01', '2029-01-31', 'locked')")
+        .run().lastInsertRowid
+    );
+    const lockedCallId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, billing_period_id, started_at, ended_at, local_business_date,
+            total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES ('locked-rv-pattern-guard', ?, ?, ?, '2029-01-10T04:00:00Z', '2029-01-10T04:01:00Z', '2029-01-10',
+                    60, 60, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2099', '09170001111', 500, 575, 69)`
+        )
+        .run(primaryPbxId, primarySiteId, lockedPeriodId).lastInsertRowid
+    );
+    const lockedChargeId = Number(
+      db
+        .prepare(
+          `INSERT INTO call_charges (
+            logical_call_id, tariff_plan_id, rate_version_id,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json
+          ) VALUES (?, ?, ?, 500, 575, 69, '{}')`
+        )
+        .run(lockedCallId, planRow.id, rvId).lastInsertRowid
+    );
+
+    // 3. Literal LIKE escaping in audit logs search
+    const auditLogId = Number(
+      db
+        .prepare(
+          "INSERT INTO audit_logs (username, action, entity_type, entity_id, details) VALUES ('audit_admin', 'LITERAL_TEST', 'system', NULL, 'Discount 100%_exact')"
+        )
+        .run().lastInsertRowid
+    );
+
+    try {
+      const badSwitchRes = await fetch(`${baseUrl}/reports/schedules/${createdSched.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deliveryChannel: 'email' }),
+      });
+      expect(badSwitchRes.status).toBe(400);
+
+      const badUpdEmailRes = await fetch(`${baseUrl}/reports/schedules/${createdSched.id}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipients: 'bad-email-value' }),
+      });
+      expect(badUpdEmailRes.status).toBe(400);
+
+      const blockedPatternRes = await fetch(`${baseUrl}/tariffs/patterns`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rateVersionId: rvId,
+          rateName: 'Sneak Rule',
+          callType: 'MOBILE',
+          pattern: '^09',
+          priority: 50,
+          initialChargePhp: 5,
+          initialIntervalSec: 60,
+          subsequentChargePhp: 5,
+          subsequentIntervalSec: 60,
+        }),
+      });
+      expect(blockedPatternRes.status).toBe(409);
+
+      const wildcardAuditRes = await fetch(`${baseUrl}/audit-logs?search=${encodeURIComponent('100%_exact')}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(wildcardAuditRes.status).toBe(200);
+      const wildcardJson = (await wildcardAuditRes.json()) as { items: Array<{ id: number }> };
+      expect(wildcardJson.items.map((r) => r.id)).toEqual([auditLogId]);
+
+      const nonMatchWildcardRes = await fetch(`${baseUrl}/audit-logs?search=${encodeURIComponent('100X_exact')}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(nonMatchWildcardRes.status).toBe(200);
+      const nonMatchJson = (await nonMatchWildcardRes.json()) as { items: Array<{ id: number }> };
+      expect(nonMatchJson.items.length).toBe(0);
+    } finally {
+      db.prepare('DELETE FROM audit_logs WHERE id = ?').run(auditLogId);
+      db.prepare('DELETE FROM call_charges WHERE id = ?').run(lockedChargeId);
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(lockedCallId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(lockedPeriodId);
+      db.prepare('DELETE FROM rate_versions WHERE id = ?').run(rvId);
+      db.prepare('DELETE FROM report_schedules WHERE id = ?').run(createdSched.id);
+    }
   });
 });
 

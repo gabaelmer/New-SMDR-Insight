@@ -51,6 +51,7 @@ import {
   processNotificationOutbox,
   sendTestNotification,
   updateNotificationSettings,
+  validateEmailListStrict,
 } from './notifications.ts';
 import {
   computeNextRunAfter,
@@ -3889,6 +3890,13 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
     res.status(404).json({ error: 'Rate version not found' });
     return;
   }
+  const lockedVersion = isRateEntityLocked('version', d.rateVersionId);
+  if (lockedVersion.locked) {
+    res.status(409).json({
+      error: `Cannot add tariff rules to rate version #${d.rateVersionId} because locked billing period${lockedVersion.periodCode ? ` (${lockedVersion.periodCode})` : ''} charges reference it. Publish a new tariff version instead.`,
+    });
+    return;
+  }
   const cleanPattern = d.pattern.trim();
   const regexCheck = isSafeRegexPattern(cleanPattern);
   if (!regexCheck.ok) {
@@ -7538,9 +7546,23 @@ apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administra
     return;
   }
   const d = parsed.data;
-  if ((d.deliveryChannel === 'email' || d.deliveryChannel === 'both') && d.recipients.trim().length < 3) {
-    res.status(400).json({ error: 'Provide at least one recipient email for email delivery.' });
-    return;
+  if (d.deliveryChannel === 'email' || d.deliveryChannel === 'both') {
+    const emailCheck = validateEmailListStrict(d.recipients);
+    if (!emailCheck.valid || emailCheck.emails.length === 0) {
+      res.status(400).json({
+        error:
+          emailCheck.invalid.length > 0
+            ? `Invalid recipient email address(es): ${emailCheck.invalid.join(', ')}`
+            : 'Provide at least one valid recipient email for email delivery.',
+      });
+      return;
+    }
+  } else if (d.recipients.trim().length > 0) {
+    const emailCheck = validateEmailListStrict(d.recipients);
+    if (!emailCheck.valid) {
+      res.status(400).json({ error: `Invalid recipient email address(es): ${emailCheck.invalid.join(', ')}` });
+      return;
+    }
   }
   let parsedFrequency;
   try {
@@ -7621,12 +7643,16 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
     return;
   }
   const existing = db
-    .prepare('SELECT id, name, frequency, timezone, filters_json, filters_verified, enabled, next_run_at FROM report_schedules WHERE id = ?')
+    .prepare(
+      'SELECT id, name, frequency, recipients, delivery_channel, timezone, filters_json, filters_verified, enabled, next_run_at FROM report_schedules WHERE id = ?'
+    )
     .get(id) as
     | {
         id: number;
         name: string;
         frequency: string;
+        recipients: string | null;
+        delivery_channel: string | null;
         timezone: string | null;
         filters_json: string | null;
         filters_verified: number;
@@ -7682,6 +7708,26 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
   if (!isValidIanaTimeZone(nextTz)) {
     res.status(400).json({ error: `Invalid schedule timezone "${nextTz}".` });
     return;
+  }
+  const nextChannel = d.deliveryChannel ?? existing.delivery_channel ?? 'email';
+  const nextRecipients = d.recipients !== undefined ? d.recipients : (existing.recipients ?? '');
+  if (nextChannel === 'email' || nextChannel === 'both') {
+    const emailCheck = validateEmailListStrict(nextRecipients);
+    if (!emailCheck.valid || emailCheck.emails.length === 0) {
+      res.status(400).json({
+        error:
+          emailCheck.invalid.length > 0
+            ? `Invalid recipient email address(es): ${emailCheck.invalid.join(', ')}`
+            : 'Provide at least one valid recipient email for email delivery.',
+      });
+      return;
+    }
+  } else if (d.recipients !== undefined && d.recipients.trim().length > 0) {
+    const emailCheck = validateEmailListStrict(d.recipients);
+    if (!emailCheck.valid) {
+      res.status(400).json({ error: `Invalid recipient email address(es): ${emailCheck.invalid.join(', ')}` });
+      return;
+    }
   }
 
   let nextFiltersJson = existing.filters_json ?? '{}';
@@ -9005,9 +9051,10 @@ function parseAuditQueryFilters(req: Request, res: Response): {
     contextWhere.push(AUDIT_CATEGORY_FILTERS[rawCategory]);
   }
   if (typeof req.query.search === 'string' && req.query.search.trim() !== '') {
-    const term = `%${req.query.search.trim()}%`;
+    const escapedSearch = req.query.search.trim().replace(/[\\%_]/g, '\\$&');
+    const term = `%${escapedSearch}%`;
     contextWhere.push(
-      "(al.username LIKE ? OR COALESCE(u.full_name, '') LIKE ? OR al.action LIKE ? OR al.entity_type LIKE ? OR COALESCE(al.entity_id, '') LIKE ? OR al.details LIKE ?)"
+      "(al.username LIKE ? ESCAPE '\\' OR COALESCE(u.full_name, '') LIKE ? ESCAPE '\\' OR al.action LIKE ? ESCAPE '\\' OR al.entity_type LIKE ? ESCAPE '\\' OR COALESCE(al.entity_id, '') LIKE ? ESCAPE '\\' OR al.details LIKE ? ESCAPE '\\')"
     );
     contextParams.push(term, term, term, term, term, term);
   }

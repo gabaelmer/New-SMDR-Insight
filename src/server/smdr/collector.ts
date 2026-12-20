@@ -633,7 +633,9 @@ export function reprocessQuarantinedRecords(
     if (!errRow) continue;
     const profileToUse = overrideProfileCode || errRow.parser_profile;
     const tz = getControllerTimeZone(errRow.pbx_id);
-    const parsed = parseSmdrRecord(errRow.raw_text, profileToUse, new Date(errRow.received_at), tz);
+    const receivedDate = errRow.received_at ? new Date(errRow.received_at) : new Date();
+    const validReceived = Number.isNaN(receivedDate.getTime()) ? new Date() : receivedDate;
+    const parsed = parseSmdrRecord(errRow.raw_text, profileToUse, validReceived, tz);
     if (parsed.ok) {
       db.prepare("UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ? WHERE id = ?").run(
         parsed.profileCode,

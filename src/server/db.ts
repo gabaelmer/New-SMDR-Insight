@@ -1203,21 +1203,24 @@ export async function restoreDatabaseFromBackupFile(candidatePath: string): Prom
     // Ignore close errors
   }
 
-  for (const suffix of ['-wal', '-shm', '-journal']) {
-    const sidecar = `${DB_PATH}${suffix}`;
-    if (fs.existsSync(sidecar)) {
-      fs.rmSync(sidecar, { force: true });
-    }
-  }
-
   try {
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = `${DB_PATH}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        fs.rmSync(sidecar, { force: true });
+      }
+    }
     fs.copyFileSync(candidatePath, DB_PATH);
     db = configureVerifiedDatabase(DB_PATH);
     initSchema();
   } catch (err) {
     // Roll back to pre-restore snapshot if replacement fails
     for (const suffix of ['-wal', '-shm', '-journal']) {
-      fs.rmSync(`${DB_PATH}${suffix}`, { force: true });
+      try {
+        fs.rmSync(`${DB_PATH}${suffix}`, { force: true });
+      } catch {
+        // Best-effort cleanup before restoring pre-restore snapshot
+      }
     }
     fs.copyFileSync(preRestorePath, DB_PATH);
     db = configureVerifiedDatabase(DB_PATH);

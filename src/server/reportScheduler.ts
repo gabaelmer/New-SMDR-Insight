@@ -575,9 +575,13 @@ async function executeClaimedRun(params: {
              last_run_status = 'completed',
              delivery_status = ?,
              last_error = NULL,
-             next_run_at = ?
+             next_run_at = CASE
+               WHEN next_run_at IS NULL OR next_run_at = ?
+               THEN ?
+               ELSE next_run_at
+             END
          WHERE id = ?`
-      ).run(nowIso, delivery.mode, nextCycle, schedule.id);
+      ).run(nowIso, delivery.mode, schedule.next_run_at, nextCycle, schedule.id);
 
       db.prepare(
         "INSERT INTO audit_logs (username, action, entity_type, entity_id, details) VALUES ('scheduler', 'RUN_REPORT_SCHEDULE', 'report_schedules', ?, ?)"
@@ -614,15 +618,30 @@ async function executeClaimedRun(params: {
          WHERE id = ?`
       ).run(nextStatus, hasMoreRetries ? null : nowIso, errMsg, nextRetryIso, runId);
 
-      db.prepare(
-        `UPDATE report_schedules
-         SET last_run_at = ?,
-             last_run_status = ?,
-             delivery_status = 'failed',
-             last_error = ?,
-             next_run_at = COALESCE(?, next_run_at)
-         WHERE id = ?`
-      ).run(nowIso, nextStatus, errMsg, nextCycle ?? null, schedule.id);
+      if (hasMoreRetries) {
+        db.prepare(
+          `UPDATE report_schedules
+           SET last_run_at = ?,
+               last_run_status = ?,
+               delivery_status = 'failed',
+               last_error = ?
+           WHERE id = ?`
+        ).run(nowIso, nextStatus, errMsg, schedule.id);
+      } else {
+        db.prepare(
+          `UPDATE report_schedules
+           SET last_run_at = ?,
+               last_run_status = ?,
+               delivery_status = 'failed',
+               last_error = ?,
+               next_run_at = CASE
+                 WHEN next_run_at IS NULL OR next_run_at = ?
+                 THEN ?
+                 ELSE next_run_at
+               END
+           WHERE id = ?`
+        ).run(nowIso, nextStatus, errMsg, schedule.next_run_at, nextCycle ?? null, schedule.id);
+      }
 
       db.prepare(
         "INSERT INTO audit_logs (username, action, entity_type, entity_id, details) VALUES ('scheduler', 'REPORT_SCHEDULE_FAILED', 'report_schedules', ?, ?)"
@@ -681,7 +700,7 @@ export async function processDueReportSchedules(options?: {
               s.frequency, s.timezone, s.next_run_at
        FROM report_schedule_runs r
        JOIN report_schedules s ON s.id = r.schedule_id
-       WHERE r.status = 'running' AND COALESCE(r.started_at, r.created_at) <= ?`
+       WHERE r.status = 'running' AND replace(COALESCE(r.started_at, r.created_at), ' ', 'T') <= ?`
     )
     .all(staleCutoffIso) as Array<{
     id: number;

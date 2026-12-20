@@ -263,7 +263,7 @@ export function validateWebhookUrl(
     BLOCKED_METADATA_HOSTS.has(host) ||
     BLOCKED_METADATA_HOSTS.has(normalizedV4) ||
     /^169\.254\.\d{1,3}\.\d{1,3}$/.test(normalizedV4) ||
-    host.startsWith('fe80:')
+    /^fe[89ab][0-9a-f]{0,2}:/i.test(host)
   ) {
     return { ok: false, error: 'Webhook URL targets a blocked link-local or metadata endpoint.' };
   }
@@ -488,6 +488,16 @@ export function setNotificationTestHooks(hooks: NotificationTestHooks | null): v
   testHooks = hooks;
 }
 
+export function normalizeIsoTimestamp(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return new Date().toISOString();
+  const trimmed = raw.trim();
+  const withT = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
+  const hasZone = /Z$|[+-]\d{2}:?\d{2}$/i.test(withT);
+  const candidate = hasZone ? withT : `${withT}Z`;
+  const parsed = new Date(candidate);
+  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+}
+
 export function buildWebhookBody(
   format: WebhookFormat,
   payload: WebhookSendPayload
@@ -505,6 +515,7 @@ export function buildWebhookBody(
             short: true,
           }))
       : [];
+    const parsedTsMs = new Date(payload.timestamp).getTime();
     return {
       text: `[SMDR Insight · ${sevLabel}] ${payload.title} — ${payload.message}`,
       attachments: [
@@ -514,7 +525,7 @@ export function buildWebhookBody(
           text: payload.message,
           fields,
           footer: 'SMDR Insight',
-          ts: Math.floor(new Date(payload.timestamp).getTime() / 1000),
+          ts: Number.isFinite(parsedTsMs) ? Math.floor(parsedTsMs / 1000) : Math.floor(Date.now() / 1000),
         },
       ],
     };
@@ -735,7 +746,7 @@ export function enqueueAlertNotification(alertEventId: number): number {
           : 'warning',
       title: ev.title,
       message: ev.details,
-      timestamp: ev.created_at ? `${ev.created_at.replace(' ', 'T')}Z` : new Date().toISOString(),
+      timestamp: normalizeIsoTimestamp(ev.created_at),
       details: {
         PBX: pbxLabel,
         Severity: ev.severity.toUpperCase(),

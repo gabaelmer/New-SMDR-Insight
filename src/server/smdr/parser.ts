@@ -44,12 +44,34 @@ export interface ParsedSmdrResult {
 }
 
 export function cleanTelnetAndLineEndings(rawChunk: string): string {
-  // Remove Telnet IAC sequences (\xff + command + option), NUL bytes, and CR/LF without trimming fixed-width spaces!
+  // Remove Telnet IAC sequences, NUL bytes, and CR/LF without trimming fixed-width spaces!
   let cleaned = '';
   for (let i = 0; i < rawChunk.length; i++) {
     const code = rawChunk.charCodeAt(i);
     if (code === 0xff) {
-      i += 2; // skip IAC + cmd + opt
+      if (i + 1 >= rawChunk.length) break;
+      const cmd = rawChunk.charCodeAt(i + 1);
+      if (cmd === 0xff) {
+        // Escaped literal 0xFF (IAC IAC)
+        cleaned += rawChunk[i];
+        i += 1;
+      } else if (cmd >= 0xfb && cmd <= 0xfe) {
+        // 3-byte negotiation: IAC WILL/WONT/DO/DONT <option>
+        i += 2;
+      } else if (cmd === 0xfa) {
+        // Subnegotiation: IAC SB ... IAC SE (0xFF 0xF0)
+        i += 2;
+        while (i < rawChunk.length) {
+          if (rawChunk.charCodeAt(i) === 0xff && i + 1 < rawChunk.length && rawChunk.charCodeAt(i + 1) === 0xf0) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+      } else {
+        // 2-byte command (e.g., IAC NOP 0xF1 .. IAC GA 0xF9)
+        i += 1;
+      }
       continue;
     }
     if (code === 0x00 || code === 0x0d || code === 0x0a) continue;

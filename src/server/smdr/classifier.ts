@@ -329,8 +329,7 @@ export function classifyCallLeg(params: {
   else if (comp === 'D') outcome = 'DND';
   else if (comp === 'E' || comp === 'F') outcome = 'FAILED';
   else if (comp === 'O') outcome = 'TOLL_DENIED';
-  else if (comp === 'U' || (params.durationSec === 0 && comp !== 'A')) outcome = 'UNANSWERED';
-  else if (params.durationSec === 0) outcome = 'UNANSWERED';
+  else if (comp === 'U' || params.durationSec === 0) outcome = 'UNANSWERED';
 
   const aniDigits = (params.ani ?? '').trim().replace(/[^0-9]/g, '');
   const fallbackDnis = params.dnis?.trim() || extractInboundDnisFromDialedDigits(params.dialedDigits, params.ani);

@@ -284,7 +284,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
         </div>
 
         <div className="px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
-          <div className="glass-seg">
+          <div className="glass-seg" role="tablist" aria-label="Call record sections">
             {(
               [
                 ['overview', 'Overview'],
@@ -299,6 +299,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
               <button
                 key={id}
                 type="button"
+                role="tab"
                 aria-selected={tab === id}
                 onClick={() => setTab(id)}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300"
@@ -374,7 +375,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     </div>
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Carrier / Subscriber / Incl. VAT</div>
-                      <div className="text-sm font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300 mt-0.5">
+                      <div className="text-sm font-mono font-semibold tabular-nums text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] mt-0.5">
                         {formatPhp(data.call.subscriber_charge_centavos + data.call.tax_centavos)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -471,7 +472,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                                 key={`${stepLabel}-${idx}`}
                                 className={`flex justify-between gap-3 tabular-nums ${
                                   isTotalRow
-                                    ? 'pt-2 border-t border-slate-200/60 dark:border-white/10 font-semibold text-teal-700 dark:text-teal-300'
+                                    ? 'pt-2 border-t border-slate-200/60 dark:border-white/10 font-semibold text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]'
                                     : isSubtotalRow
                                       ? 'pt-1.5 border-t border-slate-200/50 dark:border-white/10 font-medium text-slate-900 dark:text-slate-100'
                                       : 'text-slate-700 dark:text-slate-300'
@@ -529,7 +530,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                         </div>
                         <div>
                           <div className="text-slate-500 dark:text-slate-400">Total incl. VAT</div>
-                          <div className="font-mono font-bold text-teal-700 dark:text-teal-300 mt-0.5">
+                          <div className="font-mono font-bold text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] mt-0.5">
                             {formatPhp(latestCharge.subscriber_charge_centavos + latestCharge.tax_centavos)}
                           </div>
                         </div>
@@ -603,7 +604,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
               )}
 
               {tab === 'fields' && (
-                <div className="glass-subsurface border rounded-[14px] overflow-hidden">
+                <div className="glass-subsurface border rounded-[14px] overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface border-b text-slate-500 dark:text-slate-400">
                       <tr>
@@ -617,11 +618,19 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                       {parsedFields.map((f) => (
                         <tr
                           key={f.name}
+                          tabIndex={0}
                           onClick={() => {
                             setHighlightField(f.name);
                             setTab('raw');
                           }}
-                          className="cursor-pointer hover:bg-white/45 dark:hover:bg-white/5 transition-colors"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setHighlightField(f.name);
+                              setTab('raw');
+                            }
+                          }}
+                          className="cursor-pointer hover:bg-white/45 dark:hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] transition-colors"
                         >
                           <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100">{f.label}</td>
                           <td className="px-3 py-2 font-mono tabular-nums text-slate-500 dark:text-slate-400">

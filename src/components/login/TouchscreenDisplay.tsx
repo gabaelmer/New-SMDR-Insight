@@ -117,7 +117,7 @@ export function TouchscreenDisplay({
           }`}
           style={{
             boxShadow: isAuthSuccess
-              ? '0 0 0 1.5px rgba(20, 184, 166, 0.55), 0 0 34px rgba(20, 184, 166, 0.32), inset 0 0 22px rgba(20, 184, 166, 0.10)'
+              ? '0 0 0 1.5px rgba(16, 185, 129, 0.55), 0 0 34px rgba(16, 185, 129, 0.32), inset 0 0 22px rgba(16, 185, 129, 0.10)'
               : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04), 0 0 28px rgba(136, 19, 55, 0.10)',
             transition: 'box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1)',
           }}

@@ -3,23 +3,32 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  Cable,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns3,
   Copy,
   Download,
+  Hash,
   PhoneIncoming,
   PhoneOff,
   PhoneOutgoing,
   RefreshCw,
   Search,
   SlidersHorizontal,
+  UserPlus,
   UserX,
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
+import {
+  AssignUnknownExtensionModal,
+  TagUnknownAccountCodeModal,
+  TagUnknownTrunkModal,
+  type OrgRefData,
+} from '../components/UnknownTaggingModals.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { getAccentHex } from '../lib/theme.ts';
@@ -30,9 +39,11 @@ import type {
   CallRecordRow,
   SiteCollectionGap,
   UiThemeSettings,
+  UnknownAccountCodeItem,
   UnknownExtensionCallRow,
   UnknownExtensionRegistryItem,
   UnknownExtensionSummaryItem,
+  UnknownTrunkItem,
   UserRole,
   ZeroUsageExtensionRow,
 } from '../types/smdr.ts';
@@ -46,7 +57,12 @@ interface CallRecordsViewProps {
   userRole?: UserRole;
 }
 
-type RecordsViewMode = 'calls' | 'unknown_extensions' | 'zero_usage';
+type RecordsViewMode =
+  | 'calls'
+  | 'unknown_extensions'
+  | 'unknown_trunks'
+  | 'unknown_account_codes'
+  | 'zero_usage';
 type SortKey = 'started_at' | 'duration' | 'base_cost' | 'charge' | 'total_with_tax';
 
 const EMPTY_BUCKET: CallDirectionBucket = {
@@ -137,6 +153,7 @@ export function CallRecordsView({
 }: CallRecordsViewProps) {
   const accentHex = getAccentHex(accentHue);
   const canManageInfra = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
+  const canManageBilling = canManageInfra || userRole === 'Billing Administrator';
   const [viewMode, setViewMode] = useState<RecordsViewMode>(initialFilters?.view || 'calls');
 
   // Main Call Records state
@@ -212,6 +229,40 @@ export function CallRecordsView({
   const [unknownNotice, setUnknownNotice] = useState('');
   const [unknownTotal, setUnknownTotal] = useState(0);
   const [unknownPage, setUnknownPage] = useState(1);
+
+  // Shared org reference data for inline tagging modals
+  const [orgRef, setOrgRef] = useState<OrgRefData>({
+    sites: [],
+    departments: [],
+    costCenters: [],
+    employees: [],
+    trunkGroups: [],
+  });
+  const [assignExtTarget, setAssignExtTarget] = useState<UnknownExtensionRegistryItem | null>(null);
+  const [tagTrunkTarget, setTagTrunkTarget] = useState<UnknownTrunkItem | null>(null);
+  const [tagAccountCodeTarget, setTagAccountCodeTarget] = useState<UnknownAccountCodeItem | null>(null);
+
+  // Unknown Trunks state
+  const [unknownTrunks, setUnknownTrunks] = useState<UnknownTrunkItem[]>([]);
+  const [unknownTrunksSummary, setUnknownTrunksSummary] = useState({
+    distinctTrunks: 0,
+    totalCalls: 0,
+    totalDurationSec: 0,
+    totalChargeCentavos: 0,
+  });
+  const [unknownTrunksTotal, setUnknownTrunksTotal] = useState(0);
+  const [unknownTrunksPage, setUnknownTrunksPage] = useState(1);
+
+  // Unknown Account Codes state
+  const [unknownAccountCodes, setUnknownAccountCodes] = useState<UnknownAccountCodeItem[]>([]);
+  const [unknownAccountCodesSummary, setUnknownAccountCodesSummary] = useState({
+    distinctCodes: 0,
+    totalCalls: 0,
+    totalDurationSec: 0,
+    totalChargeCentavos: 0,
+  });
+  const [unknownAccountCodesTotal, setUnknownAccountCodesTotal] = useState(0);
+  const [unknownAccountCodesPage, setUnknownAccountCodesPage] = useState(1);
 
   // Zero Usage view state
   const [zeroSilenceFilter, setZeroSilenceFilter] = useState<'ALL' | 'genuine' | 'gap'>('ALL');
@@ -432,18 +483,123 @@ export function CallRecordsView({
     }
   }
 
+  async function loadOrgRef() {
+    if (!canManageInfra && !canManageBilling) return;
+    try {
+      const res = await apiFetch<{
+        sites?: Array<{ id: number; name: string }>;
+        departments?: Array<{ id: number; name: string; site_id: number | null }>;
+        costCenters?: Array<{ id: number; code: string; name: string; department_id: number | null }>;
+        employees?: Array<{ id: number; full_name: string; employee_code: string }>;
+        trunkGroups?: Array<{ id: number; pbx_id: number; group_code: string; name: string; trunk_type: string }>;
+      }>('/api/v1/organization');
+      setUnknownEmployees(res.employees ?? []);
+      setOrgRef({
+        sites: res.sites ?? [],
+        departments: res.departments ?? [],
+        costCenters: res.costCenters ?? [],
+        employees: res.employees ?? [],
+        trunkGroups: res.trunkGroups ?? [],
+      });
+    } catch {
+      // Keep existing cached org ref data
+    }
+  }
+
+  async function loadUnknownTrunks(targetPage = unknownTrunksPage) {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const qs = new URLSearchParams({
+        view: 'unknown_trunks',
+        page: String(targetPage),
+        limit: '25',
+      });
+      if (overrideSiteId) {
+        qs.set('siteId', String(overrideSiteId));
+      } else if (siteFilter !== 'all') {
+        qs.set('siteId', siteFilter);
+      }
+      if (startDate) qs.set('startDate', startDate);
+      if (endDate) qs.set('endDate', endDate);
+      if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
+
+      const res = await apiFetch<{
+        summary: {
+          distinctTrunks: number;
+          totalCalls: number;
+          totalDurationSec: number;
+          totalChargeCentavos: number;
+        };
+        items: UnknownTrunkItem[];
+        total: number;
+        page: number;
+      }>(`/api/v1/calls/exceptions?${qs}`);
+      if (seq !== loadSeqRef.current) return;
+      setUnknownTrunksSummary(res.summary);
+      setUnknownTrunks(res.items ?? []);
+      setUnknownTrunksTotal(res.total ?? 0);
+      setUnknownTrunksPage(res.page ?? 1);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown trunks');
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false);
+    }
+  }
+
+  async function loadUnknownAccountCodes(targetPage = unknownAccountCodesPage) {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const qs = new URLSearchParams({
+        view: 'unknown_account_codes',
+        page: String(targetPage),
+        limit: '25',
+      });
+      if (overrideSiteId) {
+        qs.set('siteId', String(overrideSiteId));
+      } else if (siteFilter !== 'all') {
+        qs.set('siteId', siteFilter);
+      }
+      if (startDate) qs.set('startDate', startDate);
+      if (endDate) qs.set('endDate', endDate);
+      if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
+
+      const res = await apiFetch<{
+        summary: {
+          distinctCodes: number;
+          totalCalls: number;
+          totalDurationSec: number;
+          totalChargeCentavos: number;
+        };
+        items: UnknownAccountCodeItem[];
+        total: number;
+        page: number;
+      }>(`/api/v1/calls/exceptions?${qs}`);
+      if (seq !== loadSeqRef.current) return;
+      setUnknownAccountCodesSummary(res.summary);
+      setUnknownAccountCodes(res.items ?? []);
+      setUnknownAccountCodesTotal(res.total ?? 0);
+      setUnknownAccountCodesPage(res.page ?? 1);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown account codes');
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false);
+    }
+  }
+
   useEffect(() => {
-    if (viewMode !== 'unknown_extensions' || !canManageInfra) return;
-    let cancelled = false;
-    apiFetch<{ employees: Array<{ id: number; full_name: string; employee_code: string }> }>('/api/v1/organization')
-      .then((res) => {
-        if (!cancelled) setUnknownEmployees(res.employees ?? []);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [viewMode, canManageInfra]);
+    if (
+      (viewMode === 'unknown_extensions' || viewMode === 'unknown_trunks' || viewMode === 'unknown_account_codes') &&
+      (canManageInfra || canManageBilling)
+    ) {
+      void loadOrgRef();
+    }
+  }, [viewMode, canManageInfra, canManageBilling]);
 
   async function handleAssignUnknownExtension(item: UnknownExtensionRegistryItem, employeeIdStr: string) {
     if (!employeeIdStr) return;
@@ -539,6 +695,10 @@ export function CallRecordsView({
       loadCalls(1);
     } else if (viewMode === 'unknown_extensions') {
       loadUnknownExtensions(1);
+    } else if (viewMode === 'unknown_trunks') {
+      loadUnknownTrunks(1);
+    } else if (viewMode === 'unknown_account_codes') {
+      loadUnknownAccountCodes(1);
     } else {
       loadZeroUsage(1);
     }
@@ -710,6 +870,8 @@ export function CallRecordsView({
 
   const totalPages = Math.max(1, Math.ceil(total / 25));
   const unknownTotalPages = Math.max(1, Math.ceil(unknownTotal / 25));
+  const unknownTrunksTotalPages = Math.max(1, Math.ceil(unknownTrunksTotal / 25));
+  const unknownAccountCodesTotalPages = Math.max(1, Math.ceil(unknownAccountCodesTotal / 25));
   const zeroTotalPages = Math.max(1, Math.ceil(zeroTotal / 25));
 
   const hasFinanceFilters =
@@ -770,6 +932,8 @@ export function CallRecordsView({
               [
                 ['calls', 'All Calls'],
                 ['unknown_extensions', 'Unknown Extensions'],
+                ['unknown_trunks', 'Unknown Trunks'],
+                ['unknown_account_codes', 'Unknown Codes'],
                 ['zero_usage', 'Zero Usage'],
               ] as const
             ).map(([id, label]) => (
@@ -778,7 +942,10 @@ export function CallRecordsView({
                 type="button"
                 role="tab"
                 aria-selected={viewMode === id}
-                onClick={() => setViewMode(id)}
+                onClick={() => {
+                  if (id !== viewMode) setUnknownNotice('');
+                  setViewMode(id);
+                }}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300"
               >
                 {label}
@@ -791,6 +958,8 @@ export function CallRecordsView({
             onClick={() => {
               if (viewMode === 'calls') loadCalls(page);
               else if (viewMode === 'unknown_extensions') loadUnknownExtensions(unknownPage);
+              else if (viewMode === 'unknown_trunks') loadUnknownTrunks(unknownTrunksPage);
+              else if (viewMode === 'unknown_account_codes') loadUnknownAccountCodes(unknownAccountCodesPage);
               else loadZeroUsage(zeroPage);
             }}
             disabled={loading}
@@ -949,7 +1118,7 @@ export function CallRecordsView({
                         In {directionSummary.INBOUND.count.toLocaleString()}
                       </span>
                       <span className="text-slate-400">·</span>
-                      <span className="font-medium text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                      <span className="font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] whitespace-nowrap">
                         Out {directionSummary.OUTBOUND.count.toLocaleString()}
                       </span>
                       <span className="text-slate-400">·</span>
@@ -982,7 +1151,7 @@ export function CallRecordsView({
                           key: 'OUTBOUND',
                           label: 'Outbound Calls',
                           icon: PhoneOutgoing,
-                          iconColor: 'text-teal-700 dark:text-teal-300',
+                          iconColor: 'text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]',
                           barColor: accentHex,
                         },
                         {
@@ -1011,7 +1180,7 @@ export function CallRecordsView({
                           onClick={() => setDirection((prev) => (prev === key ? 'ALL' : key))}
                           className={`glass-panel p-4 text-left transition-all cursor-pointer ${
                             active
-                              ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75 bg-white/80 dark:bg-slate-900/70'
+                              ? 'ring-2 ring-[var(--accent-primary)]/70 bg-white/80 dark:bg-slate-900/70'
                               : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
                           }`}
                         >
@@ -1480,7 +1649,7 @@ export function CallRecordsView({
                       <button
                         type="button"
                         onClick={handleResetFilters}
-                        className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                        className="mt-2 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline"
                       >
                         Clear active filters
                       </button>
@@ -1566,7 +1735,7 @@ export function CallRecordsView({
                             <button
                               type="button"
                               onClick={handleResetFilters}
-                              className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                              className="mt-2 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline"
                             >
                               Clear active filters
                             </button>
@@ -1581,8 +1750,15 @@ export function CallRecordsView({
                         return (
                           <tr
                             key={c.id}
+                            tabIndex={0}
                             onClick={() => setSelectedCallId(c.id)}
-                            className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
+                            onKeyDown={(e) => {
+                              if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault();
+                                setSelectedCallId(c.id);
+                              }
+                            }}
+                            className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                           >
                             <td className={`${cellPad} font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300`}>
                               {formatTimestamp(c.started_at)}
@@ -1686,6 +1862,7 @@ export function CallRecordsView({
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
+                    type="button"
                     disabled={page <= 1}
                     onClick={() => loadCalls(page - 1)}
                     className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
@@ -1694,6 +1871,7 @@ export function CallRecordsView({
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                   <button
+                    type="button"
                     disabled={page >= totalPages}
                     onClick={() => loadCalls(page + 1)}
                     className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
@@ -1947,30 +2125,39 @@ export function CallRecordsView({
                             <td className="px-4 py-2.5 text-right whitespace-nowrap">
                               {isResolved ? (
                                 <span className="text-[11px] text-slate-500 dark:text-slate-400">Assigned</span>
-                              ) : unknownEmployees.length === 0 ? (
-                                <span className="text-[11px] text-slate-500 dark:text-slate-400">Add employees first</span>
                               ) : (
                                 <div className="inline-flex items-center gap-1.5 justify-end">
-                                  <select
-                                    aria-label={`Assign employee to unknown extension ${item.extensionNumber}`}
-                                    value={quickAssignSelection[rowKey] ?? ''}
-                                    disabled={assigningUnknownKey === rowKey}
-                                    onChange={(e) => {
-                                      const empId = e.target.value;
-                                      setQuickAssignSelection((prev) => ({ ...prev, [rowKey]: empId }));
-                                      if (empId) {
-                                        void handleAssignUnknownExtension(item, empId);
-                                      }
-                                    }}
-                                    className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[165px]"
+                                  {unknownEmployees.length > 0 && (
+                                    <select
+                                      aria-label={`Assign employee to unknown extension ${item.extensionNumber}`}
+                                      value={quickAssignSelection[rowKey] ?? ''}
+                                      disabled={assigningUnknownKey === rowKey}
+                                      onChange={(e) => {
+                                        const empId = e.target.value;
+                                        setQuickAssignSelection((prev) => ({ ...prev, [rowKey]: empId }));
+                                        if (empId) {
+                                          void handleAssignUnknownExtension(item, empId);
+                                        }
+                                      }}
+                                      className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[155px]"
+                                    >
+                                      <option value="">Quick assign...</option>
+                                      {unknownEmployees.map((emp) => (
+                                        <option key={emp.id} value={String(emp.id)}>
+                                          {emp.full_name} ({emp.employee_code})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setAssignExtTarget(item)}
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium"
+                                    title="Add extension, employee, or department to organization"
                                   >
-                                    <option value="">Assign employee...</option>
-                                    {unknownEmployees.map((emp) => (
-                                      <option key={emp.id} value={String(emp.id)}>
-                                        {emp.full_name} ({emp.employee_code})
-                                      </option>
-                                    ))}
-                                  </select>
+                                    <UserPlus className="w-3 h-3" />
+                                    <span>Add / Assign</span>
+                                  </button>
                                 </div>
                               )}
                             </td>
@@ -2012,8 +2199,15 @@ export function CallRecordsView({
                     {unknownByExtension.map((grp) => (
                       <tr
                         key={`${grp.pbxId}-${grp.extensionNumber}-${grp.exceptionCode}`}
+                        tabIndex={0}
                         onClick={() => setSearch(grp.extensionNumber)}
-                        className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            setSearch(grp.extensionNumber);
+                          }
+                        }}
+                        className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                       >
                         <td className="px-4 py-2 font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {grp.extensionNumber}
@@ -2097,8 +2291,15 @@ export function CallRecordsView({
                     unknownCalls.map((c) => (
                       <tr
                         key={c.id}
+                        tabIndex={0}
                         onClick={() => setSelectedCallId(c.id)}
-                        className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            setSelectedCallId(c.id);
+                          }
+                        }}
+                        className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                       >
                         <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
                           {formatTimestamp(c.started_at)}
@@ -2159,6 +2360,7 @@ export function CallRecordsView({
               </span>
               <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   disabled={unknownPage <= 1}
                   onClick={() => loadUnknownExtensions(unknownPage - 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
@@ -2167,6 +2369,7 @@ export function CallRecordsView({
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
+                  type="button"
                   disabled={unknownPage >= unknownTotalPages}
                   onClick={() => loadUnknownExtensions(unknownPage + 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
@@ -2446,6 +2649,7 @@ export function CallRecordsView({
               </span>
               <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   disabled={zeroPage <= 1}
                   onClick={() => loadZeroUsage(zeroPage - 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
@@ -2454,6 +2658,7 @@ export function CallRecordsView({
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
+                  type="button"
                   disabled={zeroPage >= zeroTotalPages}
                   onClick={() => loadZeroUsage(zeroPage + 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
@@ -2467,10 +2672,455 @@ export function CallRecordsView({
         </div>
       )}
 
+      {viewMode === 'unknown_trunks' && (
+        <div className="space-y-4">
+          {unknownNotice && (
+            <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+              <span>{unknownNotice}</span>
+              <button
+                type="button"
+                onClick={() => setUnknownNotice('')}
+                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                aria-label="Dismiss notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="glass-panel p-4">
+              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <Cable className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Untagged Trunks</span>
+              </div>
+              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                {unknownTrunksSummary.distinctTrunks.toLocaleString()}
+              </div>
+            </div>
+            <div className="glass-panel p-4">
+              <div className="text-xs text-slate-600 dark:text-slate-400">Affected Calls</div>
+              <div className="text-2xl font-bold font-display tabular-nums text-amber-700 dark:text-amber-300 mt-1.5">
+                {unknownTrunksSummary.totalCalls.toLocaleString()}
+              </div>
+            </div>
+            <div className="glass-panel p-4">
+              <div className="text-xs text-slate-600 dark:text-slate-400">Talk Time</div>
+              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                {formatDuration(unknownTrunksSummary.totalDurationSec)}
+              </div>
+            </div>
+            <div className="glass-panel p-4">
+              <div className="text-xs text-slate-600 dark:text-slate-400">Total incl. VAT</div>
+              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                {formatPhp(unknownTrunksSummary.totalChargeCentavos)}
+              </div>
+            </div>
+          </div>
+
+          <div className="glass-panel p-4 flex flex-wrap items-center gap-2.5 text-xs">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                aria-label="Filter unknown trunks"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter by trunk identifier, PBX, or site..."
+                className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+              <span>From</span>
+              <input
+                type="date"
+                aria-label="Unknown trunks start date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="glass-input px-2 py-1 text-xs font-mono"
+              />
+              <span>To</span>
+              <input
+                type="date"
+                aria-label="Unknown trunks end date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="glass-input px-2 py-1 text-xs font-mono"
+              />
+            </div>
+            {hasFilters && (
+              <button type="button" onClick={handleResetFilters} className="glass-btn-secondary px-3 py-1.5 text-xs font-medium">
+                Reset
+              </button>
+            )}
+          </div>
+
+          <div className="glass-panel overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Detected Unknown Trunks
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Trunk identifiers seen in SMDR calls that are not yet mapped in Organization &gt; Trunks. Tagging syncs open billing-period calls.
+                </p>
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {unknownTrunksTotal.toLocaleString()} trunk(s)
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+                  <tr>
+                    <th className="text-left px-4 py-2.5 font-medium">Trunk ID</th>
+                    <th className="text-left px-4 py-2.5 font-medium">PBX / Site</th>
+                    <th className="text-left px-4 py-2.5 font-medium">First Seen</th>
+                    <th className="text-left px-4 py-2.5 font-medium">Last Seen</th>
+                    <th className="text-right px-4 py-2.5 font-medium">Calls</th>
+                    <th className="text-right px-4 py-2.5 font-medium">Talk Time</th>
+                    <th className="text-right px-4 py-2.5 font-medium">Incl. VAT</th>
+                    {canManageInfra && <th className="text-right px-4 py-2.5 font-medium">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                  {loading && unknownTrunks.length === 0 ? (
+                    [1, 2, 3].map((n) => (
+                      <tr key={n}>
+                        <td colSpan={canManageInfra ? 8 : 7} className="px-4 py-3">
+                          <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />
+                        </td>
+                      </tr>
+                    ))
+                  ) : unknownTrunks.length === 0 ? (
+                    <tr>
+                      <td colSpan={canManageInfra ? 8 : 7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                        All trunks seen in the active scope are mapped in Organization.
+                      </td>
+                    </tr>
+                  ) : (
+                    unknownTrunks.map((item) => (
+                      <tr key={`${item.pbxId}:${item.trunkIdentifier}`} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {item.trunkIdentifier}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
+                          <div>{item.pbxName}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.siteName}</div>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {formatTimestamp(item.firstSeenAt)}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {formatTimestamp(item.lastSeenAt)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">
+                          {item.totalCallCount.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          {formatDuration(item.totalDurationSec)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">
+                          {formatPhp(item.totalChargeCentavos)}
+                        </td>
+                        {canManageInfra && (
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setTagTrunkTarget(item)}
+                              className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium"
+                            >
+                              <Cable className="w-3 h-3" />
+                              <span>Add to Organization</span>
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span className="tabular-nums">
+                Showing {unknownTrunks.length} of {unknownTrunksTotal.toLocaleString()} untagged trunks · Page {unknownTrunksPage} of {unknownTrunksTotalPages}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={unknownTrunksPage <= 1}
+                  onClick={() => loadUnknownTrunks(unknownTrunksPage - 1)}
+                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  aria-label="Previous unknown trunks page"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={unknownTrunksPage >= unknownTrunksTotalPages}
+                  onClick={() => loadUnknownTrunks(unknownTrunksPage + 1)}
+                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  aria-label="Next unknown trunks page"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {viewMode === 'unknown_account_codes' && (
+        <div className="space-y-4">
+          {unknownNotice && (
+            <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+              <span>{unknownNotice}</span>
+              <button
+                type="button"
+                onClick={() => setUnknownNotice('')}
+                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                aria-label="Dismiss notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="glass-panel p-4">
+              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <Hash className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Untagged Account Codes</span>
+              </div>
+              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                {unknownAccountCodesSummary.distinctCodes.toLocaleString()}
+              </div>
+            </div>
+            <div className="glass-panel p-4">
+              <div className="text-xs text-slate-600 dark:text-slate-400">Affected Calls</div>
+              <div className="text-2xl font-bold font-display tabular-nums text-amber-700 dark:text-amber-300 mt-1.5">
+                {unknownAccountCodesSummary.totalCalls.toLocaleString()}
+              </div>
+            </div>
+            <div className="glass-panel p-4">
+              <div className="text-xs text-slate-600 dark:text-slate-400">Talk Time</div>
+              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                {formatDuration(unknownAccountCodesSummary.totalDurationSec)}
+              </div>
+            </div>
+            <div className="glass-panel p-4">
+              <div className="text-xs text-slate-600 dark:text-slate-400">Total incl. VAT</div>
+              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                {formatPhp(unknownAccountCodesSummary.totalChargeCentavos)}
+              </div>
+            </div>
+          </div>
+
+          <div className="glass-panel p-4 flex flex-wrap items-center gap-2.5 text-xs">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                aria-label="Filter unknown account codes"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter by account code or site..."
+                className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+              <span>From</span>
+              <input
+                type="date"
+                aria-label="Unknown account codes start date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="glass-input px-2 py-1 text-xs font-mono"
+              />
+              <span>To</span>
+              <input
+                type="date"
+                aria-label="Unknown account codes end date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="glass-input px-2 py-1 text-xs font-mono"
+              />
+            </div>
+            {hasFilters && (
+              <button type="button" onClick={handleResetFilters} className="glass-btn-secondary px-3 py-1.5 text-xs font-medium">
+                Reset
+              </button>
+            )}
+          </div>
+
+          <div className="glass-panel overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Detected Unknown Account Codes
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Account codes captured in SMDR calls that are not yet registered in Organization &gt; Account Codes. Tagging syncs open billing-period calls.
+                </p>
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {unknownAccountCodesTotal.toLocaleString()} code(s)
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+                  <tr>
+                    <th className="text-left px-4 py-2.5 font-medium">Account Code</th>
+                    <th className="text-left px-4 py-2.5 font-medium">Sites</th>
+                    <th className="text-left px-4 py-2.5 font-medium">First Seen</th>
+                    <th className="text-left px-4 py-2.5 font-medium">Last Seen</th>
+                    <th className="text-right px-4 py-2.5 font-medium">Calls</th>
+                    <th className="text-right px-4 py-2.5 font-medium">Talk Time</th>
+                    <th className="text-right px-4 py-2.5 font-medium">Incl. VAT</th>
+                    {canManageBilling && <th className="text-right px-4 py-2.5 font-medium">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                  {loading && unknownAccountCodes.length === 0 ? (
+                    [1, 2, 3].map((n) => (
+                      <tr key={n}>
+                        <td colSpan={canManageBilling ? 8 : 7} className="px-4 py-3">
+                          <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />
+                        </td>
+                      </tr>
+                    ))
+                  ) : unknownAccountCodes.length === 0 ? (
+                    <tr>
+                      <td colSpan={canManageBilling ? 8 : 7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                        All account codes seen in the active scope are registered in Organization.
+                      </td>
+                    </tr>
+                  ) : (
+                    unknownAccountCodes.map((item) => (
+                      <tr key={item.accountCode} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {item.accountCode}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
+                          {item.siteNames || '—'}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {formatTimestamp(item.firstSeenAt)}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {formatTimestamp(item.lastSeenAt)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">
+                          {item.totalCallCount.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          {formatDuration(item.totalDurationSec)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">
+                          {formatPhp(item.totalChargeCentavos)}
+                        </td>
+                        {canManageBilling && (
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setTagAccountCodeTarget(item)}
+                              className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium"
+                            >
+                              <Hash className="w-3 h-3" />
+                              <span>Add to Organization</span>
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+              <span className="tabular-nums">
+                Showing {unknownAccountCodes.length} of {unknownAccountCodesTotal.toLocaleString()} untagged account codes · Page {unknownAccountCodesPage} of {unknownAccountCodesTotalPages}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={unknownAccountCodesPage <= 1}
+                  onClick={() => loadUnknownAccountCodes(unknownAccountCodesPage - 1)}
+                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  aria-label="Previous unknown account codes page"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={unknownAccountCodesPage >= unknownAccountCodesTotalPages}
+                  onClick={() => loadUnknownAccountCodes(unknownAccountCodesPage + 1)}
+                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  aria-label="Next unknown account codes page"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <CallDetailDrawer
         callId={selectedCallId}
         initialTab={defaultDrawerTab}
         onClose={() => setSelectedCallId(null)}
+      />
+
+      <AssignUnknownExtensionModal
+        item={assignExtTarget}
+        org={orgRef}
+        onClose={() => setAssignExtTarget(null)}
+        onSuccess={async (msg) => {
+          setUnknownNotice(msg);
+          await Promise.all([loadOrgRef(), loadUnknownExtensions(unknownPage)]);
+        }}
+      />
+
+      <TagUnknownTrunkModal
+        item={tagTrunkTarget}
+        org={orgRef}
+        onClose={() => setTagTrunkTarget(null)}
+        onSuccess={async (msg) => {
+          setUnknownNotice(msg);
+          await Promise.all([loadOrgRef(), loadUnknownTrunks(unknownTrunksPage)]);
+        }}
+      />
+
+      <TagUnknownAccountCodeModal
+        item={tagAccountCodeTarget}
+        org={orgRef}
+        onClose={() => setTagAccountCodeTarget(null)}
+        onSuccess={async (msg) => {
+          setUnknownNotice(msg);
+          await Promise.all([loadOrgRef(), loadUnknownAccountCodes(unknownAccountCodesPage)]);
+        }}
       />
     </div>
   );

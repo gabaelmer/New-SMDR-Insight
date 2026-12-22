@@ -437,7 +437,7 @@ export function CarrierReconciliationPanel({
         <section className="glass-panel rounded-[18px] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
-              <FileSpreadsheet className="w-4 h-4 text-teal-700 dark:text-teal-300 mt-0.5 shrink-0" />
+              <FileSpreadsheet className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] mt-0.5 shrink-0" />
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Import Carrier Invoice CSV

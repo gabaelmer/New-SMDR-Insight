@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import nodemailer from 'nodemailer';
-import { DATA_DIR, db, initSchema } from './db.ts';
+import { DATA_DIR, db, initSchema, REPORTS_DIR } from './db.ts';
 import type { ReportDeliveryContext, ReportDeliveryResult, ReportDeliveryTransport } from './reportScheduler.ts';
 
 export type SmtpSecurityMode = 'starttls' | 'tls' | 'none';
@@ -157,7 +157,11 @@ function getEncryptionKey(): Buffer {
     cachedKey = generated;
     cachedKeySource = sourceKey;
     return cachedKey;
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[notifications] Unable to persist delivery encryption key; falling back to an ephemeral in-memory key. Encrypted credentials will need to be re-entered after restart.',
+      err instanceof Error ? err.message : String(err)
+    );
     cachedKey = crypto.randomBytes(32);
     cachedKeySource = sourceKey;
     return cachedKey;
@@ -580,12 +584,13 @@ export async function dispatchSmtpEmail(
     });
   }
 
+  let transporter: ReturnType<typeof nodemailer.createTransport> | null = null;
   try {
     const password = decryptSecret(settings.smtp_password_enc);
     const hasAuth = Boolean(settings.smtp_username.trim());
     const secure = settings.smtp_secure === 'tls';
     const requireTLS = settings.smtp_secure === 'starttls';
-    const transporter = nodemailer.createTransport({
+    transporter = nodemailer.createTransport({
       host: settings.smtp_host.trim(),
       port: settings.smtp_port || (secure ? 465 : 587),
       secure,
@@ -606,11 +611,19 @@ export async function dispatchSmtpEmail(
     });
 
     const attachments: Array<{ filename: string; path: string }> = [];
-    if (mail.attachmentPath && fs.existsSync(mail.attachmentPath)) {
-      attachments.push({
-        filename: stripHeaderInjection(mail.attachmentName || path.basename(mail.attachmentPath)),
-        path: mail.attachmentPath,
-      });
+    if (mail.attachmentPath) {
+      const resolvedReportsDir = path.resolve(REPORTS_DIR);
+      const resolvedAttachment = path.resolve(mail.attachmentPath);
+      if (
+        resolvedAttachment.startsWith(resolvedReportsDir + path.sep) &&
+        fs.existsSync(resolvedAttachment) &&
+        fs.statSync(resolvedAttachment).isFile()
+      ) {
+        attachments.push({
+          filename: stripHeaderInjection(mail.attachmentName || path.basename(resolvedAttachment)),
+          path: resolvedAttachment,
+        });
+      }
     }
 
     await transporter.sendMail({
@@ -627,6 +640,12 @@ export async function dispatchSmtpEmail(
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     };
+  } finally {
+    try {
+      transporter?.close();
+    } catch {
+      // Ignore transporter close errors
+    }
   }
 }
 

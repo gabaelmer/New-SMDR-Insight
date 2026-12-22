@@ -253,6 +253,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [editingCostCenterId, setEditingCostCenterId] = useState<number | null>(null);
   const [confirmDeleteCcId, setConfirmDeleteCcId] = useState<number | null>(null);
   const [savingCostCenter, setSavingCostCenter] = useState(false);
+  const [savingSite, setSavingSite] = useState(false);
+  const [savingEnterprise, setSavingEnterprise] = useState(false);
+  const [savingDept, setSavingDept] = useState(false);
+  const [importingBulk, setImportingBulk] = useState(false);
   const [ccForm, setCcForm] = useState({
     code: '',
     name: '',
@@ -502,6 +506,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }, []);
 
   useEffect(() => {
+    if (mode !== 'pbx') return;
     let cancelled = false;
     const activeController = pbxData?.controllers.find((c) => c.id === selectedPbxId) ?? pbxData?.controllers[0];
     const timer = setTimeout(() => {
@@ -523,7 +528,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [testHomeArea, testDigitMode, testDialed, pbxData, selectedPbxId]);
+  }, [mode, testHomeArea, testDigitMode, testDialed, pbxData, selectedPbxId]);
 
   async function handleSavePbxInline(pbx: PbxController) {
     setErrorMsg('');
@@ -623,7 +628,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleCreateSite(e: FormEvent) {
     e.preventDefault();
+    if (savingSite) return;
     setErrorMsg('');
+    setSavingSite(true);
     try {
       await apiFetch('/api/v1/organization/sites', {
         method: 'POST',
@@ -636,6 +643,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to create site.');
+    } finally {
+      setSavingSite(false);
     }
   }
 
@@ -655,8 +664,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveSiteEdit(e: FormEvent) {
     e.preventDefault();
-    if (editingSiteId === null) return;
+    if (editingSiteId === null || savingSite) return;
     setErrorMsg('');
+    setSavingSite(true);
     try {
       const res = await apiFetch<{ ok: boolean; syncedControllers: number }>(
         `/api/v1/organization/sites/${editingSiteId}`,
@@ -675,6 +685,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update site.');
+    } finally {
+      setSavingSite(false);
     }
   }
 
@@ -692,8 +704,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveEnterprise(e: FormEvent) {
     e.preventDefault();
+    if (savingEnterprise) return;
     setErrorMsg('');
     setNotice('');
+    setSavingEnterprise(true);
     try {
       const res = await apiFetch<{ enterprise: { name: string; currency: string; timezone: string } }>(
         '/api/v1/organization/enterprise',
@@ -711,6 +725,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update enterprise profile.');
+    } finally {
+      setSavingEnterprise(false);
     }
   }
 
@@ -735,8 +751,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveDepartment(e: FormEvent) {
     e.preventDefault();
+    if (savingDept) return;
     setErrorMsg('');
     setNotice('');
+    setSavingDept(true);
     try {
       const payload = {
         siteId: Number(deptSiteId),
@@ -762,6 +780,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save department.');
+    } finally {
+      setSavingDept(false);
     }
   }
 
@@ -936,8 +956,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleBulkImport(e: FormEvent) {
     e.preventDefault();
+    if (importingBulk) return;
     setErrorMsg('');
     setNotice('');
+    setImportingBulk(true);
     try {
       const res = await apiFetch<{ imported: number; skipped: number; errors: string[] }>(
         '/api/v1/organization/employees/import',
@@ -959,6 +981,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Bulk employee import failed.');
+    } finally {
+      setImportingBulk(false);
     }
   }
 
@@ -1594,8 +1618,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         </div>
       </div>
       <div className="flex justify-end">
-        <button type="submit" className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px]">
-          Save Site
+        <button
+          type="submit"
+          disabled={savingSite}
+          className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px] disabled:opacity-60"
+        >
+          {savingSite ? 'Saving...' : 'Save Site'}
         </button>
       </div>
     </form>
@@ -1677,8 +1705,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           />
           <span>Sync assigned MiVoice Business controllers at this site to area {editSiteForm.homeAreaCode}</span>
         </label>
-        <button type="submit" className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px]">
-          Save Site Location
+        <button
+          type="submit"
+          disabled={savingSite}
+          className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px] disabled:opacity-60"
+        >
+          {savingSite ? 'Saving...' : 'Save Site Location'}
         </button>
       </div>
     </form>
@@ -2255,7 +2287,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                             }
                             className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 ${
                               pbxForm.collectionEnabled
-                                ? 'bg-teal-700 dark:bg-teal-600'
+                                ? 'bg-[var(--accent-primary)]'
                                 : 'bg-slate-300 dark:bg-slate-700'
                             }`}
                           >
@@ -2489,7 +2521,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div className="font-medium text-slate-900 dark:text-slate-100">{o.option}</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5">{o.rationale}</div>
                     </div>
-                    <span className="font-mono font-semibold text-teal-700 dark:text-teal-300 shrink-0">
+                    <span className="font-mono font-semibold text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] shrink-0">
                       {o.recommended}
                     </span>
                   </div>
@@ -2575,8 +2607,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </p>
                   </div>
                   {canManageInfra && (
-                    <button type="submit" className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap">
-                      Save Company Profile
+                    <button
+                      type="submit"
+                      disabled={savingEnterprise}
+                      className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
+                    >
+                      {savingEnterprise ? 'Saving...' : 'Save Company Profile'}
                     </button>
                   )}
                 </div>
@@ -2658,7 +2694,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 <button
                                   type="button"
                                   onClick={() => openEditSite(site)}
-                                  className="text-teal-700 dark:text-teal-300 hover:underline mr-3"
+                                  className="text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline mr-3"
                                 >
                                   Edit
                                 </button>
@@ -2812,8 +2848,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
                           className="glass-input px-2 py-1.5 rounded-[11px] font-mono uppercase"
                         />
-                        <button type="submit" className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold">
-                          {editingDeptId ? 'Save Dept' : 'Add Dept'}
+                        <button
+                          type="submit"
+                          disabled={savingDept}
+                          className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                        >
+                          {savingDept ? 'Saving...' : editingDeptId ? 'Save Dept' : 'Add Dept'}
                         </button>
                       </div>
                     </form>
@@ -3025,8 +3065,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     className="glass-input w-full px-3 py-2 font-mono rounded-[11px]"
                   />
                   <div className="flex justify-end">
-                    <button type="submit" className="glass-btn-primary px-4 py-1.5 rounded-[11px] font-semibold">
-                      Import Employee Rows
+                    <button
+                      type="submit"
+                      disabled={importingBulk}
+                      className="glass-btn-primary px-4 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                    >
+                      {importingBulk ? 'Importing...' : 'Import Employee Rows'}
                     </button>
                   </div>
                 </form>
@@ -3212,7 +3256,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <tr
                           key={e.id}
                           className={`hover:bg-[var(--glass-hover)] ${
-                            editingEmployeeId === e.id ? 'bg-teal-500/10 dark:bg-teal-400/10' : ''
+                            editingEmployeeId === e.id ? 'bg-[var(--accent-soft)]' : ''
                           }`}
                         >
                           <td className="px-4 py-2 font-mono font-semibold whitespace-nowrap">{e.employee_code}</td>
@@ -3539,7 +3583,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <tr
                           key={ext.id}
                           className={`hover:bg-[var(--glass-hover)] ${
-                            editingExtensionId === ext.id ? 'bg-teal-500/10 dark:bg-teal-400/10' : ''
+                            editingExtensionId === ext.id ? 'bg-[var(--accent-soft)]' : ''
                           }`}
                         >
                           <td className="px-4 py-2.5 font-mono font-semibold">{ext.extension_number}</td>
@@ -3756,7 +3800,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       className={`text-xl font-bold font-mono mt-0.5 ${
                         testResult.destinationType === 'INVALID'
                           ? 'text-red-600 dark:text-red-400'
-                          : 'text-teal-700 dark:text-teal-300'
+                          : 'text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]'
                       }`}
                     >
                       {testResult.destinationType}
@@ -4155,7 +4199,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 className={
                                   tg.trunk_type === 'private'
                                     ? 'text-slate-600 dark:text-slate-300 font-medium'
-                                    : 'text-teal-700 dark:text-teal-300 font-medium'
+                                    : 'text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium'
                                 }
                               >
                                 {tg.trunk_type === 'private' ? 'Private Tie' : 'Public SIP'}

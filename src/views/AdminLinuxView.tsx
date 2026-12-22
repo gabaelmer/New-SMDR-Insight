@@ -12,7 +12,6 @@ import {
   KeyRound,
   Play,
   Search,
-  Sparkles,
   Upload,
   UserPlus,
 } from 'lucide-react';
@@ -111,14 +110,6 @@ interface DoctorCheck {
   detail: string;
 }
 
-const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; swatch: string }> = [
-  { id: 'teal', label: 'Teal', swatch: '#0f766e' },
-  { id: 'sky', label: 'Sky Blue', swatch: '#0369a1' },
-  { id: 'indigo', label: 'Indigo', swatch: '#4338ca' },
-  { id: 'emerald', label: 'Emerald', swatch: '#047857' },
-  { id: 'wood', label: 'Wooden', swatch: '#8a5328' },
-];
-
 const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: string; admin: string }> = [
   { role: 'Super Administrator', calls: 'All Sites', billing: 'Full Write', pbx: 'Full Write', admin: 'Full + Users' },
   { role: 'System Administrator', calls: 'All Sites', billing: 'Re-rate & Rules', pbx: 'Full Write', admin: 'System & Backups' },
@@ -172,7 +163,6 @@ export function AdminLinuxView({
   }>({ wizard: {}, acceptance: {} });
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [themeSaving, setThemeSaving] = useState(false);
 
   // Storage estimator
   const [dailyRecords, setDailyRecords] = useState(20000);
@@ -186,6 +176,7 @@ export function AdminLinuxView({
   const [role, setRole] = useState<UserRole>('Billing Administrator');
   const [departmentId, setDepartmentId] = useState('');
   const [password, setPassword] = useState('');
+  const [creatingUser, setCreatingUser] = useState(false);
 
   // Backup & Restore state
   const [selectedBackupFile, setSelectedBackupFile] = useState<File | null>(null);
@@ -271,38 +262,6 @@ export function AdminLinuxView({
     }
   }, [subTab]);
 
-  async function persistTheme(next: UiThemeSettings, notifyUser = true) {
-    const previousTheme = uiTheme;
-    setThemeSaving(true);
-    setErrorMsg('');
-    onThemeChange(next);
-    try {
-      const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>('/api/v1/system/theme', {
-        method: 'PUT',
-        body: JSON.stringify({
-          designStyle: next.designStyle,
-          colorMode: next.colorMode,
-          glassBlurPx: next.glassBlurPx,
-          glassTintPct: next.glassTintPct,
-          accentHue: next.accentHue,
-        }),
-      });
-      const savedTheme = normalizeUiTheme(res, next);
-      onThemeChange(savedTheme);
-      if (notifyUser) {
-        setNotice(
-          `Saved backend UI appearance (${savedTheme.designStyle}, ${savedTheme.colorMode}, ${savedTheme.glassBlurPx}px blur, ${savedTheme.accentHue} accent).`
-        );
-      }
-      setData((prev) => (prev ? { ...prev, uiTheme: savedTheme } : prev));
-    } catch (err) {
-      onThemeChange(data?.uiTheme ? normalizeUiTheme(data.uiTheme, previousTheme) : previousTheme);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to persist theme settings');
-    } finally {
-      setThemeSaving(false);
-    }
-  }
-
   async function handleBackup() {
     setNotice('');
     setErrorMsg('');
@@ -368,9 +327,11 @@ export function AdminLinuxView({
 
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
+    if (creatingUser) return;
     setNotice('');
     setErrorMsg('');
-    const requiresDepartment = role === 'Department Manager' || role === 'Employee';
+    const requiresDepartment = role === 'Department Manager' || role === 'Supervisor' || role === 'Employee';
+    setCreatingUser(true);
     try {
       await apiFetch('/api/v1/admin/users', {
         method: 'POST',
@@ -391,6 +352,8 @@ export function AdminLinuxView({
       loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
+    } finally {
+      setCreatingUser(false);
     }
   }
 
@@ -579,7 +542,7 @@ export function AdminLinuxView({
             Administration &amp; System Operations
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Users &amp; RBAC, appearance &amp; theme, system diagnostics, backups &amp; retention, and commissioning checklists
+            Users &amp; RBAC, system diagnostics, backups &amp; retention, and commissioning checklists
           </p>
         </div>
 
@@ -588,7 +551,7 @@ export function AdminLinuxView({
             {(
               [
                 ['users', 'Users & Access'],
-                ['system', 'Appearance & System'],
+                ['system', 'System'],
                 ['backups', 'Backups'],
                 ['commissioning', 'Commissioning'],
               ] as const
@@ -608,6 +571,7 @@ export function AdminLinuxView({
 
           {!isAuditor && (
             <button
+              type="button"
               onClick={handleBackup}
               className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap"
             >
@@ -699,7 +663,7 @@ export function AdminLinuxView({
                               setErrorMsg('');
                               setNotice('');
                             }}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
                           >
                             <KeyRound className="w-3 h-3" />
                             <span>Reset Password</span>
@@ -834,7 +798,7 @@ export function AdminLinuxView({
                   <option value="Report Viewer">Report Viewer</option>
                   <option value="Employee">Employee</option>
                 </select>
-                {(role === 'Department Manager' || role === 'Employee') && (
+                {(role === 'Department Manager' || role === 'Supervisor' || role === 'Employee') && (
                   <select
                     required
                     value={departmentId}
@@ -862,10 +826,11 @@ export function AdminLinuxView({
                 />
                 <button
                   type="submit"
-                  className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold"
+                  disabled={creatingUser}
+                  className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>Create User</span>
+                  <span>{creatingUser ? 'Creating...' : 'Create User'}</span>
                 </button>
               </form>
             )}
@@ -910,165 +875,6 @@ export function AdminLinuxView({
 
       {subTab === 'system' && (
         <div className="space-y-5 ui-view-enter">
-          <div className="glass-panel rounded-[18px] p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-teal-700 dark:text-teal-300" />
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Glass Interface &amp; Theme Appearance
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Persisted in SQLite system settings, logged to the security audit trail, and applied to PDF exports
-                </p>
-              </div>
-            </div>
-
-            {!isAuditor && (
-              <button
-                type="button"
-                disabled={themeSaving}
-                onClick={() => persistTheme(uiTheme, true)}
-                className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-            <div>
-              <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Surface Material</div>
-              <div className="glass-seg w-full" role="group" aria-label="Surface Material">
-                {(
-                  [
-                    ['glass', 'Frosted Glass'],
-                    ['solid', 'Classic Solid'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={uiTheme.designStyle === id}
-                    disabled={isAuditor || themeSaving}
-                    onClick={() => persistTheme({ ...uiTheme, designStyle: id }, true)}
-                    className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Color Mode</div>
-              <div className="glass-seg w-full" role="group" aria-label="Color Mode">
-                {(
-                  [
-                    ['light', 'Light'],
-                    ['dark', 'Dark'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={uiTheme.colorMode === id}
-                    disabled={isAuditor || themeSaving}
-                    onClick={() => persistTheme({ ...uiTheme, colorMode: id }, true)}
-                    className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="lg:col-span-2">
-              <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-                {ACCENT_OPTIONS.map((opt) => {
-                  const selected = uiTheme.accentHue === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isAuditor || themeSaving}
-                      onClick={() => persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
-                      style={
-                        selected
-                          ? {
-                              backgroundColor: 'var(--accent-soft)',
-                              borderColor: 'var(--accent-soft-border)',
-                            }
-                          : undefined
-                      }
-                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[11px] border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${
-                        selected
-                          ? 'text-slate-950 dark:text-white font-semibold'
-                          : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
-                      }`}
-                    >
-                      <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: opt.swatch }} />
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 text-xs">
-            <div className="glass-subsurface border rounded-[14px] p-3.5">
-              <div className="flex justify-between mb-1">
-                <span className="text-slate-700 dark:text-slate-300 font-medium">Backdrop Blur Radius</span>
-                <span className="font-mono tabular-nums font-semibold">{uiTheme.glassBlurPx} px</span>
-              </div>
-              <input
-                type="range"
-                aria-label="Backdrop blur radius in pixels"
-                min={8}
-                max={32}
-                step={1}
-                disabled={isAuditor}
-                value={uiTheme.glassBlurPx}
-                onChange={(e) => onThemeChange({ ...uiTheme, glassBlurPx: Number(e.target.value) })}
-                onPointerUp={(e) =>
-                  !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                }
-                onKeyUp={(e) =>
-                  !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                }
-                className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
-              />
-            </div>
-
-            <div className="glass-subsurface border rounded-[14px] p-3.5">
-              <div className="flex justify-between mb-1">
-                <span className="text-slate-700 dark:text-slate-300 font-medium">Glass Surface Tint Opacity</span>
-                <span className="font-mono tabular-nums font-semibold">{uiTheme.glassTintPct}%</span>
-              </div>
-              <input
-                type="range"
-                aria-label="Glass surface tint opacity percentage"
-                min={45}
-                max={92}
-                step={1}
-                disabled={isAuditor}
-                value={uiTheme.glassTintPct}
-                onChange={(e) => onThemeChange({ ...uiTheme, glassTintPct: Number(e.target.value) })}
-                onPointerUp={(e) =>
-                  !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                }
-                onKeyUp={(e) =>
-                  !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                }
-                className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
-              />
-            </div>
-          </div>
-          </div>
-
           {/* Services Overview (from runtime services) */}
           <div className="glass-panel rounded-[18px] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
@@ -1130,7 +936,7 @@ export function AdminLinuxView({
           <div className="glass-panel rounded-[18px] p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                <Activity className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]" />
                 <div>
                   <h2 className="text-sm font-semibold">Live System Doctor &amp; Runtime Health</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -1278,7 +1084,7 @@ export function AdminLinuxView({
                                     (err) => setErrorMsg(err instanceof Error ? err.message : 'Backup download failed')
                                   )
                                 }
-                                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline whitespace-nowrap"
+                                className="inline-flex items-center gap-1 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Download</span>
@@ -1437,7 +1243,7 @@ export function AdminLinuxView({
                 </div>
                 <div className="pt-3 border-t border-[var(--glass-line)] flex justify-between items-baseline">
                   <span className="text-xs text-slate-600 dark:text-slate-400">Estimated Database Volume</span>
-                  <span className="text-lg font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300">
+                  <span className="text-lg font-bold font-mono tabular-nums text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]">
                     {estimatedGiB} GiB
                   </span>
                 </div>
@@ -1453,7 +1259,7 @@ export function AdminLinuxView({
             >
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
                 <div className="flex items-start gap-2">
-                  <Archive className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                  <Archive className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Automated Data Retention &amp; Archival
@@ -1780,7 +1586,7 @@ export function AdminLinuxView({
                                     (err) => setErrorMsg(err instanceof Error ? err.message : 'Archive download failed')
                                   )
                                 }
-                                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline whitespace-nowrap"
+                                className="inline-flex items-center gap-1 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Download</span>
@@ -1826,7 +1632,7 @@ export function AdminLinuxView({
               <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <ClipboardCheck className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                    <ClipboardCheck className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]" />
                     <h2 className="text-sm font-semibold">First-Time Site Commissioning Wizard</h2>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
@@ -1902,7 +1708,7 @@ export function AdminLinuxView({
             <div className="glass-panel rounded-[18px] overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <FileText className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                  <FileText className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       MiVoice Business SMDR Options Configuration Guidelines

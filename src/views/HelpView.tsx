@@ -353,12 +353,12 @@ const MODULE_GUIDE: Array<{
     title: 'Administration',
     icon: Settings,
     roles: 'Super Administrator, System Administrator, Auditor (User mutations restricted to Super Administrator)',
-    subTabs: ['Users & Access', 'Appearance & System', 'Backups', 'Commissioning'],
+    subTabs: ['Users & Access', 'System', 'Backups', 'Commissioning'],
     description:
-      'Operator RBAC management, admin password resets, UI glass/solid appearance & themes (including Teal, Sky Blue, Indigo, Emerald, and Wooden), SQLite health diagnostics, standalone database backups & retention archival, and MiVB go-live checklists.',
+      'Operator RBAC management, admin password resets, SQLite health diagnostics, standalone database backups & retention archival, and MiVB go-live checklists. Workspace Appearance (Glass surface, Light/Dark mode, and Teal/Sky/Indigo/Emerald/Wooden palettes) lives in the top header.',
     keyActions: [
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
-      'Customize Light/Dark mode, Frosted Glass/Classic Solid surfaces, accent palettes (including Wooden), and run Live System Doctor checks inside Appearance & System.',
+      'Customize Light/Dark mode, Glass blur/tint, and accent palettes (including Wooden) from the Appearance button in the top header, and run Live System Doctor checks inside Administration → System.',
       'Manage SQLite snapshots, verified .db restores, storage sizing, and Automated Data Retention & Archival (.json.gz) inside the standalone Backups tab.',
       'Use the Commissioning checklist and 36-field MiVB SMDR Options Configuration Guidelines during PBX cutover.',
     ],
@@ -552,7 +552,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
       {/* Header + Search Bar */}
       <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 max-w-2xl">
-          <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-300">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]">
             <BookOpen className="w-4 h-4 shrink-0" />
             <span>SMDR Insight Documentation &amp; Operations Manual</span>
           </div>
@@ -654,7 +654,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       onClick={() => setActiveSection(s.id)}
                       className={`px-2.5 py-1 text-xs rounded-lg border transition-colors ${
                         activeSection === s.id
-                          ? 'bg-teal-600 text-white border-teal-600 font-semibold'
+                          ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)] font-semibold'
                           : 'glass-btn-secondary text-slate-700 dark:text-slate-300'
                       }`}
                     >
@@ -778,7 +778,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
-                                <Icon className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
+                                <Icon className="w-3.5 h-3.5 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]" />
                               </span>
                               <div className="min-w-0">
                                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -814,7 +814,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                             <button
                               type="button"
                               onClick={() => onNavigate(mod.tab)}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline"
                             >
                               <span>Open {mod.title}</span>
                               <ArrowRight className="w-3.5 h-3.5" />
@@ -916,7 +916,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <section className="glass-panel overflow-hidden">
                 <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
-                    <FileText className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                    <FileText className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         MiVoice Business SMDR Options Configuration Guidelines
@@ -1255,12 +1255,12 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       return (
                         <tr
                           key={r.role}
-                          className={isCurrent ? 'bg-teal-500/10 dark:bg-teal-400/10' : 'hover:bg-white/40 dark:hover:bg-white/5'}
+                          className={isCurrent ? 'bg-[var(--accent-soft)]' : 'hover:bg-white/40 dark:hover:bg-white/5'}
                         >
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <span className="font-semibold text-slate-900 dark:text-slate-100">{r.role}</span>
                             {isCurrent && (
-                              <span className="ml-1.5 text-[11px] font-medium text-teal-700 dark:text-teal-300">
+                              <span className="ml-1.5 text-[11px] font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]">
                                 (Your Role)
                               </span>
                             )}
@@ -1296,7 +1296,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <section className="glass-panel p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                    <ShieldCheck className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]" />
                     <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                       07. Audit Trails, Backups &amp; System Health
                     </h2>
@@ -1351,10 +1351,10 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
 
                 <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1">
                   <div className="font-semibold text-slate-900 dark:text-slate-100">
-                    Appearance, System Diagnostics &amp; Commissioning Reference
+                    System Diagnostics &amp; Commissioning Reference
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    In Administration &rarr; Appearance &amp; System, adjust Light/Dark mode, Frosted Glass or Classic Solid surface style, backdrop blur/tint opacity, and accent palettes (Teal, Sky Blue, Indigo, Emerald, and Wooden), which persist in SQLite and apply to PDF exports. Click <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> in the same tab to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                    Use the <span className="font-medium text-slate-800 dark:text-slate-200">Appearance</span> button in the top header to adjust Light/Dark Glass mode, backdrop blur/tint opacity, and accent palettes (Teal, Sky Blue, Indigo, Emerald, and Wooden), which persist in SQLite and apply to PDF exports. Click <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> in Administration &rarr; System to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
                   </p>
                 </div>
               </section>
@@ -1366,7 +1366,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
             <div className="space-y-3">
               <div className="glass-panel p-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Wrench className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                  <Wrench className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]" />
                   <div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                       08. Troubleshooting &amp; Frequently Asked Questions
@@ -1390,7 +1390,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   {filteredFaqs.map((item) => (
                     <div key={item.q} className="glass-panel p-4 space-y-1.5">
                       <div className="flex items-start gap-2">
-                        <HelpCircle className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                        <HelpCircle className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.q}</h3>
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 pl-6">

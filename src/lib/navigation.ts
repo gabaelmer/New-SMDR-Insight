@@ -51,6 +51,13 @@ const ADMIN_OR_AUDITOR_ROLES: readonly UserRole[] = [
   'Auditor',
 ];
 
+const SMDR_INSPECTOR_ROLES: readonly UserRole[] = [
+  'Super Administrator',
+  'System Administrator',
+  'Billing Administrator',
+  'Auditor',
+];
+
 export const NAV_CATEGORIES: readonly NavCategoryConfig[] = [
   {
     id: 'operations',
@@ -76,7 +83,13 @@ export const NAV_CATEGORIES: readonly NavCategoryConfig[] = [
     items: [
       { id: 'pbx', label: 'PBX Systems', icon: Network, categoryId: 'infrastructure' },
       { id: 'organization', label: 'Organization', icon: Users, categoryId: 'infrastructure' },
-      { id: 'inspector', label: 'SMDR Inspector', icon: Terminal, categoryId: 'infrastructure' },
+      {
+        id: 'inspector',
+        label: 'SMDR Inspector',
+        icon: Terminal,
+        categoryId: 'infrastructure',
+        allowedRoles: SMDR_INSPECTOR_ROLES,
+      },
     ],
   },
   {

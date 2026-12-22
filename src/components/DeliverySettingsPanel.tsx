@@ -61,6 +61,8 @@ interface DeliveryHistoryRow {
 
 interface DeliverySettingsPanelProps {
   userRole?: UserRole;
+  section?: 'all' | 'config' | 'history';
+  compact?: boolean;
 }
 
 const DEFAULT_SETTINGS: PublicNotificationSettings = {
@@ -86,7 +88,13 @@ const DEFAULT_SETTINGS: PublicNotificationSettings = {
   updatedAt: null,
 };
 
-export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) {
+export function DeliverySettingsPanel({
+  userRole,
+  section = 'all',
+  compact = false,
+}: DeliverySettingsPanelProps) {
+  const showConfig = section === 'all' || section === 'config';
+  const showHistory = section === 'all' || section === 'history';
   const canView =
     !userRole ||
     ['Super Administrator', 'System Administrator', 'Billing Administrator', 'Auditor'].includes(userRole);
@@ -153,12 +161,16 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
   }, [canView, statusFilter, channelFilter]);
 
   useEffect(() => {
-    void loadSettings();
-  }, [loadSettings]);
+    if (showConfig || showHistory) {
+      void loadSettings();
+    }
+  }, [loadSettings, showConfig, showHistory]);
 
   useEffect(() => {
-    void loadDeliveries();
-  }, [loadDeliveries]);
+    if (showHistory) {
+      void loadDeliveries();
+    }
+  }, [loadDeliveries, showHistory]);
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
@@ -224,11 +236,23 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
           toEmail: channel === 'email' ? testEmailTo.trim() || undefined : undefined,
         }),
       });
-      setNotice(res.message);
-      await loadDeliveries();
+      if (res.ok) {
+        setNotice(res.message);
+      } else {
+        setErrorMsg(res.message);
+      }
+      if (showHistory) {
+        await loadDeliveries();
+      } else {
+        await loadSettings();
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : `Test ${channel} failed.`);
-      await loadDeliveries();
+      if (showHistory) {
+        await loadDeliveries();
+      } else {
+        await loadSettings();
+      }
     } finally {
       setTestingChannel(null);
     }
@@ -267,9 +291,9 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
   }
 
   return (
-    <div className="space-y-5 ui-view-enter">
+    <div className="space-y-4 ui-view-enter">
       {/* Status overview */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-2 lg:grid-cols-4'}`}>
         <div className="glass-panel rounded-[16px] px-4 py-3">
           <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">SMTP Email</div>
           <div
@@ -328,13 +352,14 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
         </div>
       )}
 
+      {showConfig && (
       <form onSubmit={handleSave} className="space-y-4">
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div className={`grid grid-cols-1 gap-4 ${compact ? '' : 'xl:grid-cols-2'}`}>
           {/* SMTP Card */}
           <section className="glass-panel rounded-[18px] p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <Mail className="w-4 h-4 text-teal-700 dark:text-teal-300 mt-0.5 shrink-0" />
+                <Mail className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] mt-0.5 shrink-0" />
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">SMTP Email Delivery</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
@@ -350,7 +375,7 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
                 disabled={!canEdit}
                 onClick={() => setSettings((s) => ({ ...s, smtpEnabled: !s.smtpEnabled }))}
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
-                  settings.smtpEnabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                  settings.smtpEnabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               >
                 <span
@@ -491,7 +516,7 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
           <section className="glass-panel rounded-[18px] p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <Webhook className="w-4 h-4 text-teal-700 dark:text-teal-300 mt-0.5 shrink-0" />
+                <Webhook className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] mt-0.5 shrink-0" />
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Webhook Delivery</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
@@ -507,7 +532,7 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
                 disabled={!canEdit}
                 onClick={() => setSettings((s) => ({ ...s, webhookEnabled: !s.webhookEnabled }))}
                 className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
-                  settings.webhookEnabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                  settings.webhookEnabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               >
                 <span
@@ -697,8 +722,10 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
           </div>
         </section>
       </form>
+      )}
 
       {/* Delivery History */}
+      {showHistory && (
       <section className="glass-panel rounded-[18px] overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -831,6 +858,7 @@ export function DeliverySettingsPanel({ userRole }: DeliverySettingsPanelProps) 
           </table>
         </div>
       </section>
+      )}
     </div>
   );
 }

@@ -114,6 +114,7 @@ export function SmdrInspectorView({
   const [streamRunning, setStreamRunning] = useState(true);
   const [streamPbxFilter, setStreamPbxFilter] = useState('all');
   const [burstSending, setBurstSending] = useState(false);
+  const [importingPaste, setImportingPaste] = useState(false);
   const latestStreamIdRef = useRef<number>(0);
   const streamBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -267,8 +268,10 @@ export function SmdrInspectorView({
 
   async function handleImportPaste(e: FormEvent) {
     e.preventDefault();
+    if (importingPaste) return;
     setNotice('');
     setErrorMsg('');
+    setImportingPaste(true);
     try {
       const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
         '/api/v1/smdr/import',
@@ -287,6 +290,8 @@ export function SmdrInspectorView({
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'SMDR import failed');
+    } finally {
+      setImportingPaste(false);
     }
   }
 
@@ -589,10 +594,17 @@ export function SmdrInspectorView({
                           return (
                             <tr
                               key={f.name}
+                              tabIndex={0}
                               onMouseEnter={() => setHoverField(f.name)}
                               onMouseLeave={() => setHoverField(null)}
                               onClick={() => setHoverField(active ? null : f.name)}
-                              className={`cursor-pointer ${active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--glass-hover)]'}`}
+                              onKeyDown={(e) => {
+                                if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                                  e.preventDefault();
+                                  setHoverField(active ? null : f.name);
+                                }
+                              }}
+                              className={`cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)] ${active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--glass-hover)]'}`}
                             >
                               <td className="px-3 py-1.5 font-medium">{f.label}</td>
                               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
@@ -660,6 +672,7 @@ export function SmdrInspectorView({
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">Resolved</span>
                     ) : canManageSmdr ? (
                       <button
+                        type="button"
                         onClick={() => handleReprocess(err.id)}
                         className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                       >
@@ -684,7 +697,7 @@ export function SmdrInspectorView({
           <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                <Terminal className="w-4 h-4 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Collector stream</h2>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
@@ -753,7 +766,7 @@ export function SmdrInspectorView({
               ) : (
                 streamLines.map((line) => (
                   <div key={line.id} className="hover:bg-white/5 px-1 rounded">
-                    <span className="text-teal-300 tabular-nums">{formatStreamTime(line.received_at)}</span>
+                    <span className="text-[var(--accent-bright)] tabular-nums">{formatStreamTime(line.received_at)}</span>
                     {'  '}
                     <span className="text-slate-300 font-semibold">{line.pbx_name.padEnd(12, ' ')}</span>
                     {'  '}
@@ -822,10 +835,10 @@ export function SmdrInspectorView({
             />
             <button
               type="submit"
-              disabled={!pasteContent.trim()}
+              disabled={!pasteContent.trim() || importingPaste}
               className="glass-btn-primary px-4 py-2 text-xs font-semibold rounded-[11px] disabled:opacity-50"
             >
-              Parse &amp; Import Lines
+              {importingPaste ? 'Importing...' : 'Parse & Import Lines'}
             </button>
           </form>
         </div>

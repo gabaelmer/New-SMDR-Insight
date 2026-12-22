@@ -6,11 +6,11 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "tsx server.ts",
+    "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "vitest run tests",
+    "test": "NODE_ENV=test vitest run tests",
     "test:e2e": "playwright test",
     "check:hygiene": "node scripts/check-repo-hygiene.mjs"
   },

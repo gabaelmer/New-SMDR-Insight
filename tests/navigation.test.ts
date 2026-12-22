@@ -40,7 +40,6 @@ describe('Sidebar Navigation Categories & RBAC', () => {
   it('preserves role-based visibility for admin and audit modules across all roles', () => {
     const privilegedRoles: UserRole[] = ['Super Administrator', 'System Administrator', 'Auditor'];
     const standardRoles: UserRole[] = [
-      'Billing Administrator',
       'Department Manager',
       'Supervisor',
       'Report Viewer',
@@ -52,21 +51,36 @@ describe('Sidebar Navigation Categories & RBAC', () => {
       const visibleIds = cats.flatMap((c) => c.items.map((i) => i.id));
       expect(visibleIds).toContain('audit');
       expect(visibleIds).toContain('admin');
+      expect(visibleIds).toContain('inspector');
       expect(visibleIds).toContain('help');
       expect(visibleIds.length).toBe(12);
       expect(isNavModuleAllowedForRole('admin', role)).toBe(true);
       expect(isNavModuleAllowedForRole('audit', role)).toBe(true);
+      expect(isNavModuleAllowedForRole('inspector', role)).toBe(true);
     }
+
+    const billingCats = getVisibleNavCategories('Billing Administrator');
+    const billingIds = billingCats.flatMap((c) => c.items.map((i) => i.id));
+    expect(billingIds).not.toContain('audit');
+    expect(billingIds).not.toContain('admin');
+    expect(billingIds).toContain('inspector');
+    expect(billingIds).toContain('help');
+    expect(billingIds.length).toBe(10);
+    expect(isNavModuleAllowedForRole('inspector', 'Billing Administrator')).toBe(true);
+    expect(isNavModuleAllowedForRole('admin', 'Billing Administrator')).toBe(false);
+    expect(isNavModuleAllowedForRole('audit', 'Billing Administrator')).toBe(false);
 
     for (const role of standardRoles) {
       const cats = getVisibleNavCategories(role);
       const visibleIds = cats.flatMap((c) => c.items.map((i) => i.id));
       expect(visibleIds).not.toContain('audit');
       expect(visibleIds).not.toContain('admin');
+      expect(visibleIds).not.toContain('inspector');
       expect(visibleIds).toContain('help');
-      expect(visibleIds.length).toBe(10);
+      expect(visibleIds.length).toBe(9);
       expect(isNavModuleAllowedForRole('admin', role)).toBe(false);
       expect(isNavModuleAllowedForRole('audit', role)).toBe(false);
+      expect(isNavModuleAllowedForRole('inspector', role)).toBe(false);
       expect(isNavModuleAllowedForRole('dashboard', role)).toBe(true);
       expect(isNavModuleAllowedForRole('help', role)).toBe(true);
     }

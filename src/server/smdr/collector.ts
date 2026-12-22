@@ -202,8 +202,6 @@ export function ingestRawSmdrLine(
   errorMessage?: string;
 } {
   const cleanedLine = cleanTelnetAndLineEndings(rawLineInput);
-  // Persist to durable local spool immediately upon reception
-  appendToDiskSpool(pbxId, cleanedLine);
 
   const pbx = db
     .prepare(
@@ -215,6 +213,9 @@ export function ingestRawSmdrLine(
   if (!pbx) {
     throw new Error(`PBX controller #${pbxId} not found`);
   }
+
+  // Persist to durable local spool immediately upon accepting a known controller's record
+  appendToDiskSpool(pbxId, cleanedLine);
 
   const receivedAt = new Date();
   const receivedIso = receivedAt.toISOString();

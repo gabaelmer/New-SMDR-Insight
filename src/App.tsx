@@ -1,9 +1,10 @@
-import { Menu, Moon, Sun } from 'lucide-react';
+import { Bell, Menu, Moon, Sun } from 'lucide-react';
 import { motion } from 'motion/react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AppSidebar } from './components/AppSidebar.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
+import { WorkspaceAppearancePopover } from './components/WorkspaceAppearancePopover.tsx';
 import {
   LoginDashboardTransition,
   type AuthTransitionDirection,
@@ -232,11 +233,19 @@ export default function App() {
   } | null>(null);
   const prevActiveTabRef = useRef<NavModuleId>(activeTab);
   const lastLoginScreenRectRef = useRef<ScreenRectSnapshot | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
   const reducedMotion = useReducedMotion();
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      setAuthToken(null);
       setUser(null);
+      setSites([]);
+      setOpenAlertsCount(0);
+      setCallFilterPreset(null);
+      setSimulatorPreset(null);
+      setMobileNavOpen(false);
+      setChangePasswordOpen(false);
       setActiveTab('dashboard');
       try {
         window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
@@ -275,6 +284,10 @@ export default function App() {
   useEffect(() => {
     if (prevActiveTabRef.current !== activeTab) {
       prevActiveTabRef.current = activeTab;
+      if (mainRef.current) {
+        mainRef.current.scrollTop = 0;
+      }
+      window.scrollTo({ top: 0 });
       const parentCat = findCategoryForModule(activeTab);
       if (parentCat) {
         setExpandedCategories((prev) => (prev[parentCat.id] ? prev : { ...prev, [parentCat.id]: true }));
@@ -342,7 +355,8 @@ export default function App() {
       .then((res) => {
         setAuthStatus(res);
         if (res.uiTheme) {
-          const preferredColor = readStoredColorMode() ?? getPreferredInitialColorMode();
+          const preferredColor =
+            readStoredColorMode() ?? res.uiTheme.colorMode ?? getPreferredInitialColorMode();
           setUiTheme((prev) =>
             normalizeUiTheme(
               { ...res.uiTheme, colorMode: preferredColor },
@@ -396,7 +410,7 @@ export default function App() {
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
-    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization')
+    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/sites')
       .then((res) => {
         setSites(res.sites);
         setSiteFilter((prev) =>
@@ -453,7 +467,7 @@ export default function App() {
         const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>('/api/v1/system/theme', {
           method: 'PUT',
           body: JSON.stringify({
-            designStyle: optimistic.designStyle,
+            designStyle: 'glass',
             colorMode: nextColorMode,
             glassBlurPx: optimistic.glassBlurPx,
             glassTintPct: optimistic.glassTintPct,
@@ -551,7 +565,7 @@ export default function App() {
               : { duration: 0.44, delay: 0.5, ease: [0.22, 1, 0.36, 1] }
             : { duration: 0 }
         }
-        className="min-h-screen glass-canvas text-slate-900 dark:text-slate-100 flex md:p-3 md:gap-3"
+        className="min-h-screen md:h-screen md:overflow-hidden glass-canvas text-slate-900 dark:text-slate-100 flex md:p-3 md:gap-3"
       >
         <a href="#main-content" className="skip-link">
           Skip to main content
@@ -572,7 +586,7 @@ export default function App() {
           }
           className={`hidden md:flex ${
             sidebarCollapsed ? 'w-[72px]' : 'w-60 lg:w-64'
-          } shrink-0 glass-sidebar rounded-[22px] flex-col transition-[width] duration-150 ease-out sticky top-3 h-[calc(100vh-1.5rem)] overflow-hidden`}
+          } shrink-0 glass-sidebar rounded-[22px] flex-col transition-[width] duration-150 ease-out md:h-full overflow-hidden`}
         >
           <AppSidebar
             isMobileDrawer={false}
@@ -622,7 +636,7 @@ export default function App() {
         )}
 
         {/* Main Content Area */}
-        <div className="flex-1 min-w-0 flex flex-col md:gap-3">
+        <div className="flex-1 min-w-0 flex flex-col md:h-full md:min-h-0 md:gap-3">
           <motion.header
             initial={
               isEnteringDashboard && !reducedMotion
@@ -635,7 +649,7 @@ export default function App() {
                 ? { duration: 0.4, delay: 0.56, ease: [0.16, 1, 0.3, 1] }
                 : { duration: 0 }
             }
-            className="h-14 px-4 md:px-5 glass-header md:rounded-[18px] sticky top-0 md:top-3 z-20 flex items-center justify-between gap-4 shrink-0"
+            className="h-14 px-4 md:px-5 glass-header md:rounded-[18px] sticky top-0 md:static z-30 flex items-center justify-between gap-4 shrink-0"
           >
           <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 min-w-0">
             <button
@@ -667,12 +681,12 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <select
               value={siteFilter}
               onChange={(e) => setSiteFilter(e.target.value)}
               aria-label="Global site filter"
-              className="glass-input px-3 py-1.5 text-xs rounded-[11px] font-medium"
+              className="glass-input px-3 py-1.5 text-xs rounded-[11px] font-medium max-w-[130px] sm:max-w-[200px] truncate"
             >
               <option value="all">All Sites</option>
               {sites.map((s) => (
@@ -683,6 +697,28 @@ export default function App() {
             </select>
 
             <button
+              type="button"
+              onClick={() => navigateToModule('alerts')}
+              className="glass-btn-secondary relative min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-2 rounded-[11px] shrink-0"
+              aria-label={openAlertsCount > 0 ? `Notifications: ${openAlertsCount} open alerts` : 'Notifications'}
+              title={openAlertsCount > 0 ? `${openAlertsCount} open alert(s)` : 'Alerts & notifications'}
+            >
+              <Bell className="w-4 h-4" />
+              {openAlertsCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-[18px] text-center tabular-nums shadow-xs">
+                  {openAlertsCount > 99 ? '99+' : openAlertsCount}
+                </span>
+              )}
+            </button>
+
+            <WorkspaceAppearancePopover
+              uiTheme={uiTheme ?? FALLBACK_UI_THEME}
+              userRole={user.role}
+              onThemeChange={updateThemeState}
+            />
+
+            <button
+              type="button"
               onClick={toggleColorMode}
               className="glass-btn-secondary min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center p-2 rounded-[11px] shrink-0"
               aria-label="Toggle color theme"
@@ -694,12 +730,14 @@ export default function App() {
           </motion.header>
 
           <main
+            ref={mainRef}
             id="main-content"
             tabIndex={-1}
-            className={`flex-1 p-4 md:px-1 md:py-1 max-w-[1680px] w-full mx-auto outline-none ${
+            className={`flex-1 min-h-0 md:overflow-y-auto md:overscroll-contain p-4 md:px-1 md:py-1 md:pr-1.5 w-full outline-none ${
               isEnteringDashboard && !reducedMotion ? 'dashboard-stagger-enter' : ''
             }`}
           >
+            <div className="max-w-[1680px] w-full mx-auto">
             <div key={routeNotFound ? '404' : activeTab} className="ui-view-enter">
               {routeNotFound ? (
                 <div className="glass-panel rounded-[18px] p-8 max-w-lg mx-auto mt-8 text-center space-y-4">
@@ -814,6 +852,7 @@ export default function App() {
               )}
                 </Suspense>
               )}
+            </div>
             </div>
           </main>
         </div>

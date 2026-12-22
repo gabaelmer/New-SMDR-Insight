@@ -292,8 +292,17 @@ export function DashboardView({
         setSimMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSimMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [simMenuOpen]);
 
   const burstRefreshTimerRef = useRef<number | null>(null);
@@ -881,7 +890,7 @@ export function DashboardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-seg">
+          <div className="glass-seg" role="group" aria-label="Dashboard date window">
             {(
               [
                 ['all', 'All Time'],
@@ -1049,7 +1058,7 @@ export function DashboardView({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="glass-seg">
+              <div className="glass-seg" role="group" aria-label="Volume chart metric">
                 <button
                   type="button"
                   aria-pressed={heroMetric === 'charge'}
@@ -1067,7 +1076,7 @@ export function DashboardView({
                   Calls
                 </button>
               </div>
-              <div className="glass-seg">
+              <div className="glass-seg" role="group" aria-label="Volume chart granularity">
                 <button
                   type="button"
                   aria-pressed={activeVolumeSeries === 'day'}
@@ -1178,7 +1187,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('accounting')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap shrink-0"
+              className="text-xs font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline whitespace-nowrap shrink-0"
             >
               Chargeback
             </button>
@@ -1223,7 +1232,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('calls')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
             >
               All Calls
             </button>
@@ -1376,7 +1385,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('pbx')}
-              className="text-teal-700 dark:text-teal-300 font-medium hover:underline whitespace-nowrap shrink-0"
+              className="text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap shrink-0"
             >
               Manage Controllers
             </button>
@@ -1473,7 +1482,7 @@ export function DashboardView({
               </div>
             </div>
 
-            <div className="glass-seg">
+            <div className="glass-seg" role="group" aria-label="Monthly history metric">
               <button
                 type="button"
                 aria-pressed={monthlyMetric === 'extensions'}
@@ -1600,6 +1609,7 @@ export function DashboardView({
                 {recentFeed.map((row) => (
                   <tr
                     key={row.id}
+                    tabIndex={0}
                     onClick={() =>
                       onNavigate('calls', {
                         search: row.extensionNumber || row.callingParty,
@@ -1607,7 +1617,17 @@ export function DashboardView({
                         ...activeDateRange,
                       })
                     }
-                    className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                    onKeyDown={(e) => {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        onNavigate('calls', {
+                          search: row.extensionNumber || row.callingParty,
+                          searchField: row.extensionNumber ? 'ext' : 'any',
+                          ...activeDateRange,
+                        });
+                      }
+                    }}
+                    className="hover:bg-[var(--glass-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                   >
                     <td className="py-1.5 font-mono tabular-nums whitespace-nowrap text-slate-600 dark:text-slate-400">
                       {formatTimestamp(row.startedAt)}
@@ -1644,7 +1664,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('pbx')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
             >
               Configure
             </button>
@@ -1692,7 +1712,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('calls')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
             >
               View All
             </button>
@@ -1717,6 +1737,7 @@ export function DashboardView({
                   data.topExtensions.map((ext, idx) => (
                     <tr
                       key={`${ext.pbxId}-${ext.extension}-${idx}`}
+                      tabIndex={ext.extension !== 'System' ? 0 : undefined}
                       onClick={() =>
                         ext.extension !== 'System' &&
                         onNavigate('calls', {
@@ -1726,8 +1747,25 @@ export function DashboardView({
                           ...activeDateRange,
                         })
                       }
+                      onKeyDown={(e) => {
+                        if (
+                          ext.extension !== 'System' &&
+                          e.target === e.currentTarget &&
+                          (e.key === 'Enter' || e.key === ' ')
+                        ) {
+                          e.preventDefault();
+                          onNavigate('calls', {
+                            search: ext.extension,
+                            searchField: 'ext',
+                            searchOp: 'exact',
+                            ...activeDateRange,
+                          });
+                        }
+                      }}
                       className={`hover:bg-[var(--glass-hover)] transition-colors ${
-                        ext.extension !== 'System' ? 'cursor-pointer' : ''
+                        ext.extension !== 'System'
+                          ? 'cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]'
+                          : ''
                       }`}
                     >
                       <td className="py-2">
@@ -1753,7 +1791,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('organization')}
-              className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
             >
               Mapping
             </button>

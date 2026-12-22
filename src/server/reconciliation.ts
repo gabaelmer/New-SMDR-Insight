@@ -423,6 +423,29 @@ export function runCarrierReconciliation(input: ReconcileInput): {
     normNumber: normalizeDialedDigits(c.raw_number),
   }));
 
+  const smdrByTail7 = new Map<string, number[]>();
+  const smdrByExactShort = new Map<string, number[]>();
+  for (let j = 0; j < indexedSmdr.length; j++) {
+    const norm = indexedSmdr[j].normNumber;
+    if (!norm) continue;
+    if (norm.length >= 7) {
+      const key = norm.slice(-7);
+      const bucket = smdrByTail7.get(key);
+      if (bucket) {
+        bucket.push(j);
+      } else {
+        smdrByTail7.set(key, [j]);
+      }
+    } else {
+      const bucket = smdrByExactShort.get(norm);
+      if (bucket) {
+        bucket.push(j);
+      } else {
+        smdrByExactShort.set(norm, [j]);
+      }
+    }
+  }
+
   const claimedSmdrIds = new Set<number>();
   const itemsToInsert: Array<Omit<ReconciliationItemRow, 'id' | 'batch_id'>> = [];
 
@@ -437,8 +460,13 @@ export function runCarrierReconciliation(input: ReconcileInput): {
 
     let bestIdx = -1;
     let bestScore: [number, number, number] = [Infinity, Infinity, Infinity];
+    const candidates = line.normalizedNumber
+      ? line.normalizedNumber.length >= 7
+        ? (smdrByTail7.get(line.normalizedNumber.slice(-7)) ?? [])
+        : (smdrByExactShort.get(line.normalizedNumber) ?? [])
+      : [];
 
-    for (let j = 0; j < indexedSmdr.length; j++) {
+    for (const j of candidates) {
       const c = indexedSmdr[j];
       if (claimedSmdrIds.has(c.id)) continue;
       if (!numbersMatch(line.normalizedNumber, c.normNumber)) continue;

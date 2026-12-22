@@ -388,6 +388,7 @@ export function ReportsAlertsView({
   const [schedFormat, setSchedFormat] = useState<'pdf' | 'xlsx' | 'csv'>('pdf');
   const [schedChannel, setSchedChannel] = useState<'email' | 'webhook' | 'both' | 'archive_only'>('email');
   const [schedRecipients, setSchedRecipients] = useState('');
+  const [savingSchedule, setSavingSchedule] = useState(false);
   const [runningScheduleId, setRunningScheduleId] = useState<number | null>(null);
 
   // Alerts state
@@ -426,6 +427,17 @@ export function ReportsAlertsView({
     };
   }, []);
 
+  useEffect(() => {
+    if (!drillFilter) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectedDrillCallId === null) {
+        setDrillFilter(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drillFilter, selectedDrillCallId]);
+
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
 
   useLayoutEffect(() => {
@@ -447,7 +459,9 @@ export function ReportsAlertsView({
         ? sidebarEl.getBoundingClientRect().bottom
         : window.innerHeight - 12;
       const gridEl = el.parentElement ?? el;
-      const naturalTop = gridEl.getBoundingClientRect().top + window.scrollY;
+      const mainEl = document.getElementById('main-content');
+      const scrollOffset = mainEl && mainEl.scrollHeight > mainEl.clientHeight ? mainEl.scrollTop : window.scrollY;
+      const naturalTop = gridEl.getBoundingClientRect().top + scrollOffset;
       const nextHeight = Math.max(320, Math.floor(targetBottom - naturalTop));
       setCatalogHeight((prev) => (prev !== null && Math.abs(prev - nextHeight) < 1 ? prev : nextHeight));
     };
@@ -774,9 +788,11 @@ export function ReportsAlertsView({
 
   async function handleCreateSchedule(e: FormEvent) {
     e.preventDefault();
+    if (savingSchedule) return;
     setErrorMsg('');
     setNotice('');
     const createdName = schedName.trim();
+    setSavingSchedule(true);
     try {
       const created = await apiFetch<{
         id: number;
@@ -811,6 +827,8 @@ export function ReportsAlertsView({
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add scheduled report');
+    } finally {
+      setSavingSchedule(false);
     }
   }
 
@@ -978,7 +996,7 @@ export function ReportsAlertsView({
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-teal-700 dark:text-teal-300">
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]">
         <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         <span>Info</span>
       </span>
@@ -1102,7 +1120,7 @@ export function ReportsAlertsView({
                 onClick={() => setAlertTab('delivery')}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300"
               >
-                Delivery
+                Delivery Log &amp; Retries
               </button>
             </div>
           </div>
@@ -1121,9 +1139,10 @@ export function ReportsAlertsView({
         )}
 
         {alertTab === 'delivery' ? (
-          <DeliverySettingsPanel userRole={userRole} />
+          <DeliverySettingsPanel userRole={userRole} section="history" />
         ) : alertTab === 'feed' ? (
-          <div key="feed" className="space-y-4 ui-view-enter">
+          <div key="feed" className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start ui-view-enter">
+            <div className="xl:col-span-7 min-w-0 space-y-4">
             {(() => {
               const openFilteredIds = filteredEvents.filter((ev) => !ev.acknowledged).map((ev) => ev.id);
               const selectedOpenIds = selectedAlertIds.filter((id) => openFilteredIds.includes(id));
@@ -1402,6 +1421,23 @@ export function ReportsAlertsView({
               These are post-call alerts based on completed SMDR records. They flag activity after it ends and cannot
               block a call in progress.
             </div>
+            </div>
+
+            <div className="xl:col-span-5 min-w-0 space-y-3 xl:sticky xl:top-1">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  SMTP &amp; Webhooks
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setAlertTab('delivery')}
+                  className="text-xs font-medium text-[var(--dashboard-accent)] hover:underline"
+                >
+                  View delivery log &amp; retries &rarr;
+                </button>
+              </div>
+              <DeliverySettingsPanel userRole={userRole} section="config" compact={true} />
+            </div>
           </div>
         ) : (
           <div key="rules" className="space-y-5 ui-view-enter">
@@ -1434,7 +1470,7 @@ export function ReportsAlertsView({
                           disabled={!canManageSchedules || savingRuleId === r.id}
                           onClick={() => handleToggleRule(r)}
                           className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
-                            r.enabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                            r.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                           }`}
                         >
                           <span
@@ -1533,7 +1569,7 @@ export function ReportsAlertsView({
                     disabled={!canManageSchedules || savingRuleId === deptRule.id}
                     onClick={() => handleToggleRule(deptRule)}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
-                      deptRule.enabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                      deptRule.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                     }`}
                   >
                     <span
@@ -2121,7 +2157,7 @@ export function ReportsAlertsView({
                         `${currentDef?.name || 'Report'} · All Matching Calls`
                       )
                     }
-                    className="text-teal-700 dark:text-teal-300 font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                    className="text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
                   >
                     <ExternalLink className="w-3 h-3" />
                     <span>Inspect matching calls ({preview.reconciliation.totals.calls.toLocaleString()})</span>
@@ -2373,7 +2409,7 @@ export function ReportsAlertsView({
                     </div>
                     <div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
-                      <div className="text-sm font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300 mt-0.5">
+                      <div className="text-sm font-bold font-mono tabular-nums text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] mt-0.5">
                         {formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)}
                       </div>
                     </div>
@@ -2427,6 +2463,7 @@ export function ReportsAlertsView({
                                 dimRows.map((row, idx) => (
                                   <tr
                                     key={`${dimTitle}-${idx}-${row.label}`}
+                                    tabIndex={0}
                                     onClick={() =>
                                       openReconciliationDrilldown(
                                         row.drillFilter,
@@ -2434,7 +2471,17 @@ export function ReportsAlertsView({
                                         row.trunkLabel || ''
                                       )
                                     }
-                                    className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                                    onKeyDown={(e) => {
+                                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                                        e.preventDefault();
+                                        openReconciliationDrilldown(
+                                          row.drillFilter,
+                                          `${dimTitle}: ${row.label}`,
+                                          row.trunkLabel || ''
+                                        );
+                                      }
+                                    }}
+                                    className="hover:bg-[var(--glass-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                                     title="Click to inspect exact underlying call records"
                                   >
                                     <td className="px-3 py-1.5 font-medium text-slate-900 dark:text-slate-100 max-w-[150px] truncate">
@@ -2460,7 +2507,7 @@ export function ReportsAlertsView({
                                         <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                                           {formatPhp(row.subscriberChargeCentavos)}
                                         </td>
-                                        <td className="px-3 py-1.5 text-right font-mono tabular-nums font-medium text-teal-700 dark:text-teal-300">
+                                        <td className="px-3 py-1.5 text-right font-mono tabular-nums font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]">
                                           {formatPhp(row.totalWithTaxCentavos)}
                                         </td>
                                       </>
@@ -2524,6 +2571,7 @@ export function ReportsAlertsView({
                             preview.reconciliation.combined.slice(0, 120).map((row, idx) => (
                               <tr
                                 key={`combined-${idx}-${row.label}`}
+                                tabIndex={0}
                                 onClick={() =>
                                   openReconciliationDrilldown(
                                     row.drillFilter,
@@ -2531,7 +2579,17 @@ export function ReportsAlertsView({
                                     row.trunkLabel || ''
                                   )
                                 }
-                                className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                                onKeyDown={(e) => {
+                                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                                    e.preventDefault();
+                                    openReconciliationDrilldown(
+                                      row.drillFilter,
+                                      row.label,
+                                      row.trunkLabel || ''
+                                    );
+                                  }
+                                }}
+                                className="hover:bg-[var(--glass-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                               >
                                 <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                                   {row.siteName || 'Unknown Site'}
@@ -2568,13 +2626,13 @@ export function ReportsAlertsView({
                                     <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                                       {formatPhp(row.taxCentavos)}
                                     </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] whitespace-nowrap">
                                       {formatPhp(row.totalWithTaxCentavos)}
                                     </td>
                                   </>
                                 )}
                                 <td className="px-3 py-2 text-right whitespace-nowrap">
-                                  <span className="text-teal-700 dark:text-teal-300 font-medium hover:underline">
+                                  <span className="text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline">
                                     Calls
                                   </span>
                                 </td>
@@ -2614,7 +2672,7 @@ export function ReportsAlertsView({
                                   <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                                     {formatPhp(preview.reconciliation.totals.taxCentavos)}
                                   </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] whitespace-nowrap">
                                     {formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)}
                                   </td>
                                 </>
@@ -2931,9 +2989,10 @@ export function ReportsAlertsView({
                     </label>
                     <button
                       type="submit"
-                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                      disabled={savingSchedule}
+                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                     >
-                      Save schedule
+                      {savingSchedule ? 'Saving...' : 'Save schedule'}
                     </button>
                   </div>
                   <div className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
@@ -3055,7 +3114,7 @@ export function ReportsAlertsView({
                               <button
                                 type="button"
                                 onClick={() => handleLoadScheduleRuns(s)}
-                                className="text-[11px] font-medium text-teal-700 dark:text-teal-300 hover:underline"
+                                className="text-[11px] font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline"
                               >
                                 History
                               </button>
@@ -3191,7 +3250,7 @@ export function ReportsAlertsView({
                           setErrorMsg(err instanceof Error ? err.message : 'Download failed')
                         )
                       }
-                      className="text-teal-700 dark:text-teal-300 font-semibold hover:underline shrink-0"
+                      className="text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-semibold hover:underline shrink-0"
                     >
                       Download
                     </button>
@@ -3210,6 +3269,11 @@ export function ReportsAlertsView({
           role="dialog"
           aria-modal="true"
           aria-label="Reconciliation Call Drill-Down"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && selectedDrillCallId === null) {
+              setDrillFilter(null);
+            }
+          }}
         >
           <div className="glass-panel rounded-[20px] w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
@@ -3287,7 +3351,7 @@ export function ReportsAlertsView({
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
-                  <div className="font-mono font-bold tabular-nums text-teal-700 dark:text-teal-300">
+                  <div className="font-mono font-bold tabular-nums text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)]">
                     {formatPhp(drillData.totals.totalWithTaxCentavos)}
                   </div>
                 </div>
@@ -3337,8 +3401,15 @@ export function ReportsAlertsView({
                       return (
                         <tr
                           key={c.id}
+                          tabIndex={0}
                           onClick={() => setSelectedDrillCallId(c.id)}
-                          className="hover:bg-[var(--glass-hover)] cursor-pointer"
+                          onKeyDown={(e) => {
+                            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                              e.preventDefault();
+                              setSelectedDrillCallId(c.id);
+                            }
+                          }}
+                          className="hover:bg-[var(--glass-hover)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                           title="Click to inspect tariff version, matched rule, and calculation trace"
                         >
                           <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
@@ -3369,7 +3440,7 @@ export function ReportsAlertsView({
                           <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                             {formatPhp(c.tax_centavos)}
                           </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] whitespace-nowrap">
                             {formatPhp(c.subscriber_charge_centavos + c.tax_centavos)}
                           </td>
                           <td className="px-3 py-2 text-slate-600 dark:text-slate-300 whitespace-nowrap max-w-[160px] truncate">

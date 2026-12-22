@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { db, initSchema, REPORTS_DIR } from './db.ts';
@@ -1007,7 +1008,7 @@ export async function runReportScheduleNow(
       ? schedule.format
       : 'pdf'
   ) as 'csv' | 'xlsx' | 'pdf';
-  const idempotencyKey = `manual:${now.getTime()}:${Math.random().toString(36).slice(2, 8)}`;
+  const idempotencyKey = `manual:${now.getTime()}:${crypto.randomUUID().slice(0, 8)}`;
   const insRun = db
     .prepare(
       `INSERT INTO report_schedule_runs (
@@ -1042,23 +1043,26 @@ export async function runReportScheduleNow(
     });
 
     const completedIso = new Date().toISOString();
-    db.prepare(
-      `UPDATE report_schedule_runs
-       SET status = 'completed',
-           completed_at = ?,
-           delivery_status = ?,
-           delivery_message = ?,
-           error_message = NULL
-       WHERE id = ?`
-    ).run(completedIso, delivery.mode, delivery.message, runId);
-    db.prepare(
-      `UPDATE report_schedules
-       SET last_run_at = ?,
-           last_run_status = 'completed',
-           delivery_status = ?,
-           last_error = NULL
-       WHERE id = ?`
-    ).run(completedIso, delivery.mode, schedule.id);
+    const markCompleted = db.transaction(() => {
+      db.prepare(
+        `UPDATE report_schedule_runs
+         SET status = 'completed',
+             completed_at = ?,
+             delivery_status = ?,
+             delivery_message = ?,
+             error_message = NULL
+         WHERE id = ?`
+      ).run(completedIso, delivery.mode, delivery.message, runId);
+      db.prepare(
+        `UPDATE report_schedules
+         SET last_run_at = ?,
+             last_run_status = 'completed',
+             delivery_status = ?,
+             last_error = NULL
+         WHERE id = ?`
+      ).run(completedIso, delivery.mode, schedule.id);
+    });
+    markCompleted();
 
     return {
       runId,
@@ -1071,22 +1075,25 @@ export async function runReportScheduleNow(
   } catch (err) {
     const completedIso = new Date().toISOString();
     const errMsg = err instanceof Error ? err.message : String(err);
-    db.prepare(
-      `UPDATE report_schedule_runs
-       SET status = 'failed',
-           completed_at = ?,
-           delivery_status = 'failed',
-           error_message = ?
-       WHERE id = ?`
-    ).run(completedIso, errMsg, runId);
-    db.prepare(
-      `UPDATE report_schedules
-       SET last_run_at = ?,
-           last_run_status = 'failed',
-           delivery_status = 'failed',
-           last_error = ?
-       WHERE id = ?`
-    ).run(completedIso, errMsg, schedule.id);
+    const markFailed = db.transaction(() => {
+      db.prepare(
+        `UPDATE report_schedule_runs
+         SET status = 'failed',
+             completed_at = ?,
+             delivery_status = 'failed',
+             error_message = ?
+         WHERE id = ?`
+      ).run(completedIso, errMsg, runId);
+      db.prepare(
+        `UPDATE report_schedules
+         SET last_run_at = ?,
+             last_run_status = 'failed',
+             delivery_status = 'failed',
+             last_error = ?
+         WHERE id = ?`
+      ).run(completedIso, errMsg, schedule.id);
+    });
+    markFailed();
     return {
       runId,
       status: 'failed',

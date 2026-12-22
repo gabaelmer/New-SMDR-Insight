@@ -50,6 +50,14 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
     const withTelnet = '\xff\xfb\x01' + raw + '\r\n';
     expect(cleanTelnetAndLineEndings(withTelnet).length).toBe(207);
 
+    // 2-byte commands (IAC NOP), subnegotiation (IAC SB ... IAC SE), and trailing lone IAC must not eat SMDR bytes
+    const withMixedIac = '\xff\xf1\xff\xfa\x18\x00\xff\xf0\xff\xfd\x01' + raw + '\xff\r\n';
+    expect(cleanTelnetAndLineEndings(withMixedIac)).toBe(raw);
+    expect(parseSmdrRecord(withMixedIac, 'level2_207', new Date('2027-01-01T00:05:00Z')).ok).toBe(true);
+
+    // Escaped literal IAC IAC (0xFF 0xFF) emits a single 0xFF without swallowing the following character
+    expect(cleanTelnetAndLineEndings('A\xff\xffB')).toBe('A\xffB');
+
     const parsed = parseSmdrRecord(withTelnet, 'level2_207', new Date('2027-01-01T00:05:00Z'));
     expect(parsed.ok).toBe(true);
     expect(parsed.startedAtIso?.startsWith('2026-12-31')).toBe(true);

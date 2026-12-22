@@ -283,6 +283,30 @@ describe('Carrier Reconciliation Engine & Formula-Safe CSV Export', () => {
     const csvLines = exported.csv.trim().split('\n');
     expect(csvLines.length).toBe(1052); // 1 header + 1051 items
   });
+
+  it('matches exact short numbers and prefixed >=7-digit numbers without cross-matching unrelated numbers', () => {
+    insertOutboundCall({ key: 'c-short', date: '2026-12-15', number: '1234', durationSec: 45, baseCostCentavos: 100 });
+    insertOutboundCall({ key: 'c-pref', date: '2026-12-15', number: '00639175551234', durationSec: 60, baseCostCentavos: 650 });
+
+    const csv = [
+      'Date,Number,Duration,Amount',
+      '2026-12-15,1234,45,1.00',
+      '2026-12-15,09175551234,60,6.50',
+      '2026-12-15,123456,45,1.00',
+    ].join('\n');
+
+    const { batch } = runCarrierReconciliation({
+      name: 'Indexed Match Check',
+      fileName: 'indexed.csv',
+      rawCsv: csv,
+      columnMap: { date: 'Date', number: 'Number', duration: 'Duration', amount: 'Amount' },
+      createdBy: 'recon_billing',
+    });
+
+    expect(batch.matched_count).toBe(2);
+    expect(batch.unmatched_invoice_count).toBe(1);
+    expect(batch.unmatched_smdr_count).toBe(0);
+  });
 });
 
 describe('Carrier Reconciliation API Endpoints, RBAC & Data Safety', () => {

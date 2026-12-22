@@ -131,22 +131,22 @@ export function LoginDashboardTransition({
     return (
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
         <motion.div
-          className="fixed top-0 left-0 w-screen h-[100dvh] origin-top-left glass-canvas border border-teal-400/20 will-change-transform"
+          className="fixed top-0 left-0 w-screen h-[100dvh] origin-top-left glass-canvas border border-[var(--accent-soft-border)] will-change-transform"
           initial={{
             transform: smallTransform,
             borderRadius: morph.scaledRadius,
             opacity: 0,
-            boxShadow: '0 0 42px rgba(20, 184, 166, 0.24)',
+            boxShadow: '0 0 42px color-mix(in srgb, var(--accent-bright, #40e5cf) 24%, transparent)',
           }}
           animate={{
             transform: [smallTransform, smallTransform, fullTransform, fullTransform],
             borderRadius: [morph.scaledRadius, morph.scaledRadius, 0, 0],
             opacity: [0, 1, 1, 0],
             boxShadow: [
-              '0 0 42px rgba(20, 184, 166, 0.26)',
-              '0 0 36px rgba(20, 184, 166, 0.18)',
-              '0 0 0px rgba(20, 184, 166, 0)',
-              '0 0 0px rgba(20, 184, 166, 0)',
+              '0 0 42px color-mix(in srgb, var(--accent-bright, #40e5cf) 26%, transparent)',
+              '0 0 36px color-mix(in srgb, var(--accent-bright, #40e5cf) 18%, transparent)',
+              '0 0 0px color-mix(in srgb, var(--accent-bright, #40e5cf) 0%, transparent)',
+              '0 0 0px color-mix(in srgb, var(--accent-bright, #40e5cf) 0%, transparent)',
             ],
           }}
           transition={{ duration: 0.96, times: [0, 0.3, 0.72, 1], ease: [0.22, 1, 0.36, 1] }}

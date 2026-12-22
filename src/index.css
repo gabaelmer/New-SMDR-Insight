@@ -644,54 +644,6 @@ select option {
     border-color: #0f172a;
   }
 
-  /* Solid fallback mode when backend ui_design_style === 'solid' */
-  .ui-solid .glass-canvas {
-    background-image: none;
-  }
-
-  .ui-solid .glass-panel,
-  .ui-solid .glass-sidebar,
-  .ui-solid .glass-header,
-  .ui-solid .glass-drawer {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background-color: #ffffff;
-    border-color: #e2e8f0;
-    box-shadow: none;
-  }
-
-  .ui-solid .glass-btn-primary {
-    background: var(--accent-primary);
-    box-shadow: none;
-  }
-
-  .dark.ui-solid .glass-panel,
-  .dark.ui-solid .glass-sidebar,
-  .dark.ui-solid .glass-header,
-  .dark.ui-solid .glass-drawer {
-    background-color: #0f172a;
-    border-color: #1e293b;
-  }
-
-  .ui-solid .glass-seg {
-    background-color: #f1f5f9;
-    border-color: #e2e8f0;
-    box-shadow: none;
-  }
-
-  .dark.ui-solid .glass-seg {
-    background-color: #0b1220;
-    border-color: #1e293b;
-  }
-
-  .ui-solid .nav-category-capsule,
-  .ui-solid .brand-footer-capsule,
-  .ui-solid .glass-seg-btn[aria-pressed="true"],
-  .ui-solid .glass-seg-btn[aria-selected="true"],
-  .ui-solid .glass-seg-btn[data-active="true"] {
-    box-shadow: none;
-  }
-
   [data-accent="wood"] .voip-login-stage {
     background:
       radial-gradient(62% 56% at 50% 42%, rgba(255, 248, 240, 0.78) 0%, rgba(242, 232, 219, 0) 70%),

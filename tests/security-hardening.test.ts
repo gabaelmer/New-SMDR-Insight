@@ -4419,6 +4419,344 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     } as unknown as express.Request;
     expect(isHttpsRequest(proxiedHttps)).toBe(true);
   });
+
+  it('restricts raw SMDR read endpoints by role and scopes report catalog in SQL beyond 60 global jobs', async () => {
+    initSchema();
+    seedInitialData();
+    const site = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind server');
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const deptAId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Audit')").run(site.id, `AuditDeptA-${suffix}`).lastInsertRowid
+    );
+    const deptBId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Audit')").run(site.id, `AuditDeptB-${suffix}`).lastInsertRowid
+    );
+    const empUser = `smdr-emp-${suffix}`;
+    const mgrUser = `smdr-mgr-${suffix}`;
+    const audUser = `smdr-aud-${suffix}`;
+    const billUser = `smdr-bill-${suffix}`;
+    const pwHash = hashPassword('StrongPass!2026');
+    const empId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Emp', ?, 'Employee', ?, ?, 1)").run(empUser, `${empUser}@example.test`, pwHash, deptAId).lastInsertRowid
+    );
+    const mgrId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Mgr', ?, 'Department Manager', ?, ?, 1)").run(mgrUser, `${mgrUser}@example.test`, pwHash, deptAId).lastInsertRowid
+    );
+    const audId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Aud', ?, 'Auditor', ?, NULL, 1)").run(audUser, `${audUser}@example.test`, pwHash).lastInsertRowid
+    );
+    const billId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Bill', ?, 'Billing Administrator', ?, NULL, 1)").run(billUser, `${billUser}@example.test`, pwHash).lastInsertRowid
+    );
+    const insertedJobIds: number[] = [];
+
+    try {
+      const empToken = signToken({ id: empId, username: empUser, fullName: 'Emp', email: `${empUser}@example.test`, role: 'Employee', departmentId: deptAId });
+      const mgrToken = signToken({ id: mgrId, username: mgrUser, fullName: 'Mgr', email: `${mgrUser}@example.test`, role: 'Department Manager', departmentId: deptAId });
+      const audToken = signToken({ id: audId, username: audUser, fullName: 'Aud', email: `${audUser}@example.test`, role: 'Auditor', departmentId: null });
+      const billToken = signToken({ id: billId, username: billUser, fullName: 'Bill', email: `${billUser}@example.test`, role: 'Billing Administrator', departmentId: null });
+
+      for (const endpoint of ['/smdr/errors', '/smdr/stream', '/smdr/locked-held']) {
+        expect((await fetch(`${baseUrl}${endpoint}`, { headers: { Authorization: `Bearer ${empToken}` } })).status).toBe(403);
+        expect((await fetch(`${baseUrl}${endpoint}`, { headers: { Authorization: `Bearer ${mgrToken}` } })).status).toBe(403);
+        expect((await fetch(`${baseUrl}${endpoint}`, { headers: { Authorization: `Bearer ${audToken}` } })).status).toBe(200);
+        expect((await fetch(`${baseUrl}${endpoint}`, { headers: { Authorization: `Bearer ${billToken}` } })).status).toBe(200);
+      }
+
+      // Insert 1 Dept A job followed by 65 Dept B jobs and 1 malformed JSON job
+      const deptAJobId = Number(
+        db
+          .prepare(
+            "INSERT INTO report_jobs (report_type, format, status, filters_json, file_name, row_count, generated_by) VALUES ('detailed_calls', 'csv', 'completed', ?, ?, 1, ?)"
+          )
+          .run(JSON.stringify({ departmentId: deptAId }), `dept-a-${suffix}.csv`, mgrUser).lastInsertRowid
+      );
+      insertedJobIds.push(deptAJobId);
+
+      const badJsonJobId = Number(
+        db
+          .prepare(
+            "INSERT INTO report_jobs (report_type, format, status, filters_json, file_name, row_count, generated_by) VALUES ('detailed_calls', 'csv', 'completed', '{not-json', ?, 0, 'admin')"
+          )
+          .run(`bad-${suffix}.csv`).lastInsertRowid
+      );
+      insertedJobIds.push(badJsonJobId);
+
+      const insertDeptBJob = db.prepare(
+        "INSERT INTO report_jobs (report_type, format, status, filters_json, file_name, row_count, generated_by) VALUES ('detailed_calls', 'csv', 'completed', ?, ?, 1, 'admin')"
+      );
+      for (let i = 0; i < 65; i++) {
+        const id = Number(
+          insertDeptBJob.run(JSON.stringify({ departmentId: deptBId }), `dept-b-${suffix}-${i}.csv`).lastInsertRowid
+        );
+        insertedJobIds.push(id);
+      }
+
+      const mgrCatalogRes = await fetch(`${baseUrl}/reports/catalog`, {
+        headers: { Authorization: `Bearer ${mgrToken}` },
+      });
+      expect(mgrCatalogRes.status).toBe(200);
+      const mgrCatalog = (await mgrCatalogRes.json()) as { jobs: Array<{ id: number; filters_json: string }> };
+      expect(mgrCatalog.jobs.some((j) => j.id === deptAJobId)).toBe(true);
+      expect(mgrCatalog.jobs.every((j) => JSON.parse(j.filters_json).departmentId === deptAId)).toBe(true);
+    } finally {
+      if (insertedJobIds.length > 0) {
+        const placeholders = insertedJobIds.map(() => '?').join(',');
+        db.prepare(`DELETE FROM report_jobs WHERE id IN (${placeholders})`).run(...insertedJobIds);
+      }
+      db.prepare('DELETE FROM users WHERE id IN (?, ?, ?, ?)').run(empId, mgrId, audId, billId);
+      db.prepare('DELETE FROM departments WHERE id IN (?, ?)').run(deptAId, deptBId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('requires department for Supervisor creation, restricts tariff impact preview, and enforces .db on backup downloads', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const primarySite = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const deptId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Ops')").run(primarySite.id, `SupDept-${suffix}`).lastInsertRowid
+    );
+    const pwHash = hashPassword('Str0ngPass!123');
+    const superAdminUser = `supadm-${suffix}`;
+    const empUser = `emp-ip-${suffix}`;
+    const mgrUser = `mgr-ip-${suffix}`;
+    const billUser = `bill-ip-${suffix}`;
+    const audUser = `aud-ip-${suffix}`;
+    const newSupUser = `newsup-${suffix}`;
+    const newSupNoDeptUser = `newsupnd-${suffix}`;
+
+    const superAdminId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Super', ?, 'Super Administrator', ?, NULL, 1)").run(superAdminUser, `${superAdminUser}@example.test`, pwHash).lastInsertRowid
+    );
+    const empId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Emp', ?, 'Employee', ?, ?, 1)").run(empUser, `${empUser}@example.test`, pwHash, deptId).lastInsertRowid
+    );
+    const mgrId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Mgr', ?, 'Department Manager', ?, ?, 1)").run(mgrUser, `${mgrUser}@example.test`, pwHash, deptId).lastInsertRowid
+    );
+    const billId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Bill', ?, 'Billing Administrator', ?, NULL, 1)").run(billUser, `${billUser}@example.test`, pwHash).lastInsertRowid
+    );
+    const audId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Aud', ?, 'Auditor', ?, NULL, 1)").run(audUser, `${audUser}@example.test`, pwHash).lastInsertRowid
+    );
+
+    const createdUserIds: number[] = [];
+    try {
+      const superToken = signToken({ id: superAdminId, username: superAdminUser, fullName: 'Super', email: `${superAdminUser}@example.test`, role: 'Super Administrator', departmentId: null });
+      const empToken = signToken({ id: empId, username: empUser, fullName: 'Emp', email: `${empUser}@example.test`, role: 'Employee', departmentId: deptId });
+      const mgrToken = signToken({ id: mgrId, username: mgrUser, fullName: 'Mgr', email: `${mgrUser}@example.test`, role: 'Department Manager', departmentId: deptId });
+      const billToken = signToken({ id: billId, username: billUser, fullName: 'Bill', email: `${billUser}@example.test`, role: 'Billing Administrator', departmentId: null });
+      const audToken = signToken({ id: audId, username: audUser, fullName: 'Aud', email: `${audUser}@example.test`, role: 'Auditor', departmentId: null });
+
+      // N1: Supervisor requires departmentId on POST /admin/users
+      const supNoDeptRes = await fetch(`${baseUrl}/admin/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: newSupNoDeptUser,
+          fullName: 'Sup No Dept',
+          email: `${newSupNoDeptUser}@example.test`,
+          role: 'Supervisor',
+          departmentId: null,
+          password: 'ValidPassword123!',
+        }),
+      });
+      expect(supNoDeptRes.status).toBe(400);
+
+      const supWithDeptRes = await fetch(`${baseUrl}/admin/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: newSupUser,
+          fullName: 'Sup With Dept',
+          email: `${newSupUser}@example.test`,
+          role: 'Supervisor',
+          departmentId: deptId,
+          password: 'ValidPassword123!',
+        }),
+      });
+      expect(supWithDeptRes.status).toBe(201);
+      const supCreated = (await supWithDeptRes.json()) as { id: number };
+      createdUserIds.push(supCreated.id);
+
+      // N2: POST /tariffs/impact-preview restricted to billing/audit/admin roles
+      const plan = db.prepare('SELECT id FROM tariff_plans ORDER BY id ASC LIMIT 1').get() as { id: number };
+      const previewBody = JSON.stringify({
+        tariffPlanId: plan.id,
+        effectiveFrom: '2099-01-01',
+        patterns: [
+          {
+            rateName: 'Mobile Check',
+            callType: 'MOBILE',
+            pattern: '^09',
+            priority: 10,
+            initialChargeCentavos: 650,
+            initialIntervalSec: 60,
+            subsequentChargeCentavos: 650,
+            subsequentIntervalSec: 60,
+            subscriberMarkupPct: 0,
+            minDurationSec: 0,
+            connectionFeeCentavos: 0,
+            minimumChargeCentavos: 0,
+            fixedFeeCentavos: 0,
+            roundingMode: 'ceil',
+            taxPercent: 12,
+            enabled: true,
+          },
+        ],
+      });
+      expect(
+        (await fetch(`${baseUrl}/tariffs/impact-preview`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${empToken}`, 'Content-Type': 'application/json' },
+          body: previewBody,
+        })).status
+      ).toBe(403);
+      expect(
+        (await fetch(`${baseUrl}/tariffs/impact-preview`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${mgrToken}`, 'Content-Type': 'application/json' },
+          body: previewBody,
+        })).status
+      ).toBe(403);
+      expect(
+        (await fetch(`${baseUrl}/tariffs/impact-preview`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' },
+          body: previewBody,
+        })).status
+      ).toBe(200);
+      expect(
+        (await fetch(`${baseUrl}/tariffs/impact-preview`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${audToken}`, 'Content-Type': 'application/json' },
+          body: previewBody,
+        })).status
+      ).toBe(200);
+
+      // N3: GET /admin/backups/:fileName rejects non-.db filenames
+      const badBackupRes = await fetch(`${baseUrl}/admin/backups/not-a-db.txt`, {
+        headers: { Authorization: `Bearer ${superToken}` },
+      });
+      expect(badBackupRes.status).toBe(400);
+    } finally {
+      for (const id of createdUserIds) {
+        db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      }
+      db.prepare('DELETE FROM users WHERE id IN (?, ?, ?, ?, ?)').run(superAdminId, empId, mgrId, billId, audId);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('scopes GET /tariffs adjustments and call counts by department and bounds GET /pbx coverage window', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const primarySite = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const primaryPbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const openPeriod =
+      (db.prepare("SELECT id FROM billing_periods WHERE status = 'open' ORDER BY id DESC LIMIT 1").get() as { id: number } | undefined) ??
+      (() => {
+        const id = Number(
+          db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, '2098-01-01', '2098-01-31', 'open')").run(`2098-${String(Math.floor(Math.random() * 90) + 10)}`).lastInsertRowid
+        );
+        return { id };
+      })();
+
+    const deptAId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Ops')").run(primarySite.id, `TariffDeptA-${suffix}`).lastInsertRowid
+    );
+    const deptBId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Ops')").run(primarySite.id, `TariffDeptB-${suffix}`).lastInsertRowid
+    );
+
+    const pwHash = hashPassword('Str0ngPass!123');
+    const mgrAUser = `mgra-t-${suffix}`;
+    const unassignedUser = `unass-t-${suffix}`;
+    const billUser = `bill-t-${suffix}`;
+    const mgrAId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'MgrA', ?, 'Department Manager', ?, ?, 1)").run(mgrAUser, `${mgrAUser}@example.test`, pwHash, deptAId).lastInsertRowid
+    );
+    const unassignedId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Unass', ?, 'Supervisor', ?, NULL, 1)").run(unassignedUser, `${unassignedUser}@example.test`, pwHash).lastInsertRowid
+    );
+    const billId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, department_id, active) VALUES (?, 'Bill', ?, 'Billing Administrator', ?, NULL, 1)").run(billUser, `${billUser}@example.test`, pwHash).lastInsertRowid
+    );
+
+    const adjAId = Number(
+      db.prepare("INSERT INTO billing_adjustments (billing_period_id, department_id, amount_centavos, reason, created_by) VALUES (?, ?, 500, ?, 'admin')").run(openPeriod.id, deptAId, `DeptA-${suffix}`).lastInsertRowid
+    );
+    const adjBId = Number(
+      db.prepare("INSERT INTO billing_adjustments (billing_period_id, department_id, amount_centavos, reason, created_by) VALUES (?, ?, 9900, ?, 'admin')").run(openPeriod.id, deptBId, `DeptB-${suffix}`).lastInsertRowid
+    );
+
+    try {
+      const mgrAToken = signToken({ id: mgrAId, username: mgrAUser, fullName: 'MgrA', email: `${mgrAUser}@example.test`, role: 'Department Manager', departmentId: deptAId });
+      const unassignedToken = signToken({ id: unassignedId, username: unassignedUser, fullName: 'Unass', email: `${unassignedUser}@example.test`, role: 'Supervisor', departmentId: null });
+      const billToken = signToken({ id: billId, username: billUser, fullName: 'Bill', email: `${billUser}@example.test`, role: 'Billing Administrator', departmentId: null });
+
+      const mgrRes = await fetch(`${baseUrl}/tariffs`, { headers: { Authorization: `Bearer ${mgrAToken}` } });
+      expect(mgrRes.status).toBe(200);
+      const mgrJson = (await mgrRes.json()) as { adjustments: Array<{ id: number; department_id: number | null }> };
+      expect(mgrJson.adjustments.some((a) => a.id === adjAId)).toBe(true);
+      expect(mgrJson.adjustments.some((a) => a.id === adjBId)).toBe(false);
+      expect(mgrJson.adjustments.every((a) => a.department_id === deptAId)).toBe(true);
+
+      const unassRes = await fetch(`${baseUrl}/tariffs`, { headers: { Authorization: `Bearer ${unassignedToken}` } });
+      expect(unassRes.status).toBe(200);
+      const unassJson = (await unassRes.json()) as { adjustments: unknown[]; ratedCallCounts: Record<string, number> };
+      expect(unassJson.adjustments).toEqual([]);
+      expect(unassJson.ratedCallCounts).toEqual({});
+
+      const billRes = await fetch(`${baseUrl}/tariffs`, { headers: { Authorization: `Bearer ${billToken}` } });
+      expect(billRes.status).toBe(200);
+      const billJson = (await billRes.json()) as { adjustments: Array<{ id: number }> };
+      expect(billJson.adjustments.some((a) => a.id === adjAId)).toBe(true);
+      expect(billJson.adjustments.some((a) => a.id === adjBId)).toBe(true);
+
+      // A2: GET /pbx returns a 7-day coverage array per PBX using bounded query
+      const pbxRes = await fetch(`${baseUrl}/pbx`, { headers: { Authorization: `Bearer ${billToken}` } });
+      expect(pbxRes.status).toBe(200);
+      const pbxJson = (await pbxRes.json()) as { coverage: Record<number, Array<{ date: string; hours: unknown[] }>> };
+      expect(pbxJson.coverage[primaryPbx.id]?.length).toBe(7);
+      expect(pbxJson.coverage[primaryPbx.id]?.[0]?.hours.length).toBe(24);
+    } finally {
+      db.prepare('DELETE FROM billing_adjustments WHERE id IN (?, ?)').run(adjAId, adjBId);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?, ?)').run(mgrAId, unassignedId, billId);
+      db.prepare('DELETE FROM departments WHERE id IN (?, ?)').run(deptAId, deptBId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 

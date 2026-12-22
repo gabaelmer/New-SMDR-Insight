@@ -1697,13 +1697,19 @@ export async function writeReportExportFile(params: {
           cursorX += w;
         }
 
-        doc.font('Helvetica-Bold').fontSize(14).fillColor(accentHex).text(`${companyName} — ${dataset.title}`, margin, margin);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(14)
+          .fillColor(accentHex)
+          .text(pdfSafeText(`${companyName} — ${dataset.title}`), margin, margin);
         doc
           .font('Helvetica')
           .fontSize(8.5)
           .fillColor('#475569')
           .text(
-            `Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Grouped by: ${dataset.groupBy} · Calls: ${dataset.totalCalls}`
+            pdfSafeText(
+              `Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Grouped by: ${dataset.groupBy} · Calls: ${dataset.totalCalls}`
+            )
           );
         doc.moveDown(0.75);
 
@@ -1718,7 +1724,7 @@ export async function writeReportExportFile(params: {
           doc.restore();
           doc.font('Helvetica-Bold').fontSize(fontSize).fillColor('#0f172a');
           dataset.columns.forEach((col, i) => {
-            doc.text(col, colOffsets[i] + 3, yPos + 5, {
+            doc.text(pdfSafeText(col), colOffsets[i] + 3, yPos + 5, {
               width: Math.max(20, colWidths[i] - 6),
               height: headerHeight - 4,
               ellipsis: true,
@@ -1792,7 +1798,7 @@ export async function writeReportExportFile(params: {
             .fontSize(7.5)
             .fillColor('#64748b')
             .text(
-              `${companyName} · ${dataset.title} · Page ${i - range.start + 1} of ${range.count}`,
+              pdfSafeText(`${companyName} · ${dataset.title} · Page ${i - range.start + 1} of ${range.count}`),
               margin,
               doc.page.height - 26,
               { width: usableWidth, align: 'right', lineBreak: false }

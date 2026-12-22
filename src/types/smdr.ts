@@ -18,7 +18,7 @@ export interface SessionUser {
 }
 
 export interface UiThemeSettings {
-  designStyle: 'glass' | 'solid';
+  designStyle: 'glass';
   colorMode: 'light' | 'dark';
   glassBlurPx: number;
   glassTintPct: number;
@@ -27,7 +27,7 @@ export interface UiThemeSettings {
 }
 
 export interface CallFilterPreset {
-  view?: 'calls' | 'unknown_extensions' | 'zero_usage';
+  view?: 'calls' | 'unknown_extensions' | 'unknown_trunks' | 'unknown_account_codes' | 'zero_usage';
   direction?: string;
   destinationType?: string;
   billingStatus?: string;
@@ -152,6 +152,29 @@ export interface UnknownExtensionRegistryItem {
   resolvedEmployeeId: number | null;
   resolvedEmployeeName: string | null;
   resolvedAt: string | null;
+}
+
+export interface UnknownTrunkItem {
+  pbxId: number;
+  pbxName: string;
+  siteId: number;
+  siteName: string;
+  trunkIdentifier: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  totalCallCount: number;
+  totalDurationSec: number;
+  totalChargeCentavos: number;
+}
+
+export interface UnknownAccountCodeItem {
+  accountCode: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  totalCallCount: number;
+  totalDurationSec: number;
+  totalChargeCentavos: number;
+  siteNames: string | null;
 }
 
 export interface SiteCollectionGap {

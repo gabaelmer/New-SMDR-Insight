@@ -1,6 +1,6 @@
 import { db } from './db.ts';
 
-export type UiDesignStyle = 'glass' | 'solid';
+export type UiDesignStyle = 'glass';
 export type UiColorMode = 'light' | 'dark';
 export type UiAccentHue = 'teal' | 'sky' | 'indigo' | 'emerald' | 'wood';
 
@@ -27,7 +27,7 @@ export const ACCENT_HEX_MAP: Record<UiAccentHue, { primary: string; hover: strin
   sky: { primary: '#0369a1', hover: '#075985', softLight: '#e0f2fe', softDark: '#0c4a6e' },
   indigo: { primary: '#4338ca', hover: '#3730a3', softLight: '#e0e7ff', softDark: '#312e81' },
   emerald: { primary: '#047857', hover: '#065f46', softLight: '#d1fae5', softDark: '#064e3b' },
-  wood: { primary: '#8a5328', hover: '#6b3e1b', softLight: '#f5e8da', softDark: '#3b2414' },
+  wood: { primary: '#8a5328', hover: '#633818', softLight: '#f5e8da', softDark: '#3b2414' },
 };
 
 export function getUiThemeSettings(): UiThemeSettings {
@@ -44,7 +44,7 @@ export function getUiThemeSettings(): UiThemeSettings {
     }
   }
 
-  const designStyle = map.get('ui_design_style')?.value === 'solid' ? 'solid' : 'glass';
+  const designStyle: UiDesignStyle = 'glass';
   const colorMode = map.get('ui_color_mode')?.value === 'dark' ? 'dark' : 'light';
   const rawBlur = Number(map.get('ui_glass_blur')?.value);
   const glassBlurPx = Number.isFinite(rawBlur) ? Math.min(32, Math.max(8, Math.round(rawBlur))) : DEFAULT_UI_THEME.glassBlurPx;
@@ -69,7 +69,7 @@ export function getUiThemeSettings(): UiThemeSettings {
 export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'updatedAt'>>): UiThemeSettings {
   const current = getUiThemeSettings();
   const next: Omit<UiThemeSettings, 'updatedAt'> = {
-    designStyle: partial.designStyle ?? current.designStyle,
+    designStyle: 'glass',
     colorMode: partial.colorMode ?? current.colorMode,
     glassBlurPx: partial.glassBlurPx !== undefined ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx))) : current.glassBlurPx,
     glassTintPct: partial.glassTintPct !== undefined ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct))) : current.glassTintPct,
@@ -80,7 +80,7 @@ export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'upda
     "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
   );
   db.transaction(() => {
-    upsert.run('ui_design_style', next.designStyle);
+    upsert.run('ui_design_style', 'glass');
     upsert.run('ui_color_mode', next.colorMode);
     upsert.run('ui_glass_blur', String(next.glassBlurPx));
     upsert.run('ui_glass_tint', String(next.glassTintPct));

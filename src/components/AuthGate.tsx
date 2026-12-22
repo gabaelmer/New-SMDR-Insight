@@ -223,7 +223,7 @@ export function AuthGate({
   const [areaCodeTouched, setAreaCodeTouched] = useState(false);
   const [pbxIpAddress, setPbxIpAddress] = useState(defaultPbxIpAddress || '192.168.10.10');
   const [pbxSmdrPort, setPbxSmdrPort] = useState(String(defaultPbxSmdrPort || 1752));
-  const [clearSampleCalls, setClearSampleCalls] = useState(false);
+  const [clearSampleCalls, setClearSampleCalls] = useState(true);
 
   // Hardware & Auth feedback state
   const [error, setError] = useState('');

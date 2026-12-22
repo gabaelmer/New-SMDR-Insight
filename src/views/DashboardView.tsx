@@ -538,11 +538,28 @@ export function DashboardView({
     1,
     data.byDestination.reduce((sum, d) => sum + (useChargeForDest ? d.subscriberChargeCentavos : d.count), 0)
   );
+  const DEST_LABELS: Record<string, string> = {
+    LOCAL: 'Local',
+    NDD: 'NDD',
+    MOBILE: 'Mobile',
+    IDD: 'IDD',
+    TOLL_FREE: 'Toll-Free',
+    PRIVATE_NETWORK: 'Private Network',
+    INTERNAL: 'Internal',
+    EMERGENCY: 'Emergency',
+    UNKNOWN: 'Unknown',
+  };
   const destDonutItems: DonutSliceItem[] = data.byDestination.slice(0, 5).map((d, idx) => {
     const val = useChargeForDest ? d.subscriberChargeCentavos : d.count;
+    const prettyLabel =
+      DEST_LABELS[d.name] ??
+      d.name
+        .toLowerCase()
+        .replace(/_/g, ' ')
+        .replace(/\b\w/g, (ch) => ch.toUpperCase());
     return {
       key: d.name,
-      label: d.name,
+      label: prettyLabel,
       value: val,
       displayValue: useChargeForDest ? formatCompactPhp(d.subscriberChargeCentavos) : d.count.toLocaleString(),
       secondaryValue: `${d.count.toLocaleString()} calls · Base ${formatPhp(d.baseCostCentavos)}`,
@@ -1125,45 +1142,49 @@ export function DashboardView({
         </section>
 
         {/* Twin Donut 1: Traffic / Direction Mix */}
-        <section className="min-w-0 md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
-          <div className="mb-2">
+        <section className="min-w-0 md:col-span-3 xl:col-span-3 glass-panel p-4 flex flex-col gap-2">
+          <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Traffic Mix</h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">Calls by direction · click to drill</p>
           </div>
-          <InteractiveRingDonut
-            items={directionDonutItems}
-            defaultCenterPrimary={formatCompactCount(totalCalls)}
-            defaultCenterSecondary="Total calls"
-            ariaLabel="Traffic mix by call direction"
-            dark={darkMode}
-            accentHue={accentHue}
-            height={152}
-            emptyText="No calls in scope"
-            onSelect={(item) => onNavigate('calls', { direction: item.key, ...activeDateRange })}
-          />
+          <div className="flex-1 flex flex-col pt-1">
+            <InteractiveRingDonut
+              items={directionDonutItems}
+              defaultCenterPrimary={formatCompactCount(totalCalls)}
+              defaultCenterSecondary="Total calls"
+              ariaLabel="Traffic mix by call direction"
+              dark={darkMode}
+              accentHue={accentHue}
+              height={164}
+              emptyText="No calls in scope"
+              onSelect={(item) => onNavigate('calls', { direction: item.key, ...activeDateRange })}
+            />
+          </div>
         </section>
 
         {/* Twin Donut 2: Charge by Destination */}
-        <section className="min-w-0 md:col-span-3 xl:col-span-3 glass-panel p-5 flex flex-col justify-between">
-          <div className="mb-2">
+        <section className="min-w-0 md:col-span-3 xl:col-span-3 glass-panel p-4 flex flex-col gap-2">
+          <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Charge by Destination</h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
               {useChargeForDest ? 'Share of subscriber charge' : 'Share of call count'}
             </p>
           </div>
-          <InteractiveRingDonut
-            items={destDonutItems}
-            defaultCenterPrimary={
-              useChargeForDest ? formatCompactPhp(totalChargeCentavos) : formatCompactCount(totalCalls)
-            }
-            defaultCenterSecondary={useChargeForDest ? 'Billed' : 'Calls'}
-            ariaLabel="Charge share by destination"
-            dark={darkMode}
-            accentHue={accentHue}
-            height={152}
-            emptyText="No destination charges"
-            onSelect={(item) => onNavigate('calls', { destinationType: item.key, ...activeDateRange })}
-          />
+          <div className="flex-1 flex flex-col pt-1">
+            <InteractiveRingDonut
+              items={destDonutItems}
+              defaultCenterPrimary={
+                useChargeForDest ? formatCompactPhp(totalChargeCentavos) : formatCompactCount(totalCalls)
+              }
+              defaultCenterSecondary={useChargeForDest ? 'Billed' : 'Calls'}
+              ariaLabel="Charge share by destination"
+              dark={darkMode}
+              accentHue={accentHue}
+              height={164}
+              emptyText="No destination charges"
+              onSelect={(item) => onNavigate('calls', { destinationType: item.key, ...activeDateRange })}
+            />
+          </div>
         </section>
       </div>
 

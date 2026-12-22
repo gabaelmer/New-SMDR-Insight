@@ -120,12 +120,17 @@ export function InteractiveRingDonut({
     .map((i) => `${i.label} ${i.pct.toFixed(1)}% (${i.displayValue})`)
     .join(', ');
 
+  const ringSize = Math.min(height, 168);
+
   return (
-    <div className="flex flex-col gap-3 min-w-0">
-      <div className="relative mx-auto w-[148px] max-w-full shrink-0" style={{ height: `${Math.min(height, 156)}px` }}>
+    <div className="flex flex-col gap-3 min-w-0 w-full">
+      <div
+        className="relative mx-auto w-full shrink-0"
+        style={{ height: `${ringSize}px`, maxWidth: `${ringSize}px` }}
+      >
         <EChartPanel
           option={option}
-          height={Math.min(height, 156)}
+          height={ringSize}
           dark={dark}
           ariaLabel={ariaLabel || `${defaultCenterSecondary} breakdown`}
           summaryText={summaryText}
@@ -146,16 +151,16 @@ export function InteractiveRingDonut({
           }}
         />
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
-          <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 leading-tight truncate max-w-[92px]">
+          <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 leading-tight truncate max-w-[100px]">
             {centerPrimary}
           </div>
-          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400 truncate max-w-[88px] mt-0.5">
+          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400 truncate max-w-[96px] mt-0.5">
             {centerSecondary}
           </div>
         </div>
       </div>
 
-      <div className="space-y-1 min-w-0 w-full">
+      <div className="pt-2 border-t border-[var(--glass-line)] space-y-0.5 min-w-0 w-full">
         {items.map((item) => {
           const isHovered = hoveredKey === item.key;
           const isDimmed = Boolean(hoveredKey && !isHovered);
@@ -173,7 +178,7 @@ export function InteractiveRingDonut({
                 setHoveredKey(null);
               }}
               onClick={() => onSelect?.(item)}
-              className={`w-full min-w-0 min-h-[36px] md:min-h-[28px] flex items-center justify-between gap-2 px-2 py-1 rounded-[9px] text-xs transition-all text-left ${
+              className={`w-full min-w-0 min-h-[34px] md:min-h-[28px] flex items-center justify-between gap-2 px-2 py-1 rounded-[8px] text-xs transition-all text-left ${
                 onSelect ? 'cursor-pointer' : 'cursor-default'
               } ${
                 isHovered
@@ -190,8 +195,8 @@ export function InteractiveRingDonut({
                   {item.label}
                 </span>
               </span>
-              <span className="flex flex-col sm:flex-row sm:items-center sm:gap-2 shrink-0 font-mono tabular-nums text-right leading-tight">
-                <span className="font-semibold text-slate-900 dark:text-slate-100 sm:order-2 sm:w-11">
+              <span className="flex flex-col sm:flex-row sm:items-center sm:gap-2.5 shrink-0 font-mono tabular-nums text-right leading-tight">
+                <span className="font-semibold text-slate-900 dark:text-slate-100 sm:order-2 sm:w-12">
                   {item.pct.toFixed(1)}%
                 </span>
                 <span className="text-slate-600 dark:text-slate-400 text-[10px] sm:text-[11px] sm:order-1">

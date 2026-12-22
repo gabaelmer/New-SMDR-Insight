@@ -30,6 +30,9 @@ export function ChangePasswordModal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+
   useEffect(() => {
     if (!open) return;
     setCurrentPassword('');
@@ -44,7 +47,7 @@ export function ChangePasswordModal({
     setEnvNotice('');
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !savingRef.current) {
         onCloseRef.current();
       }
     };
@@ -56,6 +59,7 @@ export function ChangePasswordModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (saving) return;
     setErrorMsg('');
     setSuccessMsg('');
     setEnvNotice('');
@@ -111,7 +115,7 @@ export function ChangePasswordModal({
       aria-modal="true"
       aria-labelledby="change-password-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
       <div className="glass-panel rounded-[20px] w-full max-w-md p-5 space-y-4 ui-card-enter">
@@ -131,9 +135,10 @@ export function ChangePasswordModal({
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             aria-label="Close change password dialog"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-white/10 transition-colors"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-white/10 transition-colors disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>

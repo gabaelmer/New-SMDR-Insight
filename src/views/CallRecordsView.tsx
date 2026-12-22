@@ -855,7 +855,7 @@ export function CallRecordsView({
       const { header, rows } = buildExportRows();
       const sep = fmt === 'tsv' ? '\t' : ',';
       payload = [header, ...rows]
-        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : String(cell).replace(/\t/g, ' '))).join(sep))
+        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : String(cell).replace(/[\t\r\n]+/g, ' '))).join(sep))
         .join('\n');
     }
     try {

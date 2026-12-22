@@ -8,7 +8,7 @@ import {
   Send,
   Webhook,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
 
@@ -127,21 +127,36 @@ export function DeliverySettingsPanel({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  const mountedRef = useRef(true);
+  const settingsSeqRef = useRef(0);
+  const deliveriesSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadSettings = useCallback(async () => {
     if (!canView) return;
+    const seq = ++settingsSeqRef.current;
     try {
       const settingsRes = await apiFetch<{ settings: PublicNotificationSettings; summary: DeliverySummary }>(
         '/api/v1/notifications/settings'
       );
+      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
       setSettings(settingsRes.settings);
       setSummary(settingsRes.summary);
     } catch (err) {
+      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load delivery settings.');
     }
   }, [canView]);
 
   const loadDeliveries = useCallback(async () => {
     if (!canView) return;
+    const seq = ++deliveriesSeqRef.current;
     setLoading(true);
     try {
       const qs = new URLSearchParams();
@@ -151,12 +166,16 @@ export function DeliverySettingsPanel({
       const deliveriesRes = await apiFetch<{ deliveries: DeliveryHistoryRow[]; summary: DeliverySummary }>(
         `/api/v1/notifications/deliveries?${qs.toString()}`
       );
+      if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
       setSummary(deliveriesRes.summary);
       setDeliveries(deliveriesRes.deliveries || []);
     } catch (err) {
+      if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load delivery history.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === deliveriesSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [canView, statusFilter, channelFilter]);
 
@@ -174,7 +193,7 @@ export function DeliverySettingsPanel({
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!canEdit) return;
+    if (!canEdit || saving) return;
     setSaving(true);
     setNotice('');
     setErrorMsg('');
@@ -209,6 +228,7 @@ export function DeliverySettingsPanel({
           body: JSON.stringify(payload),
         }
       );
+      if (!mountedRef.current) return;
       setSettings(res.settings);
       setSummary(res.summary);
       setSmtpPassword('');
@@ -217,14 +237,15 @@ export function DeliverySettingsPanel({
       setClearWebhookSecret(false);
       setNotice('Outbound delivery settings saved.');
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save delivery settings.');
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 
   async function handleTest(channel: 'email' | 'webhook') {
-    if (!canEdit) return;
+    if (!canEdit || testingChannel !== null) return;
     setTestingChannel(channel);
     setNotice('');
     setErrorMsg('');
@@ -236,6 +257,7 @@ export function DeliverySettingsPanel({
           toEmail: channel === 'email' ? testEmailTo.trim() || undefined : undefined,
         }),
       });
+      if (!mountedRef.current) return;
       if (res.ok) {
         setNotice(res.message);
       } else {
@@ -247,6 +269,7 @@ export function DeliverySettingsPanel({
         await loadSettings();
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : `Test ${channel} failed.`);
       if (showHistory) {
         await loadDeliveries();
@@ -254,12 +277,12 @@ export function DeliverySettingsPanel({
         await loadSettings();
       }
     } finally {
-      setTestingChannel(null);
+      if (mountedRef.current) setTestingChannel(null);
     }
   }
 
   async function handleRetry(id: number) {
-    if (!canRetry) return;
+    if (!canRetry || retryingId !== null) return;
     setRetryingId(id);
     setNotice('');
     setErrorMsg('');
@@ -268,6 +291,7 @@ export function DeliverySettingsPanel({
         `/api/v1/notifications/deliveries/${id}/retry`,
         { method: 'POST' }
       );
+      if (!mountedRef.current) return;
       setNotice(
         res.ok
           ? `Delivery #${id} sent successfully.`
@@ -275,10 +299,11 @@ export function DeliverySettingsPanel({
       );
       await loadDeliveries();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to retry delivery.');
       await loadDeliveries();
     } finally {
-      setRetryingId(null);
+      if (mountedRef.current) setRetryingId(null);
     }
   }
 
@@ -790,7 +815,7 @@ export function DeliverySettingsPanel({
               {deliveries.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                    No outbound deliveries recorded yet.
+                    {loading ? 'Loading delivery history...' : 'No outbound deliveries recorded yet.'}
                   </td>
                 </tr>
               ) : (
@@ -838,7 +863,7 @@ export function DeliverySettingsPanel({
                       {canRetry && (row.status === 'failed' || row.status === 'retry_pending') ? (
                         <button
                           type="button"
-                          disabled={retryingId === row.id}
+                          disabled={retryingId !== null}
                           onClick={() => handleRetry(row.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium disabled:opacity-60"
                         >

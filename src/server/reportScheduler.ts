@@ -536,7 +536,7 @@ async function executeClaimedRun(params: {
       scheduleId: schedule.id,
       scheduleName: schedule.name,
       reportType: schedule.report_type,
-      format: schedule.format,
+      format: exportFormat,
       recipients: parseRecipients(schedule.recipients),
       fileName: exported.fileName,
       filePath: path.join(REPORTS_DIR, exported.fileName),
@@ -775,7 +775,7 @@ export async function processDueReportSchedules(options?: {
         nowIso,
         errMsg,
         stale.scheduled_for_utc,
-        staleDue.toISOString(),
+        Number.isNaN(staleDue.getTime()) ? stale.scheduled_for_utc : staleDue.toISOString(),
         stale.next_run_at ?? stale.scheduled_for_utc,
         nextCycle,
         stale.schedule_id

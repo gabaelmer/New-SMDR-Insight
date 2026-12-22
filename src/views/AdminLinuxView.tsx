@@ -182,8 +182,13 @@ export function AdminLinuxView({
   const [selectedBackupFile, setSelectedBackupFile] = useState<File | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
+  const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const overviewSeqRef = useRef(0);
+  const doctorSeqRef = useRef(0);
 
   // Admin password reset state
   const [resetTarget, setResetTarget] = useState<{ id: number; username: string } | null>(null);
@@ -205,7 +210,15 @@ export function AdminLinuxView({
   const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
   const [guidelineSearch, setGuidelineSearch] = useState('');
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function loadOverview() {
+    const seq = ++overviewSeqRef.current;
     try {
       const [res, comm, ret] = await Promise.all([
         apiFetch<AdminOverview>('/api/v1/admin/overview'),
@@ -218,6 +231,7 @@ export function AdminLinuxView({
           preview: DataRetentionPreview;
         }>('/api/v1/admin/retention').catch(() => null),
       ]);
+      if (!mountedRef.current || seq !== overviewSeqRef.current) return;
       setData(res);
       setCommissioning(comm);
       if (ret) {
@@ -235,20 +249,26 @@ export function AdminLinuxView({
         onThemeChange(normalizeUiTheme(res.uiTheme, uiTheme));
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== overviewSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load administration panel');
     }
   }
 
   async function runDoctor() {
+    const seq = ++doctorSeqRef.current;
     setDoctorLoading(true);
     setErrorMsg('');
     try {
       const res = await apiFetch<{ checkedAt: string; checks: DoctorCheck[] }>('/api/v1/admin/doctor');
+      if (!mountedRef.current || seq !== doctorSeqRef.current) return;
       setDoctor(res);
     } catch (err) {
+      if (!mountedRef.current || seq !== doctorSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to run system diagnostics');
     } finally {
-      setDoctorLoading(false);
+      if (mountedRef.current && seq === doctorSeqRef.current) {
+        setDoctorLoading(false);
+      }
     }
   }
 
@@ -263,18 +283,25 @@ export function AdminLinuxView({
   }, [subTab]);
 
   async function handleBackup() {
+    if (creatingBackup) return;
+    setCreatingBackup(true);
     setNotice('');
     setErrorMsg('');
     try {
       const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
+      if (!mountedRef.current) return;
       setNotice(`Database backup snapshot created: ${res.fileName}`);
       loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
+    } finally {
+      if (mountedRef.current) setCreatingBackup(false);
     }
   }
 
   async function handleDownloadCurrentBackup() {
+    if (downloadingFreshBackup) return;
     setDownloadingFreshBackup(true);
     setNotice('');
     setErrorMsg('');
@@ -282,17 +309,19 @@ export function AdminLinuxView({
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const suggestedName = `smdr-insight-backup-${stamp}.db`;
       await apiDownload('/api/v1/admin/backup/download', suggestedName);
+      if (!mountedRef.current) return;
       setNotice('Created and downloaded database backup snapshot.');
       loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to download database backup');
     } finally {
-      setDownloadingFreshBackup(false);
+      if (mountedRef.current) setDownloadingFreshBackup(false);
     }
   }
 
   async function handleRestoreBackupUpload() {
-    if (!selectedBackupFile) return;
+    if (!selectedBackupFile || restoring) return;
     setRestoring(true);
     setNotice('');
     setErrorMsg('');
@@ -308,6 +337,7 @@ export function AdminLinuxView({
         method: 'POST',
         body: fd,
       });
+      if (!mountedRef.current) return;
       setSelectedBackupFile(null);
       setConfirmRestore(false);
       if (restoreInputRef.current) {
@@ -319,9 +349,10 @@ export function AdminLinuxView({
       await loadOverview();
       await onDatabaseRestored?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Database backup restore failed');
     } finally {
-      setRestoring(false);
+      if (mountedRef.current) setRestoring(false);
     }
   }
 
@@ -344,6 +375,7 @@ export function AdminLinuxView({
           password,
         }),
       });
+      if (!mountedRef.current) return;
       setUsername('');
       setFullName('');
       setEmail('');
@@ -351,27 +383,34 @@ export function AdminLinuxView({
       setNotice('Operator account created.');
       loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
     } finally {
-      setCreatingUser(false);
+      if (mountedRef.current) setCreatingUser(false);
     }
   }
 
   async function handleToggleUser(id: number, targetUsername: string) {
+    if (togglingUserId !== null) return;
+    setTogglingUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
       const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, { method: 'PATCH' });
+      if (!mountedRef.current) return;
       setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
       loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
+    } finally {
+      if (mountedRef.current) setTogglingUserId(null);
     }
   }
 
   async function handleResetUserPassword(e: FormEvent) {
     e.preventDefault();
-    if (!resetTarget) return;
+    if (!resetTarget || resetSaving) return;
     setNotice('');
     setErrorMsg('');
     if (resetNewPassword.length < 8) {
@@ -394,6 +433,7 @@ export function AdminLinuxView({
       if (res.token) {
         setAuthToken(res.token);
       }
+      if (!mountedRef.current) return;
       setNotice(`Password reset for "${res.username}". All prior sessions for this operator have been revoked.`);
       setResetTarget(null);
       setResetNewPassword('');
@@ -401,9 +441,10 @@ export function AdminLinuxView({
       setShowResetPassword(false);
       await loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to reset operator password');
     } finally {
-      setResetSaving(false);
+      if (mountedRef.current) setResetSaving(false);
     }
   }
 
@@ -419,7 +460,8 @@ export function AdminLinuxView({
     };
   }
 
-  async function handlePreviewRetention(overridePolicy: DataRetentionPolicy = retentionPolicy) {
+  async function handlePreviewRetention(overridePolicy: DataRetentionPolicy = retentionPolicy): Promise<boolean> {
+    if (retentionLoading) return false;
     setRetentionLoading(true);
     setErrorMsg('');
     try {
@@ -427,16 +469,21 @@ export function AdminLinuxView({
         method: 'POST',
         body: JSON.stringify(retentionPayload(overridePolicy)),
       });
+      if (!mountedRef.current) return false;
       setRetentionPreview(preview);
+      return true;
     } catch (err) {
+      if (!mountedRef.current) return false;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to preview data retention impact');
+      return false;
     } finally {
-      setRetentionLoading(false);
+      if (mountedRef.current) setRetentionLoading(false);
     }
   }
 
   async function handleSaveRetentionPolicy(e: FormEvent) {
     e.preventDefault();
+    if (retentionSaving) return;
     setNotice('');
     setErrorMsg('');
     setRetentionSaving(true);
@@ -448,6 +495,7 @@ export function AdminLinuxView({
           body: JSON.stringify(retentionPayload(retentionPolicy)),
         }
       );
+      if (!mountedRef.current) return;
       setRetentionPolicy(res.policy);
       setRetentionPreview(res.preview);
       setConfirmRetentionRun(false);
@@ -458,13 +506,15 @@ export function AdminLinuxView({
       );
       await loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save retention policy');
     } finally {
-      setRetentionSaving(false);
+      if (mountedRef.current) setRetentionSaving(false);
     }
   }
 
   async function handleRunRetentionNow() {
+    if (retentionRunning) return;
     setNotice('');
     setErrorMsg('');
     setRetentionRunning(true);
@@ -478,6 +528,7 @@ export function AdminLinuxView({
         method: 'POST',
         body: JSON.stringify(retentionPayload(retentionPolicy)),
       });
+      if (!mountedRef.current) return;
       setRetentionPolicy(res.policy);
       setArchives(res.archives ?? []);
       setRetentionPreview(res.preview);
@@ -485,9 +536,10 @@ export function AdminLinuxView({
       setNotice(res.result.summary);
       await loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Data retention archival run failed');
     } finally {
-      setRetentionRunning(false);
+      if (mountedRef.current) setRetentionRunning(false);
     }
   }
 
@@ -572,11 +624,12 @@ export function AdminLinuxView({
           {!isAuditor && (
             <button
               type="button"
+              disabled={creatingBackup}
               onClick={handleBackup}
-              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap"
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
             >
               <Database className="w-3.5 h-3.5" />
-              <span>Snapshot DB</span>
+              <span>{creatingBackup ? 'Snapshotting...' : 'Snapshot DB'}</span>
             </button>
           )}
         </div>
@@ -634,8 +687,9 @@ export function AdminLinuxView({
                         {isSuperAdmin ? (
                           <button
                             type="button"
+                            disabled={togglingUserId !== null}
                             onClick={() => handleToggleUser(u.id, u.username)}
-                            className={`text-xs font-medium hover:underline ${
+                            className={`text-xs font-medium hover:underline disabled:opacity-50 ${
                               u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
@@ -1003,11 +1057,12 @@ export function AdminLinuxView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={creatingBackup}
                       onClick={handleBackup}
-                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
                       <Database className="w-3.5 h-3.5" />
-                      <span>Create Snapshot</span>
+                      <span>{creatingBackup ? 'Creating...' : 'Create Snapshot'}</span>
                     </button>
                     <button
                       type="button"
@@ -1119,14 +1174,14 @@ export function AdminLinuxView({
                 ) : (
                   <div className="space-y-3 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap">
+                      <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap focus-within:ring-2 focus-within:ring-[var(--accent-primary)]">
                         <Upload className="w-3.5 h-3.5" />
                         <span>Choose Backup File</span>
                         <input
                           ref={restoreInputRef}
                           type="file"
                           accept=".db,.sqlite,.sqlite3"
-                          className="hidden"
+                          className="sr-only"
                           onChange={(e) => {
                             const file = e.target.files?.[0] ?? null;
                             setSelectedBackupFile(file);
@@ -1491,12 +1546,12 @@ export function AdminLinuxView({
                     {!confirmRetentionRun ? (
                       <button
                         type="button"
-                        disabled={retentionRunning}
+                        disabled={retentionRunning || retentionLoading}
                         onClick={async () => {
-                          await handlePreviewRetention();
-                          setConfirmRetentionRun(true);
+                          const ok = await handlePreviewRetention();
+                          if (ok && mountedRef.current) setConfirmRetentionRun(true);
                         }}
-                        className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium"
+                        className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
                       >
                         <Play className="w-3.5 h-3.5" />
                         <span>Run Archival &amp; Purge Now</span>

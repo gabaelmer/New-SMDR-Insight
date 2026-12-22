@@ -66,7 +66,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!item) return;
+    if (!item || saving) return;
     setError('');
     if (empMode === 'existing' && !employeeId) {
       setError('Select an employee or switch to Create New Employee.');
@@ -156,8 +156,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
@@ -331,7 +332,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2">
-            <button type="button" onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium">
+            <button type="button" disabled={saving} onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium disabled:opacity-50">
               Cancel
             </button>
             <button type="submit" disabled={saving} className="glass-btn-primary px-4 py-2 font-medium disabled:opacity-60">
@@ -387,7 +388,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!item) return;
+    if (!item || saving) return;
     setError('');
     if (groupMode === 'new' && (newGroupCode.trim().length < 2 || newGroupName.trim().length < 2)) {
       setError('Enter both a trunk group code and name (at least 2 characters).');
@@ -461,8 +462,9 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
@@ -573,7 +575,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
           )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
-            <button type="button" onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium">
+            <button type="button" disabled={saving} onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium disabled:opacity-50">
               Cancel
             </button>
             <button type="submit" disabled={saving} className="glass-btn-primary px-4 py-2 font-medium disabled:opacity-60">
@@ -633,7 +635,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!item) return;
+    if (!item || saving) return;
     setError('');
     if (description.trim().length < 2) {
       setError('Enter a description (at least 2 characters).');
@@ -716,8 +718,9 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
@@ -874,7 +877,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
           )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
-            <button type="button" onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium">
+            <button type="button" disabled={saving} onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium disabled:opacity-50">
               Cancel
             </button>
             <button type="submit" disabled={saving} className="glass-btn-primary px-4 py-2 font-medium disabled:opacity-60">

@@ -282,6 +282,28 @@ describe('P2 #11 — Timezone-aware report scheduler worker, idempotent claims, 
       expect(recovered?.status).toBe('completed');
       rStaleRecover.runs.forEach((r) => r.fileName && createdFiles.push(r.fileName));
 
+      // 4b. Regression (F-11): final-attempt stale lock with malformed scheduled_for_utc must not throw RangeError
+      const badStaleRunId = Number(
+        db
+          .prepare(
+            `INSERT INTO report_schedule_runs (schedule_id, idempotency_key, scheduled_for_utc, started_at, status, attempt_count, delivery_status)
+             VALUES (?, 'weekly:bad-ts', 'not-a-valid-date', '2027-01-12T06:00:00.000Z', 'running', 3, 'pending')`
+          )
+          .run(weeklyId).lastInsertRowid
+      );
+      await expect(
+        processDueReportSchedules({
+          now: new Date('2027-01-12T06:10:00Z'),
+          transport: fakeTransport,
+          staleLockMs: 60_000,
+          maxAttempts: 3,
+        })
+      ).resolves.toBeDefined();
+      const badRecoveredRow = db
+        .prepare('SELECT status FROM report_schedule_runs WHERE id = ?')
+        .get(badStaleRunId) as { status: string };
+      expect(badRecoveredRow.status).toBe('failed');
+
       // Verify HTTP routes reject invalid frequency/timezone & return run history
       const adminId = Number(
         db

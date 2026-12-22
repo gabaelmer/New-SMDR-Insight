@@ -61,7 +61,15 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   const [exporting, setExporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -92,7 +100,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     try {
       const qs = buildFilterQuery(targetPage);
       const res = await apiFetch<AuditLogResponse>(`/api/v1/audit-logs?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setItems(res.items);
       setTotal(res.total);
       setPage(res.page);
@@ -100,10 +108,10 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       setActors(res.actors);
       setSummaryLoaded(true);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load audit logs');
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (mountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
       }
     }
@@ -114,17 +122,20 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   }, [scope, selectedUser, category, excludeLogins, startDate, endDate, debouncedSearch]);
 
   async function handleExportCsv() {
+    if (exporting) return;
     setExporting(true);
     setErrorMsg('');
     try {
       const qs = buildFilterQuery();
       const stamp = getLocalIsoDate();
       await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
+      if (!mountedRef.current) return;
       await loadAuditLogs(page);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to export audit logs');
     } finally {
-      setExporting(false);
+      if (mountedRef.current) setExporting(false);
     }
   }
 

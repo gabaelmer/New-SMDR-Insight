@@ -416,6 +416,7 @@ export function ReportsAlertsView({
   const copiedCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewSeqRef = useRef(0);
   const drillSeqRef = useRef(0);
+  const alertsSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
@@ -651,10 +652,12 @@ export function ReportsAlertsView({
   }
 
   async function loadAlerts() {
+    const seq = ++alertsSeqRef.current;
     setErrorMsg('');
     try {
       const qs = numericSiteId ? `?siteId=${numericSiteId}` : '';
       const res = await apiFetch<typeof alerts>(`/api/v1/alerts${qs}`);
+      if (!mountedRef.current || seq !== alertsSeqRef.current) return;
       setAlerts(res);
       const nextDrafts: Record<number, string> = {};
       for (const r of res.rules) {
@@ -662,6 +665,7 @@ export function ReportsAlertsView({
       }
       setRuleDrafts(nextDrafts);
     } catch (err) {
+      if (!mountedRef.current || seq !== alertsSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load alerts');
     }
   }
@@ -678,6 +682,7 @@ export function ReportsAlertsView({
   }, [mode, siteFilter]);
 
   async function handleExport(format: 'csv' | 'xlsx' | 'pdf') {
+    if (exporting) return;
     setExporting(true);
     setErrorMsg('');
     setNotice('');
@@ -704,12 +709,14 @@ export function ReportsAlertsView({
         }),
       });
       await apiDownload(`/api/v1/reports/${res.jobId}/download`, res.fileName);
+      if (!mountedRef.current) return;
       setNotice(`Generated and downloaded ${res.fileName}.`);
       loadReports();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Report export failed');
     } finally {
-      setExporting(false);
+      if (mountedRef.current) setExporting(false);
     }
   }
 
@@ -833,6 +840,7 @@ export function ReportsAlertsView({
   }
 
   async function handleRunScheduleNow(s: ReportSchedule) {
+    if (runningScheduleId !== null) return;
     setRunningScheduleId(s.id);
     setErrorMsg('');
     setNotice('');
@@ -843,6 +851,7 @@ export function ReportsAlertsView({
         fileName?: string;
         message: string;
       }>(`/api/v1/reports/schedules/${s.id}/run`, { method: 'POST' });
+      if (!mountedRef.current) return;
       if (res.status === 'failed') {
         setErrorMsg(res.message);
       } else {
@@ -850,9 +859,10 @@ export function ReportsAlertsView({
       }
       await loadReports();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to run scheduled report');
     } finally {
-      setRunningScheduleId(null);
+      if (mountedRef.current) setRunningScheduleId(null);
     }
   }
 
@@ -864,13 +874,16 @@ export function ReportsAlertsView({
         scheduleName: string;
         runs: ReportScheduleRun[];
       }>(`/api/v1/reports/schedules/${s.id}/runs`);
+      if (!mountedRef.current) return;
       setSelectedScheduleRuns(res);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load schedule run history');
     }
   }
 
   async function handleRunDueSchedules() {
+    if (runningDueSchedules) return;
     setRunningDueSchedules(true);
     setErrorMsg('');
     setNotice('');
@@ -882,6 +895,7 @@ export function ReportsAlertsView({
         failed: number;
         skipped: number;
       }>('/api/v1/reports/schedules/run-due', { method: 'POST' });
+      if (!mountedRef.current) return;
       setNotice(
         `Scheduler check complete: ${res.succeeded} succeeded, ${res.retried} queued for retry, ${res.failed} failed, ${res.skipped} skipped.`
       );
@@ -892,12 +906,13 @@ export function ReportsAlertsView({
           scheduleName: string;
           runs: ReportScheduleRun[];
         }>(`/api/v1/reports/schedules/${selectedScheduleRuns.scheduleId}/runs`);
-        setSelectedScheduleRuns(refreshed);
+        if (mountedRef.current) setSelectedScheduleRuns(refreshed);
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to run due schedules');
     } finally {
-      setRunningDueSchedules(false);
+      if (mountedRef.current) setRunningDueSchedules(false);
     }
   }
 
@@ -905,16 +920,18 @@ export function ReportsAlertsView({
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
+      if (!mountedRef.current) return;
       setSelectedAlertIds((prev) => prev.filter((x) => x !== id));
       await loadAlerts();
       onAlertsChanged?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
     }
   }
 
   async function handleAckSelectedAlerts(ids: number[]) {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || ackingSelected) return;
     setAckingSelected(true);
     setErrorMsg('');
     setNotice('');
@@ -922,6 +939,7 @@ export function ReportsAlertsView({
       const results = await Promise.allSettled(
         ids.map((id) => apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' }))
       );
+      if (!mountedRef.current) return;
       const okCount = results.filter((r) => r.status === 'fulfilled').length;
       const failCount = results.length - okCount;
       setSelectedAlertIds([]);
@@ -934,11 +952,12 @@ export function ReportsAlertsView({
       await loadAlerts();
       onAlertsChanged?.();
     } finally {
-      setAckingSelected(false);
+      if (mountedRef.current) setAckingSelected(false);
     }
   }
 
   async function handleAckAllAlerts() {
+    if (ackingAll) return;
     setAckingAll(true);
     setErrorMsg('');
     setNotice('');
@@ -947,6 +966,7 @@ export function ReportsAlertsView({
         method: 'POST',
         body: JSON.stringify({ siteId: numericSiteId }),
       });
+      if (!mountedRef.current) return;
       setSelectedAlertIds([]);
       setNotice(
         res.updated > 0
@@ -956,9 +976,10 @@ export function ReportsAlertsView({
       await loadAlerts();
       onAlertsChanged?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge open alerts');
     } finally {
-      setAckingAll(false);
+      if (mountedRef.current) setAckingAll(false);
     }
   }
 

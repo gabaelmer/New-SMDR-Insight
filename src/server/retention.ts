@@ -140,12 +140,16 @@ export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number;
     .map((fileName) => {
       const fullPath = path.resolve(ARCHIVES_DIR, fileName);
       if (!fullPath.startsWith(ARCHIVES_DIR + path.sep)) return null;
-      const st = fs.statSync(fullPath);
-      return {
-        fileName,
-        sizeBytes: st.size,
-        createdAt: st.mtime.toISOString(),
-      };
+      try {
+        const st = fs.statSync(fullPath);
+        return {
+          fileName,
+          sizeBytes: st.size,
+          createdAt: st.mtime.toISOString(),
+        };
+      } catch {
+        return null;
+      }
     })
     .filter((x): x is { fileName: string; sizeBytes: number; createdAt: string } => x !== null)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -159,8 +163,12 @@ function listBackupsToPrune(retainCount: number): string[] {
     .map((fileName) => {
       const fullPath = path.resolve(BACKUPS_DIR, fileName);
       if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;
-      const st = fs.statSync(fullPath);
-      return { fileName, fullPath, mtimeMs: st.mtimeMs };
+      try {
+        const st = fs.statSync(fullPath);
+        return { fileName, fullPath, mtimeMs: st.mtimeMs };
+      } catch {
+        return null;
+      }
     })
     .filter((x): x is { fileName: string; fullPath: string; mtimeMs: number } => x !== null)
     .sort((a, b) => b.mtimeMs - a.mtimeMs);

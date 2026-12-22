@@ -164,28 +164,13 @@ export function InteractiveRingDonut({
         {items.map((item) => {
           const isHovered = hoveredKey === item.key;
           const isDimmed = Boolean(hoveredKey && !isHovered);
-          return (
-            <button
-              key={item.key}
-              type="button"
-              title={`${item.label}: ${item.displayValue} (${item.pct.toFixed(1)}%)`}
-              onMouseEnter={() => {
-                setHoverSource('legend');
-                setHoveredKey(item.key);
-              }}
-              onMouseLeave={() => {
-                setHoverSource(null);
-                setHoveredKey(null);
-              }}
-              onClick={() => onSelect?.(item)}
-              className={`w-full min-w-0 min-h-[34px] md:min-h-[28px] flex items-center justify-between gap-2 px-2 py-1 rounded-[8px] text-xs transition-all text-left ${
-                onSelect ? 'cursor-pointer' : 'cursor-default'
-              } ${
-                isHovered
-                  ? 'bg-[var(--glass-hover)]'
-                  : 'hover:bg-[var(--glass-hover)]'
-              } ${isDimmed ? 'opacity-55' : 'opacity-100'}`}
-            >
+          const rowClass = `w-full min-w-0 min-h-[34px] md:min-h-[28px] flex items-center justify-between gap-2 px-2 py-1 rounded-[8px] text-xs transition-all text-left ${
+            onSelect ? 'cursor-pointer' : 'cursor-default'
+          } ${
+            isHovered ? 'bg-[var(--glass-hover)]' : 'hover:bg-[var(--glass-hover)]'
+          } ${isDimmed ? 'opacity-55' : 'opacity-100'}`;
+          const rowInner = (
+            <>
               <span className="flex items-center gap-2 min-w-0 flex-1">
                 <span
                   className="w-2.5 h-2.5 rounded-[3px] shrink-0"
@@ -203,7 +188,62 @@ export function InteractiveRingDonut({
                   {item.displayValue}
                 </span>
               </span>
-            </button>
+            </>
+          );
+          if (onSelect) {
+            return (
+              <button
+                key={item.key}
+                type="button"
+                title={`${item.label}: ${item.displayValue} (${item.pct.toFixed(1)}%)`}
+                onMouseEnter={() => {
+                  setHoverSource('legend');
+                  setHoveredKey(item.key);
+                }}
+                onMouseLeave={() => {
+                  setHoverSource(null);
+                  setHoveredKey(null);
+                }}
+                onFocus={() => {
+                  setHoverSource('legend');
+                  setHoveredKey(item.key);
+                }}
+                onBlur={() => {
+                  setHoverSource(null);
+                  setHoveredKey(null);
+                }}
+                onClick={() => onSelect(item)}
+                className={rowClass}
+              >
+                {rowInner}
+              </button>
+            );
+          }
+          return (
+            <div
+              key={item.key}
+              tabIndex={0}
+              title={`${item.label}: ${item.displayValue} (${item.pct.toFixed(1)}%)`}
+              onMouseEnter={() => {
+                setHoverSource('legend');
+                setHoveredKey(item.key);
+              }}
+              onMouseLeave={() => {
+                setHoverSource(null);
+                setHoveredKey(null);
+              }}
+              onFocus={() => {
+                setHoverSource('legend');
+                setHoveredKey(item.key);
+              }}
+              onBlur={() => {
+                setHoverSource(null);
+                setHoveredKey(null);
+              }}
+              className={rowClass}
+            >
+              {rowInner}
+            </div>
           );
         })}
       </div>

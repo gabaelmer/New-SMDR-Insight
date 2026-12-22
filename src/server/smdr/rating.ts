@@ -19,6 +19,27 @@ export interface RatingPatternRule {
   enabled: boolean;
 }
 
+const PATTERN_REGEX_CACHE_LIMIT = 256;
+const patternRegexCache = new Map<string, RegExp | null>();
+
+function getCachedPatternRegex(pattern: string): RegExp | null {
+  if (patternRegexCache.has(pattern)) {
+    return patternRegexCache.get(pattern) ?? null;
+  }
+  let compiled: RegExp | null = null;
+  try {
+    compiled = new RegExp(pattern);
+  } catch {
+    compiled = null;
+  }
+  if (patternRegexCache.size >= PATTERN_REGEX_CACHE_LIMIT) {
+    const oldestKey = patternRegexCache.keys().next().value;
+    if (oldestKey !== undefined) patternRegexCache.delete(oldestKey);
+  }
+  patternRegexCache.set(pattern, compiled);
+  return compiled;
+}
+
 export interface RatingTrace {
   status: 'RATED' | 'FREE' | 'UNRATED' | 'EXCLUDED';
   reason: string;
@@ -348,12 +369,8 @@ export function rateClassifiedCall(params: {
   const matched = enabledPatterns.find((p) => {
     if (p.callType !== params.destinationType) return false;
     if (p.pattern === '*') return true;
-    try {
-      const re = new RegExp(p.pattern);
-      return re.test(params.normalizedDigits);
-    } catch {
-      return params.normalizedDigits.startsWith(p.pattern);
-    }
+    const re = getCachedPatternRegex(p.pattern);
+    return re ? re.test(params.normalizedDigits) : params.normalizedDigits.startsWith(p.pattern);
   });
 
   if (!matched) {

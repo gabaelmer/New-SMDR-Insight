@@ -369,6 +369,8 @@ describe('Philippine Dialing Classification Engine (Section 10.4 Test Suite)', (
     // SMDR post-ARS trunk-digit mode without leading trunk access code 9:
     { home: '02', mode: 'smdr', num: '82446888', expected: 'LOCAL' },
     { home: '02', mode: 'smdr', num: '+639175550192', expected: 'MOBILE' },
+    { home: '02', mode: 'smdr', num: '+14155551234', expected: 'IDD' },
+    { home: '02', mode: 'smdr', num: '+81312345678', expected: 'IDD' },
   ];
 
   for (const tc of cases) {

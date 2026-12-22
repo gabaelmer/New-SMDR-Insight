@@ -115,10 +115,15 @@ export function SmdrInspectorView({
   const [streamPbxFilter, setStreamPbxFilter] = useState('all');
   const [burstSending, setBurstSending] = useState(false);
   const [importingPaste, setImportingPaste] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [reprocessingId, setReprocessingId] = useState<number | null>(null);
+  const [reprocessingAll, setReprocessingAll] = useState(false);
   const latestStreamIdRef = useRef<number>(0);
+  const loadDataSeqRef = useRef<number>(0);
   const streamBoxRef = useRef<HTMLDivElement | null>(null);
 
   async function loadData() {
+    const seq = ++loadDataSeqRef.current;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -127,6 +132,7 @@ export function SmdrInspectorView({
         apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
         apiFetch<{ controllers: ControllerOption[] }>('/api/v1/pbx'),
       ]);
+      if (!mountedRef.current || seq !== loadDataSeqRef.current) return;
       setErrors(errRes.errors);
       setTotalUnresolved(
         typeof errRes.totalUnresolved === 'number'
@@ -140,14 +146,19 @@ export function SmdrInspectorView({
         setSelectedRawId((prev) =>
           prev && errRes.rawRecords.some((r) => r.id === prev) ? prev : errRes.rawRecords[0].id
         );
+      } else {
+        setSelectedRawId(null);
       }
       if (pbxRes.controllers.length > 0 && !pbxRes.controllers.some((c) => String(c.id) === importPbxId)) {
         setImportPbxId(String(pbxRes.controllers[0].id));
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadDataSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load SMDR inspector records');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadDataSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
@@ -216,6 +227,9 @@ export function SmdrInspectorView({
       }
     } catch (err) {
       if (!mountedRef.current) return;
+      if (pbxFilterSnapshot !== activeStreamFilterRef.current) return;
+      if (genSnapshot !== streamGenRef.current) return;
+      if (!incremental && seq !== fullStreamSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load collector stream');
     }
   }
@@ -296,8 +310,10 @@ export function SmdrInspectorView({
   }
 
   async function handleFileUpload(file: File) {
+    if (uploadingFile) return;
     setNotice('');
     setErrorMsg('');
+    setUploadingFile(true);
     try {
       const fd = new FormData();
       fd.append('pbxId', importPbxId);
@@ -306,6 +322,7 @@ export function SmdrInspectorView({
         '/api/v1/smdr/import',
         { method: 'POST', body: fd }
       );
+      if (!mountedRef.current) return;
       setNotice(
         res.skippedDuplicateFile
           ? `File ${file.name} already imported (checksum match).`
@@ -314,40 +331,54 @@ export function SmdrInspectorView({
       loadData();
       onAlertsChanged?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'File upload failed');
+    } finally {
+      if (mountedRef.current) setUploadingFile(false);
     }
   }
 
   async function handleReprocess(errId: number) {
+    if (reprocessingId !== null || reprocessingAll) return;
     setNotice('');
     setErrorMsg('');
+    setReprocessingId(errId);
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
         body: JSON.stringify({ errorIds: [errId], overrideProfileCode: reprocessProfile }),
       });
+      if (!mountedRef.current) return;
       setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       loadData();
       onAlertsChanged?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Reprocessing failed');
+    } finally {
+      if (mountedRef.current) setReprocessingId(null);
     }
   }
 
   async function handleReprocessAll() {
-    if (unresolvedCount === 0) return;
+    if (unresolvedCount === 0 || reprocessingAll || reprocessingId !== null) return;
     setNotice('');
     setErrorMsg('');
+    setReprocessingAll(true);
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
         body: JSON.stringify({ allUnresolved: true, overrideProfileCode: reprocessProfile }),
       });
+      if (!mountedRef.current) return;
       setNotice(`Batch reprocessed ${unresolvedCount} quarantined records: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       loadData();
       onAlertsChanged?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Batch reprocessing failed');
+    } finally {
+      if (mountedRef.current) setReprocessingAll(false);
     }
   }
 
@@ -655,11 +686,12 @@ export function SmdrInspectorView({
               {canManageSmdr && unresolvedCount > 0 && (
                 <button
                   type="button"
+                  disabled={reprocessingAll || reprocessingId !== null}
                   onClick={handleReprocessAll}
-                  className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-[11px] font-medium whitespace-nowrap"
+                  className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Reprocess All ({unresolvedCount})</span>
+                  <RefreshCw className={`w-3 h-3 ${reprocessingAll ? 'animate-spin' : ''}`} />
+                  <span>{reprocessingAll ? 'Reprocessing...' : `Reprocess All (${unresolvedCount})`}</span>
                 </button>
               )}
             </div>
@@ -679,11 +711,12 @@ export function SmdrInspectorView({
                     ) : canManageSmdr ? (
                       <button
                         type="button"
+                        disabled={reprocessingAll || reprocessingId !== null}
                         onClick={() => handleReprocess(err.id)}
-                        className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                        className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium disabled:opacity-50"
                       >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>Reprocess</span>
+                        <RefreshCw className={`w-3 h-3 ${reprocessingId === err.id ? 'animate-spin' : ''}`} />
+                        <span>{reprocessingId === err.id ? 'Reprocessing...' : 'Reprocess'}</span>
                       </button>
                     ) : (
                       <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
@@ -806,6 +839,7 @@ export function SmdrInspectorView({
             <div className="flex items-center gap-2 text-xs">
               <select
                 value={importPbxId}
+                aria-label="Import controller selector"
                 onChange={(e) => setImportPbxId(e.target.value)}
                 className="glass-input px-2.5 py-1.5 rounded-[11px]"
               >
@@ -815,12 +849,17 @@ export function SmdrInspectorView({
                   </option>
                 ))}
               </select>
-              <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap">
+              <label
+                className={`glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap ${
+                  uploadingFile ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Upload File</span>
+                <span>{uploadingFile ? 'Uploading...' : 'Upload File'}</span>
                 <input
                   type="file"
                   accept=".txt,.log,.smdr"
+                  disabled={uploadingFile}
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];

@@ -137,9 +137,11 @@ export function classifyPhilippineNumber(input: DialingClassificationInput): Num
     }
     digits = digits.slice(accessCode.length);
   } else {
-    // SMDR trunk-digit mode: handle optional +63 / 0063 internationalized Philippine digits or ARS-stripped access code
+    // SMDR trunk-digit mode: handle optional +63 / +<country> / 0063 internationalized digits or ARS-stripped access code
     if (hasPlus && digits.startsWith('63')) {
       digits = '0' + digits.slice(2);
+    } else if (hasPlus && digits.length >= 4) {
+      digits = '00' + digits;
     } else if (digits.startsWith('0063')) {
       digits = '0' + digits.slice(4);
     } else if (

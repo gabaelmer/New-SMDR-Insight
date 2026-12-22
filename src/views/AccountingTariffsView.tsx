@@ -598,6 +598,7 @@ export function AccountingTariffsView({
     deltaSubtotalCentavos: number;
     deltaTotalCentavos: number;
   } | null>(null);
+  const [tarImpactLoading, setTarImpactLoading] = useState(false);
 
   // Dialing classifier tab state
   const [clsHomeArea, setClsHomeArea] = useState('');
@@ -715,6 +716,10 @@ export function AccountingTariffsView({
       new RegExp(cleanPattern);
     } catch {
       setErrorMsg(`Invalid regex pattern "${cleanPattern}".`);
+      return;
+    }
+    if (draftPatterns.length >= 100) {
+      setErrorMsg('A tariff version supports at most 100 dialing rules. Remove an unused rule before adding another.');
       return;
     }
     if (draftPatterns.some((p) => p.call_type === 'IDD' && p.pattern.trim() === cleanPattern)) {
@@ -901,12 +906,19 @@ export function AccountingTariffsView({
 
   // Live tariff version impact preview
   useEffect(() => {
-    if (mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || draftPatterns.length === 0) return;
+    if (mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || draftPatterns.length === 0) {
+      setTarImpact(null);
+      setTarImpactLoading(false);
+      return;
+    }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim())) {
       setTarImpact(null);
+      setTarImpactLoading(false);
       return;
     }
     let cancelled = false;
+    setTarImpact(null);
+    setTarImpactLoading(true);
     const timer = setTimeout(() => {
       apiFetch<{
         closedPeriod: boolean;
@@ -944,6 +956,9 @@ export function AccountingTariffsView({
         })
         .catch(() => {
           if (!cancelled) setTarImpact(null);
+        })
+        .finally(() => {
+          if (!cancelled) setTarImpactLoading(false);
         });
     }, 150);
     return () => {
@@ -3910,7 +3925,16 @@ export function AccountingTariffsView({
             if (e.target === e.currentTarget && !savingVersion) setShowSaveTariffModal(false);
           }}
         >
-          <div className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] space-y-4 text-xs ui-card-enter">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if ((!tarDirty && !isEditingHistoricalVersion) || savingVersion || tarImpactLoading || Boolean(tarImpact?.closedPeriod)) {
+                return;
+              }
+              void handleSaveNewVersion();
+            }}
+            className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] space-y-4 text-xs ui-card-enter"
+          >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -3951,6 +3975,7 @@ export function AccountingTariffsView({
                 <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective from</span>
                 <input
                   type="text"
+                  autoFocus
                   value={versionEffectiveFrom}
                   onChange={(e) => setVersionEffectiveFrom(e.target.value)}
                   placeholder="YYYY-MM-DD"
@@ -3988,9 +4013,11 @@ export function AccountingTariffsView({
               />
             </label>
 
-            <div className="glass-subsurface border rounded-[12px] px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400">
+            <div className="glass-subsurface border rounded-[12px] px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400" aria-live="polite">
               {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
                 <span>Enter a date as YYYY-MM-DD to preview impact.</span>
+              ) : tarImpactLoading ? (
+                <span>Checking impact for {versionEffectiveFrom.trim()}...</span>
               ) : tarImpact?.closedPeriod ? (
                 <span className="text-red-700 dark:text-red-400 font-medium">
                   Closed period · Billing periods through {tarImpact.lockedUntil} are final.
@@ -4020,9 +4047,8 @@ export function AccountingTariffsView({
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
-                type="button"
-                disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion || Boolean(tarImpact?.closedPeriod)}
-                onClick={() => void handleSaveNewVersion()}
+                type="submit"
+                disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion || tarImpactLoading || Boolean(tarImpact?.closedPeriod)}
                 className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
               >
                 {savingVersion ? 'Saving version...' : 'Save as new version'}
@@ -4055,7 +4081,7 @@ export function AccountingTariffsView({
                 Reset defaults
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

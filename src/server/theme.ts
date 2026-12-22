@@ -2,7 +2,7 @@ import { db } from './db.ts';
 
 export type UiDesignStyle = 'glass';
 export type UiColorMode = 'light' | 'dark';
-export type UiAccentHue = 'teal' | 'sky' | 'indigo' | 'emerald' | 'wood';
+export type UiAccentHue = 'teal' | 'sky' | 'purple' | 'emerald' | 'wood' | 'burgundy';
 
 export interface UiThemeSettings {
   designStyle: UiDesignStyle;
@@ -25,9 +25,10 @@ export const DEFAULT_UI_THEME: UiThemeSettings = {
 export const ACCENT_HEX_MAP: Record<UiAccentHue, { primary: string; hover: string; softLight: string; softDark: string }> = {
   teal: { primary: '#0f766e', hover: '#115e59', softLight: '#ccfbf1', softDark: '#134e4a' },
   sky: { primary: '#0369a1', hover: '#075985', softLight: '#e0f2fe', softDark: '#0c4a6e' },
-  indigo: { primary: '#4338ca', hover: '#3730a3', softLight: '#e0e7ff', softDark: '#312e81' },
+  purple: { primary: '#7e22ce', hover: '#6b21a8', softLight: '#f3e8ff', softDark: '#581c87' },
   emerald: { primary: '#047857', hover: '#065f46', softLight: '#d1fae5', softDark: '#064e3b' },
   wood: { primary: '#8a5328', hover: '#633818', softLight: '#f5e8da', softDark: '#3b2414' },
+  burgundy: { primary: '#881337', hover: '#6b0f2c', softLight: '#ffe4e6', softDark: '#4c0519' },
 };
 
 export function getUiThemeSettings(): UiThemeSettings {
@@ -52,9 +53,11 @@ export function getUiThemeSettings(): UiThemeSettings {
   const glassTintPct = Number.isFinite(rawTint) ? Math.min(92, Math.max(45, Math.round(rawTint))) : DEFAULT_UI_THEME.glassTintPct;
   const hueVal = map.get('ui_accent_hue')?.value;
   const accentHue: UiAccentHue =
-    hueVal === 'sky' || hueVal === 'indigo' || hueVal === 'emerald' || hueVal === 'wood'
-      ? hueVal
-      : 'teal';
+    hueVal === 'indigo'
+      ? 'purple'
+      : hueVal === 'sky' || hueVal === 'purple' || hueVal === 'emerald' || hueVal === 'wood' || hueVal === 'burgundy'
+        ? hueVal
+        : 'teal';
 
   return {
     designStyle,

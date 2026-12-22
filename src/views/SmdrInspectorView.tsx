@@ -392,8 +392,14 @@ export function SmdrInspectorView({
   const unresolvedCount = Math.max(totalUnresolved, errors.filter((e) => !e.resolved).length);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div
+      className={
+        subTab === 'raw'
+          ? 'space-y-5 lg:space-y-0 lg:flex lg:flex-col lg:gap-5 lg:h-full lg:min-h-0'
+          : 'space-y-5 shrink-0 pb-2'
+      }
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4 shrink-0">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
             SMDR Inspector &amp; Parser Diagnostics
@@ -469,25 +475,25 @@ export function SmdrInspectorView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 shrink-0">
           {notice}
         </div>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200 shrink-0">
           {errorMsg}
         </div>
       )}
 
       {subTab === 'raw' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter">
-          <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col">
-            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter lg:flex-1 lg:min-h-0 lg:items-stretch">
+          <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col min-h-0">
+            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between shrink-0">
               <h2 className="text-sm font-semibold">Recent Raw Captures</h2>
               <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{rawRecords.length} lines</span>
             </div>
-            <div className="max-h-[540px] overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
+            <div className="flex-1 min-h-0 max-h-[540px] lg:max-h-none overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
               {rawRecords.length === 0 ? (
                 <div className="p-6 text-center text-slate-500 dark:text-slate-400">
                   No raw SMDR captures recorded yet.
@@ -524,14 +530,14 @@ export function SmdrInspectorView({
             </div>
           </div>
 
-          <div className="lg:col-span-8 glass-panel rounded-[18px] p-5 space-y-4">
+          <div className="lg:col-span-8 glass-panel rounded-[18px] p-5 flex flex-col gap-4 min-h-0 overflow-hidden">
             {!selectedRaw ? (
-              <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex-1 flex items-center justify-center py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                 Select a raw SMDR capture from the left to inspect its byte-level field breakdown.
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Capture #{selectedRaw.id} · {selectedRaw.pbx_name} ({selectedRaw.record_length} chars)
@@ -555,7 +561,7 @@ export function SmdrInspectorView({
                   const raw = selectedRaw.raw_text;
                   const ruler = buildByteRuler(raw.length);
                   return (
-                    <div className="raw-smdr-block">
+                    <div className="raw-smdr-block shrink-0">
                       <div className="text-slate-400 dark:text-slate-500 select-none text-[10px] leading-tight">
                         <div>{ruler.tens}</div>
                         <div>{ruler.ones}</div>
@@ -578,7 +584,7 @@ export function SmdrInspectorView({
                 })()}
 
                 {inspectSpec && (
-                  <div className="overflow-x-auto max-h-72">
+                  <div className="flex-1 min-h-0 overflow-auto max-h-72 lg:max-h-none">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>

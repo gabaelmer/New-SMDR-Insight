@@ -17,9 +17,10 @@ const ACCENT_OPTIONS: Array<{
 }> = [
   { id: 'teal', label: 'Teal', swatch: '#0f766e' },
   { id: 'sky', label: 'Sky Blue', swatch: '#0369a1' },
-  { id: 'indigo', label: 'Indigo', swatch: '#4338ca' },
+  { id: 'purple', label: 'Purple', swatch: '#7e22ce' },
   { id: 'emerald', label: 'Emerald', swatch: '#047857' },
   { id: 'wood', label: 'Wooden', swatch: '#8a5328' },
+  { id: 'burgundy', label: 'Burgundy', swatch: '#881337' },
 ];
 
 export function WorkspaceAppearancePopover({

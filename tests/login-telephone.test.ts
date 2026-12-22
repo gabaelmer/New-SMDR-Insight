@@ -166,12 +166,27 @@ describe('Interactive IP Telephone Login Module', () => {
     expect(authGateSrc).toContain('Unable to connect to the server. Please try again.');
   });
 
-  it('supports the wooden accent theme consistently across client, server, and charts, and wires capsules + handset lift', () => {
+  it('supports purple, burgundy, legacy indigo migration, and wooden accent themes consistently across client, server, and charts, and wires capsules + handset lift', () => {
     const woodTheme = normalizeUiTheme({ accentHue: 'wood', colorMode: 'dark' });
     expect(woodTheme.accentHue).toBe('wood');
     expect(getAccentHex('wood')).toBe(ACCENT_HEX_MAP.wood.primary);
     expect(getChartTokens(true, 'wood').accentPrimary).toBe(ACCENT_HEX_MAP.wood.primary);
     expect(getChartTokens(false, 'wood').accentPrimary).toBe(ACCENT_HEX_MAP.wood.primary);
+
+    const purpleTheme = normalizeUiTheme({ accentHue: 'purple', colorMode: 'dark' });
+    expect(purpleTheme.accentHue).toBe('purple');
+    expect(getAccentHex('purple')).toBe(ACCENT_HEX_MAP.purple.primary);
+    expect(getChartTokens(true, 'purple').accentPrimary).toBe(ACCENT_HEX_MAP.purple.primary);
+    expect(getChartTokens(false, 'purple').accentPrimary).toBe(ACCENT_HEX_MAP.purple.primary);
+
+    const burgundyTheme = normalizeUiTheme({ accentHue: 'burgundy', colorMode: 'light' });
+    expect(burgundyTheme.accentHue).toBe('burgundy');
+    expect(getAccentHex('burgundy')).toBe(ACCENT_HEX_MAP.burgundy.primary);
+    expect(getChartTokens(true, 'burgundy').accentPrimary).toBe(ACCENT_HEX_MAP.burgundy.primary);
+    expect(getChartTokens(false, 'burgundy').accentPrimary).toBe(ACCENT_HEX_MAP.burgundy.primary);
+
+    // Legacy indigo preference seamlessly maps to purple
+    expect(normalizeUiTheme({ accentHue: 'indigo' as never }).accentHue).toBe('purple');
 
     const sidebarSrc = fs.readFileSync(path.resolve('src/components/AppSidebar.tsx'), 'utf8');
     const shellSrc = fs.readFileSync(path.resolve('src/components/login/TelephoneShell.tsx'), 'utf8');

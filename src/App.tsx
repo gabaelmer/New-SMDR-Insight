@@ -733,12 +733,23 @@ export default function App() {
             ref={mainRef}
             id="main-content"
             tabIndex={-1}
-            className={`flex-1 min-h-0 md:overflow-y-auto md:overscroll-contain p-4 md:px-1 md:py-1 md:pr-1.5 w-full outline-none ${
+            className={`flex-1 min-h-0 md:overflow-y-auto md:overscroll-contain p-4 md:px-1 ${
+              activeTab === 'inspector' ? 'md:py-1 lg:pt-1 lg:pb-0' : 'md:py-1'
+            } md:pr-1.5 w-full outline-none ${
               isEnteringDashboard && !reducedMotion ? 'dashboard-stagger-enter' : ''
             }`}
           >
-            <div className="max-w-[1680px] w-full mx-auto">
-            <div key={routeNotFound ? '404' : activeTab} className="ui-view-enter">
+            <div
+              className={`max-w-[1680px] w-full mx-auto ${
+                activeTab === 'inspector' ? 'lg:h-full lg:min-h-0 lg:flex lg:flex-col' : ''
+              }`}
+            >
+            <div
+              key={routeNotFound ? '404' : activeTab}
+              className={`ui-view-enter ${
+                activeTab === 'inspector' ? 'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col' : ''
+              }`}
+            >
               {routeNotFound ? (
                 <div className="glass-panel rounded-[18px] p-8 max-w-lg mx-auto mt-8 text-center space-y-4">
                   <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Page not found</h1>

@@ -355,7 +355,7 @@ const MODULE_GUIDE: Array<{
     roles: 'Super Administrator, System Administrator, Auditor (User mutations restricted to Super Administrator)',
     subTabs: ['Users & Access', 'System', 'Backups', 'Commissioning'],
     description:
-      'Operator RBAC management, admin password resets, SQLite health diagnostics, standalone database backups & retention archival, and MiVB go-live checklists. Workspace Appearance (Glass surface, Light/Dark mode, and Teal/Sky/Indigo/Emerald/Wooden palettes) lives in the top header.',
+      'Operator RBAC management, admin password resets, SQLite health diagnostics, standalone database backups & retention archival, and MiVB go-live checklists. Workspace Appearance (Glass surface, Light/Dark mode, and Teal/Sky/Purple/Emerald/Wooden/Burgundy palettes) lives in the top header.',
     keyActions: [
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
       'Customize Light/Dark mode, Glass blur/tint, and accent palettes (including Wooden) from the Appearance button in the top header, and run Live System Doctor checks inside Administration → System.',
@@ -1354,7 +1354,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     System Diagnostics &amp; Commissioning Reference
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Use the <span className="font-medium text-slate-800 dark:text-slate-200">Appearance</span> button in the top header to adjust Light/Dark Glass mode, backdrop blur/tint opacity, and accent palettes (Teal, Sky Blue, Indigo, Emerald, and Wooden), which persist in SQLite and apply to PDF exports. Click <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> in Administration &rarr; System to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                    Use the <span className="font-medium text-slate-800 dark:text-slate-200">Appearance</span> button in the top header to adjust Light/Dark Glass mode, backdrop blur/tint opacity, and accent palettes (Teal, Sky Blue, Purple, Emerald, Wooden, and Burgundy), which persist in SQLite and apply to PDF exports. Click <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> in Administration &rarr; System to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
                   </p>
                 </div>
               </section>

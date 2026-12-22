@@ -276,7 +276,7 @@ apiRouter.put('/system/theme', requireAuth, requireRole('System Administrator'),
     colorMode: z.enum(['light', 'dark']).optional(),
     glassBlurPx: z.number().int().min(8).max(32).optional(),
     glassTintPct: z.number().int().min(45).max(92).optional(),
-    accentHue: z.enum(['teal', 'sky', 'indigo', 'emerald', 'wood']).optional(),
+    accentHue: z.enum(['teal', 'sky', 'purple', 'emerald', 'wood', 'burgundy']).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {

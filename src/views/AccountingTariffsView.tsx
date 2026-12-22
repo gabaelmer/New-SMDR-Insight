@@ -13,6 +13,7 @@ import { InteractiveRingDonut, type DonutSliceItem } from '../components/Analyti
 import { CarrierReconciliationPanel } from '../components/CarrierReconciliationPanel.tsx';
 import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens, hexToRgba } from '../components/EChartPanel.tsx';
 import { apiFetch, formatPhp, getLocalIsoDate, getLocalYearMonth } from '../lib/api.ts';
+import { IDD_COUNTRY_PRESETS } from '../lib/iddCountries.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface TariffPlan {
@@ -205,18 +206,6 @@ type TariffSubTab = 'rates' | 'cls' | 'sim';
 type TariffClassType = 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD' | 'TOLL_FREE';
 
 const TARIFF_CLASS_ORDER: TariffClassType[] = ['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE'];
-
-const IDD_COUNTRY_PRESETS: Array<{ label: string; rateName: string; pattern: string; chargeCentavos: number; priority: number }> = [
-  { label: 'United States / Canada (001)', rateName: 'IDD United States / Canada', pattern: '^001', chargeCentavos: 1800, priority: 40 },
-  { label: 'Singapore (0065)', rateName: 'IDD Singapore', pattern: '^0065', chargeCentavos: 2000, priority: 42 },
-  { label: 'Japan (0081)', rateName: 'IDD Japan', pattern: '^0081', chargeCentavos: 2400, priority: 42 },
-  { label: 'Hong Kong (00852)', rateName: 'IDD Hong Kong', pattern: '^00852', chargeCentavos: 2100, priority: 42 },
-  { label: 'South Korea (0082)', rateName: 'IDD South Korea', pattern: '^0082', chargeCentavos: 2300, priority: 42 },
-  { label: 'Australia (0061)', rateName: 'IDD Australia', pattern: '^0061', chargeCentavos: 2200, priority: 42 },
-  { label: 'United Kingdom (0044)', rateName: 'IDD United Kingdom', pattern: '^0044', chargeCentavos: 2600, priority: 42 },
-  { label: 'UAE (00971)', rateName: 'IDD UAE', pattern: '^00971', chargeCentavos: 2800, priority: 42 },
-  { label: 'Custom country / prefix', rateName: '', pattern: '^00', chargeCentavos: 2200, priority: 42 },
-];
 
 const DEFAULT_DRAFT_TEMPLATES: DraftTariffRule[] = [
   {
@@ -590,6 +579,18 @@ export function AccountingTariffsView({
   const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => getLocalIsoDate());
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
+  const [showSaveTariffModal, setShowSaveTariffModal] = useState(false);
+
+  useEffect(() => {
+    if (!showSaveTariffModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !savingVersion) {
+        setShowSaveTariffModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showSaveTariffModal, savingVersion]);
   const [tarImpact, setTarImpact] = useState<{
     closedPeriod: boolean;
     lockedUntil: string | null;
@@ -1251,13 +1252,13 @@ export function AccountingTariffsView({
     }
   }
 
-  async function handleSaveNewVersion() {
-    if (!selectedPlan || draftPatterns.length === 0) return;
+  async function handleSaveNewVersion(): Promise<boolean> {
+    if (!selectedPlan || draftPatterns.length === 0) return false;
     setNotice('');
     setErrorMsg('');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim())) {
       setErrorMsg('Enter the effective date as YYYY-MM-DD.');
-      return;
+      return false;
     }
     setSavingVersion(true);
     try {
@@ -1294,9 +1295,12 @@ export function AccountingTariffsView({
       setNotice(
         `${res.versionName} ${res.replaced ? 'updated' : 'saved'}, effective ${versionEffectiveFrom.trim()}. ${res.rerated} open-period call(s) re-rated.`
       );
+      setShowSaveTariffModal(false);
       await loadData(selectedPlan.id);
+      return true;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save tariff version');
+      return false;
     } finally {
       setSavingVersion(false);
     }
@@ -2678,7 +2682,7 @@ export function AccountingTariffsView({
                           className="glass-input px-2.5 py-1.5 rounded-[10px]"
                         >
                           {IDD_COUNTRY_PRESETS.map((preset, idx) => (
-                            <option key={preset.label} value={String(idx)}>
+                            <option key={preset.key} value={String(idx)}>
                               {preset.label}
                             </option>
                           ))}
@@ -2840,20 +2844,49 @@ export function AccountingTariffsView({
                           Edit {CALL_TYPE_LABELS[selectedDraftRule.call_type] || selectedDraftRule.call_type} tariff
                         </h2>
                         <p className="text-xs text-slate-600 dark:text-slate-400">
-                          Edits stay in a draft until you save them below
+                          Edits stay in a draft until you save them
+                          {selectedPlan && (
+                            <>
+                              {' · '}
+                              <span
+                                className={`font-medium ${
+                                  tarDirty
+                                    ? 'text-amber-700 dark:text-amber-300'
+                                    : 'text-emerald-700 dark:text-emerald-400'
+                                }`}
+                              >
+                                {tarDirty ? 'Unsaved changes' : 'All changes saved'}
+                              </span>
+                            </>
+                          )}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          applyDraftRuleToSimulator(selectedDraftRule);
-                          setTariffTab('sim');
-                        }}
-                        className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>Try in simulator</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applyDraftRuleToSimulator(selectedDraftRule);
+                            setTariffTab('sim');
+                          }}
+                          className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span>Try in simulator</span>
+                        </button>
+                        {selectedPlan && canManageTariffs && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setErrorMsg('');
+                              setShowSaveTariffModal(true);
+                            }}
+                            className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{savingVersion ? 'Saving...' : 'Save tariff changes'}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="p-4 space-y-4 text-xs flex-1">
@@ -3239,136 +3272,6 @@ export function AccountingTariffsView({
                         Enter the prices on your own provider bill, then set the markup the company wants to apply. The app does not depend on which provider carries the call.
                       </div>
                     </div>
-
-                    {/* Combined Save tariff changes panel inside Price preview card */}
-                    {selectedPlan && (
-                      <div className="p-4 border-t border-[var(--glass-line)] glass-subsurface space-y-3 text-xs">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                              Save tariff changes
-                            </h3>
-                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                              Saves a new effective-dated version. Earlier calls keep their billed rate.
-                            </p>
-                          </div>
-                          <span
-                            className={`text-[11px] font-medium ${
-                              tarDirty ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'
-                            }`}
-                          >
-                            {tarDirty ? 'Unsaved changes' : 'All changes saved'}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
-                          <label className="flex flex-col gap-1">
-                            <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective from</span>
-                            <input
-                              type="text"
-                              value={versionEffectiveFrom}
-                              onChange={(e) => setVersionEffectiveFrom(e.target.value)}
-                              placeholder="YYYY-MM-DD"
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                            />
-                          </label>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setVersionEffectiveFrom(todayIso)}
-                              className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
-                            >
-                              Today
-                            </button>
-                            {openPeriod && (
-                              <button
-                                type="button"
-                                onClick={() => setVersionEffectiveFrom(openPeriod.start_date)}
-                                className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
-                              >
-                                Period start
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <label className="flex flex-col gap-1">
-                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Note for the history</span>
-                          <input
-                            type="text"
-                            value={versionNote}
-                            onChange={(e) => setVersionNote(e.target.value)}
-                            placeholder="For example: provider price increase or new IDD country rate"
-                            className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                          />
-                        </label>
-
-                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                          {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
-                            <span>Enter a date as YYYY-MM-DD to preview impact.</span>
-                          ) : tarImpact?.closedPeriod ? (
-                            <span className="text-red-700 dark:text-red-400 font-medium">
-                              Closed period · Billing periods through {tarImpact.lockedUntil} are final.
-                            </span>
-                          ) : tarImpact && tarImpact.changedCalls > 0 ? (
-                            <span>
-                              <span className="font-medium text-amber-700 dark:text-amber-300">
-                                {tarImpact.changedCalls} call(s) change
-                              </span>{' '}
-                              · {tarImpact.deltaTotalCentavos >= 0 ? 'up' : 'down'} by{' '}
-                              <span className="font-mono tabular-nums">
-                                {formatPhp(Math.abs(tarImpact.deltaTotalCentavos))}
-                              </span>{' '}
-                              from {versionEffectiveFrom.trim()}
-                            </span>
-                          ) : (
-                            <span>
-                              <span className="font-medium text-emerald-700 dark:text-emerald-400">No price changes</span> · Active from {versionEffectiveFrom.trim()}
-                            </span>
-                          )}
-                          {activeVersion && (
-                            <div className="mt-0.5 text-slate-500 dark:text-slate-400">
-                              In force today: {activeVersion.version_name} ({activeVersion.effective_from})
-                            </div>
-                          )}
-                        </div>
-
-                        {canManageTariffs && (
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion || Boolean(tarImpact?.closedPeriod)}
-                              onClick={handleSaveNewVersion}
-                              className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
-                            >
-                              {savingVersion ? 'Saving version...' : 'Save as new version'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDraftPatterns(baseDraftRules);
-                                setSelectedDraftKey(baseDraftRules[0]?.draftKey ?? '');
-                                setNotice('Changes discarded.');
-                              }}
-                              className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap"
-                            >
-                              Discard
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDraftPatterns(DEFAULT_DRAFT_TEMPLATES.map((t) => ({ ...t })));
-                                setSelectedDraftKey(DEFAULT_DRAFT_TEMPLATES[0].draftKey);
-                                setNotice('Draft reset to the example defaults. Save as new version to keep it.');
-                              }}
-                              className="px-2.5 py-2 rounded-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap"
-                            >
-                              Reset defaults
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </section>
                 </div>
               )}
@@ -3994,6 +3897,165 @@ export function AccountingTariffsView({
               </section>
             </div>
           )}
+        </div>
+      )}
+
+      {showSaveTariffModal && selectedPlan && canManageTariffs && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 ui-backdrop-enter"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="save-tariff-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingVersion) setShowSaveTariffModal(false);
+          }}
+        >
+          <div className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] space-y-4 text-xs ui-card-enter">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 id="save-tariff-modal-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Save tariff changes
+                  </h2>
+                  <span
+                    className={`text-[11px] font-medium ${
+                      tarDirty ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {tarDirty ? 'Unsaved changes' : 'All changes saved'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                  Saves a new effective-dated version. Earlier calls keep their billed rate.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close save tariff dialog"
+                disabled={savingVersion}
+                onClick={() => setShowSaveTariffModal(false)}
+                className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {errorMsg && (
+              <div className="rounded-[11px] border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-700 dark:text-red-300">
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective from</span>
+                <input
+                  type="text"
+                  value={versionEffectiveFrom}
+                  onChange={(e) => setVersionEffectiveFrom(e.target.value)}
+                  placeholder="YYYY-MM-DD"
+                  className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setVersionEffectiveFrom(todayIso)}
+                  className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+                >
+                  Today
+                </button>
+                {openPeriod && (
+                  <button
+                    type="button"
+                    onClick={() => setVersionEffectiveFrom(openPeriod.start_date)}
+                    className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+                  >
+                    Period start
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">Note for the history</span>
+              <input
+                type="text"
+                value={versionNote}
+                onChange={(e) => setVersionNote(e.target.value)}
+                placeholder="For example: provider price increase or new IDD country rate"
+                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+              />
+            </label>
+
+            <div className="glass-subsurface border rounded-[12px] px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400">
+              {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
+                <span>Enter a date as YYYY-MM-DD to preview impact.</span>
+              ) : tarImpact?.closedPeriod ? (
+                <span className="text-red-700 dark:text-red-400 font-medium">
+                  Closed period · Billing periods through {tarImpact.lockedUntil} are final.
+                </span>
+              ) : tarImpact && tarImpact.changedCalls > 0 ? (
+                <span>
+                  <span className="font-medium text-amber-700 dark:text-amber-300">
+                    {tarImpact.changedCalls} call(s) change
+                  </span>{' '}
+                  · {tarImpact.deltaTotalCentavos >= 0 ? 'up' : 'down'} by{' '}
+                  <span className="font-mono tabular-nums">
+                    {formatPhp(Math.abs(tarImpact.deltaTotalCentavos))}
+                  </span>{' '}
+                  from {versionEffectiveFrom.trim()}
+                </span>
+              ) : (
+                <span>
+                  <span className="font-medium text-emerald-700 dark:text-emerald-400">No price changes</span> · Active from {versionEffectiveFrom.trim()}
+                </span>
+              )}
+              {activeVersion && (
+                <div className="mt-0.5 text-slate-500 dark:text-slate-400">
+                  In force today: {activeVersion.version_name} ({activeVersion.effective_from})
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion || Boolean(tarImpact?.closedPeriod)}
+                onClick={() => void handleSaveNewVersion()}
+                className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+              >
+                {savingVersion ? 'Saving version...' : 'Save as new version'}
+              </button>
+              <button
+                type="button"
+                disabled={savingVersion}
+                onClick={() => {
+                  setDraftPatterns(baseDraftRules);
+                  setSelectedDraftKey(baseDraftRules[0]?.draftKey ?? '');
+                  setErrorMsg('');
+                  setNotice('Changes discarded.');
+                  setShowSaveTariffModal(false);
+                }}
+                className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                disabled={savingVersion}
+                onClick={() => {
+                  setDraftPatterns(DEFAULT_DRAFT_TEMPLATES.map((t) => ({ ...t })));
+                  setSelectedDraftKey(DEFAULT_DRAFT_TEMPLATES[0].draftKey);
+                  setErrorMsg('');
+                  setNotice('Draft reset to the example defaults. Save as new version to keep it.');
+                }}
+                className="px-2.5 py-2 rounded-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap disabled:opacity-50"
+              >
+                Reset defaults
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

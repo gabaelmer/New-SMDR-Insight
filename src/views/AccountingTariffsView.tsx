@@ -8,10 +8,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { CarrierReconciliationPanel } from '../components/CarrierReconciliationPanel.tsx';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens, hexToRgba } from '../components/EChartPanel.tsx';
+import { Notice } from '../components/Notice.tsx';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
+import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiFetch, formatPhp, getLocalIsoDate, getLocalYearMonth } from '../lib/api.ts';
 import { IDD_COUNTRY_PRESETS } from '../lib/iddCountries.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
@@ -550,6 +554,7 @@ export interface AccountingTariffsViewProps {
     direction?: string;
   }) => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function AccountingTariffsView({
@@ -561,6 +566,7 @@ export function AccountingTariffsView({
   onClearSimulatorPreset,
   onOpenSimulator: _onOpenSimulator,
   onNavigateCalls,
+  onDirtyChange,
 }: AccountingTariffsViewProps) {
   const canManageTariffs = !userRole || userRole === 'Super Administrator' || userRole === 'Billing Administrator';
   const canManageAreas = canManageTariffs || userRole === 'System Administrator';
@@ -572,7 +578,7 @@ export function AccountingTariffsView({
   const [errorMsg, setErrorMsg] = useState('');
 
   // Tariffs page sub-tabs ("Rates and markup" | "Dialing classifier" | "Costing simulator")
-  const [tariffTab, setTariffTab] = useState<TariffSubTab>('rates');
+  const [tariffTab, setTariffTab] = useUrlState<TariffSubTab>('tab', 'rates', ['rates', 'cls', 'sim']);
   const [baseVersionId, setBaseVersionId] = useState<number | null>(null);
   const [draftPatterns, setDraftPatterns] = useState<DraftTariffRule[]>([]);
   const [selectedDraftKey, setSelectedDraftKey] = useState<string>('');
@@ -580,17 +586,19 @@ export function AccountingTariffsView({
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
   const [showSaveTariffModal, setShowSaveTariffModal] = useState(false);
+  const [confirmDeletePlan, setConfirmDeletePlan] = useState<TariffPlan | null>(null);
+  const [confirmRerateOpen, setConfirmRerateOpen] = useState(false);
+  const [rerating, setRerating] = useState(false);
+  const [deletingPlan, setDeletingPlan] = useState(false);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
+  const saveTariffDialogRef = useRef<HTMLFormElement | null>(null);
 
-  useEffect(() => {
-    if (!showSaveTariffModal) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !savingVersion) {
-        setShowSaveTariffModal(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showSaveTariffModal, savingVersion]);
+  useDialogFocus({
+    open: showSaveTariffModal,
+    containerRef: saveTariffDialogRef,
+    onClose: () => setShowSaveTariffModal(false),
+    disableEscape: savingVersion,
+  });
   const [tarImpact, setTarImpact] = useState<{
     closedPeriod: boolean;
     lockedUntil: string | null;
@@ -618,7 +626,7 @@ export function AccountingTariffsView({
   const [newAreaDigits, setNewAreaDigits] = useState('7');
 
   // Accounting period, chargeback, statement, adjustments & markup preview state
-  const [accountingTab, setAccountingTab] = useState<'periods' | 'reconciliation'>('periods');
+  const [accountingTab, setAccountingTab] = useUrlState<'periods' | 'reconciliation'>('view', 'periods', ['periods', 'reconciliation']);
   const [selectedPeriodId, setSelectedPeriodId] = useState<number | null>(null);
   const [confirmLockId, setConfirmLockId] = useState<number | null>(null);
   const [showOpenMonthForm, setShowOpenMonthForm] = useState(false);
@@ -904,9 +912,9 @@ export function AccountingTariffsView({
     };
   }, [mode, data, selectedPeriodId, markupCallType, markupPct]);
 
-  // Live tariff version impact preview
+  // Live tariff version impact preview (skip for read-only roles to avoid 403)
   useEffect(() => {
-    if (mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || draftPatterns.length === 0) {
+    if (!canManageTariffs || mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || draftPatterns.length === 0) {
       setTarImpact(null);
       setTarImpactLoading(false);
       return;
@@ -965,7 +973,7 @@ export function AccountingTariffsView({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, draftPatterns]);
+  }, [canManageTariffs, mode, tariffTab, selectedPlanId, versionEffectiveFrom, draftPatterns]);
 
   // Live dialing classifier evaluation & batch test suite on Dialing Classifier tab
   useEffect(() => {
@@ -1079,15 +1087,19 @@ export function AccountingTariffsView({
   async function handleRerate(onlyUnrated: boolean) {
     setNotice('');
     setErrorMsg('');
+    setRerating(true);
     try {
       const res = await apiFetch<{ rerated: number }>('/api/v1/rating/rerate', {
         method: 'POST',
         body: JSON.stringify({ scope: onlyUnrated ? 'unrated' : 'all_open' }),
       });
       setNotice(`Controlled re-rating completed: ${res.rerated} open-period call(s) evaluated under active Tariff Plans.`);
+      setConfirmRerateOpen(false);
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');
+    } finally {
+      setRerating(false);
     }
   }
 
@@ -1258,12 +1270,16 @@ export function AccountingTariffsView({
   async function handleDeletePlan(plan: TariffPlan) {
     setNotice('');
     setErrorMsg('');
+    setDeletingPlan(true);
     try {
       await apiFetch(`/api/v1/tariffs/plans/${plan.id}`, { method: 'DELETE' });
       setNotice(`Deleted Tariff Plan "${plan.name}".`);
+      setConfirmDeletePlan(null);
       await loadData(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete plan');
+    } finally {
+      setDeletingPlan(false);
     }
   }
 
@@ -1360,6 +1376,38 @@ export function AccountingTariffsView({
     setDraftPatterns((prev) => prev.map((r) => (r.draftKey === draftKey ? { ...r, ...patch } : r)));
   }
 
+  // Report dirty draft state upstream & guard browser unload while editing tariffs
+  useEffect(() => {
+    if (mode !== 'tariffs' || !data || !canManageTariffs) {
+      onDirtyChange?.(false);
+      return;
+    }
+    const plan = data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null;
+    const versions = plan ? data.versions.filter((v) => v.tariff_plan_id === plan.id) : [];
+    const active = plan
+      ? versions.find((v) => v.in_force) ?? versions.find((v) => v.is_active) ?? versions[0] ?? null
+      : null;
+    const base = (baseVersionId ? versions.find((v) => v.id === baseVersionId) : null) ?? active;
+    const baseRules = base
+      ? data.patterns.filter((p) => p.rate_version_id === base.id).map(patternToDraft)
+      : [];
+    const dirty = serializeDraftForCompare(draftPatterns) !== serializeDraftForCompare(baseRules);
+    onDirtyChange?.(dirty);
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [mode, data, canManageTariffs, selectedPlanId, baseVersionId, draftPatterns, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
   if (!data && errorMsg) {
     return (
       <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
@@ -1435,7 +1483,7 @@ export function AccountingTariffsView({
         <div className="flex flex-wrap items-center gap-2">
           {mode === 'accounting' ? (
             <>
-              <div className="glass-seg" role="tablist" aria-label="Call accounting sections">
+              <div className="glass-seg max-w-full overflow-x-auto" role="tablist" aria-label="Call accounting sections">
                 <button
                   type="button"
                   role="tab"
@@ -1488,7 +1536,7 @@ export function AccountingTariffsView({
                   {canRerate && !periodLocked && (
                     <button
                       type="button"
-                      onClick={() => handleRerate(false)}
+                      onClick={() => setConfirmRerateOpen(true)}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
@@ -1506,6 +1554,13 @@ export function AccountingTariffsView({
                   value={selectedPlan?.id ? String(selectedPlan.id) : ''}
                   onChange={(e) => {
                     const pid = Number(e.target.value);
+                    if (tarDirty && canManageTariffs) {
+                      setPendingDiscardAction(() => () => {
+                        setSelectedPlanId(pid);
+                        hydrateDraftFromVersion(data, pid);
+                      });
+                      return;
+                    }
                     setSelectedPlanId(pid);
                     hydrateDraftFromVersion(data, pid);
                   }}
@@ -1531,7 +1586,7 @@ export function AccountingTariffsView({
               {canRerate && (
                 <button
                   type="button"
-                  onClick={() => handleRerate(false)}
+                  onClick={() => setConfirmRerateOpen(true)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -1544,15 +1599,15 @@ export function AccountingTariffsView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <Notice variant="success" onDismiss={() => setNotice('')}>
           {notice}
-        </div>
+        </Notice>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {mode === 'accounting' ? (
@@ -1870,7 +1925,7 @@ export function AccountingTariffsView({
                         <th className="text-right px-3 py-2.5 font-medium">VAT</th>
                         <th className="text-right px-3 py-2.5 font-medium">Adjustments</th>
                         <th className="text-right px-3 py-2.5 font-medium">Total due</th>
-                        <th className="text-right px-4 py-2.5 font-medium"></th>
+                        <th className="text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -2494,7 +2549,7 @@ export function AccountingTariffsView({
         <div className="space-y-5">
           {/* Sub-tab bar + Plan settings toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="glass-seg" role="tablist" aria-label="Tariffs sections">
+            <div className="glass-seg max-w-full overflow-x-auto" role="tablist" aria-label="Tariffs sections">
               {(
                 [
                   ['rates', 'Rates and markup'],
@@ -2538,7 +2593,7 @@ export function AccountingTariffsView({
                   </div>
                 ) : (
                   <span className="text-slate-600 dark:text-slate-400">
-                    {selectedPlan.local_calls_free ? 'Local: Free in Plan' : 'Local: Billed by Rules'}
+                    Read-only · {selectedPlan.local_calls_free ? 'Local: Free in Plan' : 'Local: Billed by Rules'}
                   </span>
                 )}
                 {canManageTariffs && !selectedPlan.is_default && (
@@ -2552,8 +2607,9 @@ export function AccountingTariffsView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDeletePlan(selectedPlan)}
-                      className="glass-btn-secondary p-1.5 text-slate-500 hover:text-red-600 rounded-[11px]"
+                      onClick={() => setConfirmDeletePlan(selectedPlan)}
+                      className="glass-btn-secondary min-w-[28px] min-h-[28px] inline-flex items-center justify-center p-1.5 text-slate-500 hover:text-red-600 rounded-[11px]"
+                      aria-label={`Delete tariff plan ${selectedPlan.name}`}
                       title="Delete tariff plan"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -3310,7 +3366,7 @@ export function AccountingTariffsView({
                         <th className="text-left px-3 py-2.5 font-medium">Note</th>
                         <th className="text-left px-3 py-2.5 font-medium">Saved by</th>
                         <th className="text-left px-3 py-2.5 font-medium">Markups</th>
-                        <th className="text-right px-4 py-2.5 font-medium"></th>
+                        <th className="text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -3363,11 +3419,18 @@ export function AccountingTariffsView({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const loaded = vPatterns.map(patternToDraft);
-                                  setBaseVersionId(v.id);
-                                  setDraftPatterns(loaded);
-                                  setSelectedDraftKey(loaded[0]?.draftKey ?? '');
-                                  setNotice(`${v.version_name} loaded into the editor. Save as new version to make these prices current.`);
+                                  const applyVersion = () => {
+                                    const loaded = vPatterns.map(patternToDraft);
+                                    setBaseVersionId(v.id);
+                                    setDraftPatterns(loaded);
+                                    setSelectedDraftKey(loaded[0]?.draftKey ?? '');
+                                    setNotice(`${v.version_name} loaded into the editor. Save as new version to make these prices current.`);
+                                  };
+                                  if (tarDirty && canManageTariffs) {
+                                    setPendingDiscardAction(() => applyVersion);
+                                    return;
+                                  }
+                                  applyVersion();
                                 }}
                                 className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
                               >
@@ -3926,6 +3989,7 @@ export function AccountingTariffsView({
           }}
         >
           <form
+            ref={saveTariffDialogRef}
             onSubmit={(e) => {
               e.preventDefault();
               if ((!tarDirty && !isEditingHistoricalVersion) || savingVersion || tarImpactLoading || Boolean(tarImpact?.closedPeriod)) {
@@ -3958,7 +4022,7 @@ export function AccountingTariffsView({
                 aria-label="Close save tariff dialog"
                 disabled={savingVersion}
                 onClick={() => setShowSaveTariffModal(false)}
-                className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
+                className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4084,6 +4148,45 @@ export function AccountingTariffsView({
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDeletePlan !== null}
+        title={confirmDeletePlan ? `Delete tariff plan "${confirmDeletePlan.name}"?` : 'Delete tariff plan?'}
+        description="This permanently removes the tariff plan and all of its rate versions. Calls already locked in closed billing periods keep their billed totals."
+        confirmLabel="Delete plan"
+        variant="danger"
+        busy={deletingPlan}
+        onCancel={() => setConfirmDeletePlan(null)}
+        onConfirm={() => {
+          if (confirmDeletePlan) void handleDeletePlan(confirmDeletePlan);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmRerateOpen}
+        title="Re-rate all open-period calls?"
+        description="This recalculates cost and billed price for every call in open billing periods using the active tariff plans. Locked billing periods are not changed."
+        confirmLabel="Re-rate open calls"
+        variant="danger"
+        busy={rerating}
+        onCancel={() => setConfirmRerateOpen(false)}
+        onConfirm={() => void handleRerate(false)}
+      />
+
+      <ConfirmDialog
+        open={pendingDiscardAction !== null}
+        title="Discard unsaved tariff changes?"
+        description="Switching plans or loading another version will discard your unsaved draft edits."
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        variant="danger"
+        onCancel={() => setPendingDiscardAction(null)}
+        onConfirm={() => {
+          const action = pendingDiscardAction;
+          setPendingDiscardAction(null);
+          action?.();
+        }}
+      />
     </div>
   );
 }

@@ -160,14 +160,28 @@ export function CarrierReconciliationPanel({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const batchesSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      batchesSeqRef.current += 1;
+      previewSeqRef.current += 1;
+      detailSeqRef.current += 1;
+    };
+  }, []);
+
   const loadBatches = useCallback(async (preferId?: number | null) => {
     if (!canView) return;
+    const seq = ++batchesSeqRef.current;
     setLoadingBatches(true);
     try {
       const res = await apiFetch<{ batches: ReconciliationBatch[] }>('/api/v1/accounting/reconciliation');
+      if (!mountedRef.current || seq !== batchesSeqRef.current) return;
       setBatches(res.batches);
       setSelectedBatchId((prev) => {
         if (preferId && res.batches.some((b) => b.id === preferId)) return preferId;
@@ -178,9 +192,12 @@ export function CarrierReconciliationPanel({
         setShowImportForm(true);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== batchesSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load reconciliation batches.');
     } finally {
-      setLoadingBatches(false);
+      if (mountedRef.current && seq === batchesSeqRef.current) {
+        setLoadingBatches(false);
+      }
     }
   }, [canView]);
 
@@ -292,6 +309,7 @@ export function CarrierReconciliationPanel({
 
   async function handleRunReconciliation(e: FormEvent) {
     e.preventDefault();
+    if (importing) return;
     setErrorMsg('');
     setNotice('');
     if (!selectedFile || !preview) {
@@ -352,7 +370,7 @@ export function CarrierReconciliationPanel({
   }
 
   async function handleExportCsv() {
-    if (!detail) return;
+    if (!detail || exporting) return;
     setErrorMsg('');
     setExporting(true);
     try {
@@ -363,25 +381,35 @@ export function CarrierReconciliationPanel({
         `reconciliation-${safeName}.csv`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to export reconciliation CSV.');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to export reconciliation CSV.');
+      }
     } finally {
-      setExporting(false);
+      if (mountedRef.current) {
+        setExporting(false);
+      }
     }
   }
 
   async function handleDeleteBatch(batchId: number) {
+    if (deleting) return;
     setErrorMsg('');
     setNotice('');
     setDeleting(true);
     try {
       await apiFetch(`/api/v1/accounting/reconciliation/${batchId}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteId(null);
       setNotice('Reconciliation batch deleted. Historical SMDR calls and billing periods were unchanged.');
       await loadBatches(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete reconciliation batch.');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to delete reconciliation batch.');
+      }
     } finally {
-      setDeleting(false);
+      if (mountedRef.current) {
+        setDeleting(false);
+      }
     }
   }
 
@@ -765,8 +793,9 @@ export function CarrierReconciliationPanel({
                     </button>
                     <button
                       type="button"
+                      disabled={deleting}
                       onClick={() => setConfirmDeleteId(null)}
-                      className="glass-btn-secondary px-2.5 py-2 min-h-[40px] sm:min-h-0 text-xs rounded-[11px] whitespace-nowrap"
+                      className="glass-btn-secondary px-2.5 py-2 min-h-[40px] sm:min-h-0 text-xs rounded-[11px] whitespace-nowrap disabled:opacity-50"
                     >
                       Cancel
                     </button>

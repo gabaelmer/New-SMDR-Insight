@@ -36,6 +36,15 @@ export function WorkspaceAppearancePopover({
   const [errorMsg, setErrorMsg] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const lastSavedThemeRef = useRef<UiThemeSettings>(uiTheme);
+  const mountedRef = useRef(true);
+  const persistSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!saving) {
@@ -62,6 +71,7 @@ export function WorkspaceAppearancePopover({
   }, [open]);
 
   async function persistTheme(next: UiThemeSettings, announce = false) {
+    const seq = ++persistSeqRef.current;
     const previous = lastSavedThemeRef.current;
     const normalized: UiThemeSettings = { ...next, designStyle: 'glass' };
     saveStoredColorMode(normalized.colorMode);
@@ -90,17 +100,21 @@ export function WorkspaceAppearancePopover({
           }),
         }
       );
+      if (!mountedRef.current || seq !== persistSeqRef.current) return;
       lastSavedThemeRef.current = normalized;
       onThemeChange(res);
       if (announce) {
         setStatusMsg('Saved to workspace.');
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== persistSeqRef.current) return;
       saveStoredColorMode(previous.colorMode);
       onThemeChange(previous);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save appearance settings.');
     } finally {
-      setSaving(false);
+      if (mountedRef.current && seq === persistSeqRef.current) {
+        setSaving(false);
+      }
     }
   }
 

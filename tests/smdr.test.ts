@@ -4,6 +4,7 @@ import { classifyCallLeg, classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from
 import { cleanTelnetAndLineEndings, parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord, SMDR_PROFILES } from '../src/server/smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall } from '../src/server/smdr/rating.ts';
+import { formatTimestamp, setDefaultTimeZone } from '../src/lib/api.ts';
 
 describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
   it('parses all 8 documented MiVB fixed-width lengths accurately without splitting whitespace', () => {
@@ -629,6 +630,36 @@ describe('MiVoice Business SMDR Options Configuration Guidelines', () => {
       expect(typeof rule.requiredVal).toBe('string');
       expect(typeof rule.notes).toBe('string');
     }
+  });
+
+  it('falls back safely when parseSmdrRecord receives an invalid reference Date', () => {
+    const raw = encodeFixedWidthRecord('level2_207', {
+      long_call_flag: ' ',
+      date: '12/05',
+      start_time: '14:22:05',
+      duration: '00:01:00',
+      calling_party: '2001',
+      time_to_answer: '0002',
+      called_party: '2002',
+      completion_status: 'I',
+    });
+    const parsed = parseSmdrRecord(raw, 'level2_207', new Date('invalid-date'), 'Asia/Manila');
+    expect(parsed.ok).toBe(true);
+    expect(parsed.startedAtIso).toMatch(/^\d{4}-12-05T/);
+  });
+
+  it('converts UTC timestamps across midnight accurately per IANA timezone', () => {
+    setDefaultTimeZone('Asia/Manila');
+    // 2026-12-04 23:05:14 UTC is 2026-12-05 07:05:14 in Asia/Manila and 2026-12-04 18:05:14 in America/New_York
+    expect(formatTimestamp('2026-12-04T23:05:14.000Z')).toBe('2026-12-05 07:05:14');
+    expect(formatTimestamp('2026-12-04T23:05:14.000Z', 'UTC')).toBe('2026-12-04 23:05:14');
+    expect(formatTimestamp('2026-12-04T23:05:14.000Z', 'America/New_York')).toBe('2026-12-04 18:05:14');
+    // SQLite datetime('now') string with no suffix is UTC
+    expect(formatTimestamp('2026-12-04 23:05:14', 'Asia/Manila')).toBe('2026-12-05 07:05:14');
+    // Date-only strings stay untouched
+    expect(formatTimestamp('2026-12-05', 'America/New_York')).toBe('2026-12-05');
+    // Demo call from report: 07:05:14 UTC == 15:05:14 Manila
+    expect(formatTimestamp('2026-12-05T07:05:14.000Z', 'Asia/Manila')).toBe('2026-12-05 15:05:14');
   });
 });
 

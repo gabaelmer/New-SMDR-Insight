@@ -1,5 +1,6 @@
 import { Check, Copy, Pause, Play, RefreshCw, Terminal, Upload, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
 
@@ -91,7 +92,11 @@ export function SmdrInspectorView({
   onAlertsChanged?: () => void;
 }) {
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
-  const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>('raw');
+  const [subTab, setSubTab] = useUrlState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>(
+    'tab',
+    'raw',
+    ['raw', 'quarantine', 'stream', 'import', 'map']
+  );
   const [errors, setErrors] = useState<QuarantineError[]>([]);
   const [totalUnresolved, setTotalUnresolved] = useState(0);
   const [rawRecords, setRawRecords] = useState<RawRecord[]>([]);
@@ -592,7 +597,7 @@ export function SmdrInspectorView({
                   const raw = selectedRaw.raw_text;
                   const ruler = buildByteRuler(raw.length);
                   return (
-                    <div className="raw-smdr-block shrink-0">
+                    <div tabIndex={0} role="region" aria-label="Raw SMDR record" className="raw-smdr-block shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]">
                       <div className="text-slate-400 dark:text-slate-500 select-none text-[10px] leading-tight">
                         <div>{ruler.tens}</div>
                         <div>{ruler.ones}</div>
@@ -723,7 +728,7 @@ export function SmdrInspectorView({
                     )}
                   </div>
                   <div className="text-slate-600 dark:text-slate-400">{err.error_message}</div>
-                  <pre className="raw-smdr-block text-amber-700 dark:text-amber-300">{err.raw_text}</pre>
+                  <pre tabIndex={0} role="region" aria-label="Raw SMDR record" className="raw-smdr-block text-amber-700 dark:text-amber-300 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]">{err.raw_text}</pre>
                 </div>
               ))
             )}

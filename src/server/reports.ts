@@ -1341,6 +1341,7 @@ export function buildReportDataset(
     const rawRows = db
       .prepare(
         `SELECT lc.id, lc.pbx_id, lc.started_at, p.name as pbx_name,
+                COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
                 lc.calling_party, lc.called_party, lc.dialed_digits, lc.normalized_number,
                 lc.extension_number, lc.employee_id,
                 COALESCE(emp.full_name, '') as employee_name,
@@ -1348,6 +1349,7 @@ export function buildReportDataset(
                 lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
+         LEFT JOIN sites s ON s.id = lc.site_id
          LEFT JOIN employees emp ON emp.id = lc.employee_id
          WHERE ${whereSql}
          ORDER BY lc.started_at DESC, lc.id DESC
@@ -1356,6 +1358,7 @@ export function buildReportDataset(
       .all(...queryParams) as Array<
       ResolvableCallInput & {
         pbx_name: string;
+        pbx_timezone: string;
         dialed_digits: string | null;
         normalized_number: string | null;
         direction: string;
@@ -1396,8 +1399,17 @@ export function buildReportDataset(
         'VAT',
         'Total incl. VAT',
       ],
-      rows: rows.map((r) => [
-        r.started_at.replace('T', ' ').slice(0, 19),
+      rows: rows.map((r) => {
+        const dt = new Date(r.started_at);
+        const tz = r.pbx_timezone || getControllerTimeZone(r.pbx_id);
+        const formattedTime = Number.isNaN(dt.getTime())
+          ? r.started_at.replace('T', ' ').slice(0, 19)
+          : (() => {
+              const zp = getZonedParts(dt, tz);
+              return `${String(zp.year).padStart(4, '0')}-${String(zp.month).padStart(2, '0')}-${String(zp.day).padStart(2, '0')} ${String(zp.hour).padStart(2, '0')}:${String(zp.minute).padStart(2, '0')}:${String(zp.second).padStart(2, '0')}`;
+            })();
+        return [
+        formattedTime,
         r.pbx_name,
         r.calling_party_display || r.extension_display || r.calling_party,
         r.direction === 'INTERNAL'
@@ -1410,7 +1422,8 @@ export function buildReportDataset(
         formatPhp(r.subscriber_charge_centavos),
         formatPhp(r.tax_centavos),
         formatPhp(r.subscriber_charge_centavos + r.tax_centavos),
-      ]),
+      ];
+      }),
       footer: null,
       reconciliation,
     };

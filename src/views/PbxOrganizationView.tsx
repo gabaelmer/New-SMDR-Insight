@@ -12,6 +12,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { Notice } from '../components/Notice.tsx';
+import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
 
@@ -232,9 +235,18 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   } | null>(null);
   const [copiedProbe, setCopiedProbe] = useState(false);
   const copiedProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
 
   // Organization sub-tab
-  const [orgTab, setOrgTab] = useState<'structure' | 'employees' | 'extensions' | 'numbering' | 'trunks'>('structure');
+  const [orgTab, setOrgTab] = useUrlState<'structure' | 'employees' | 'extensions' | 'numbering' | 'trunks'>(
+    'tab',
+    'structure',
+    ['structure', 'employees', 'extensions', 'numbering', 'trunks']
+  );
+  const [confirmDeleteSite, setConfirmDeleteSite] = useState<{ id: number; name: string } | null>(null);
+  const [confirmUnassignExt, setConfirmUnassignExt] = useState<{ id: number; extNumber: string } | null>(null);
+  const [confirmRerateTrunks, setConfirmRerateTrunks] = useState(false);
 
   // Enterprise profile editor
   const [entName, setEntName] = useState('');
@@ -443,12 +455,14 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function loadAll(preferredPbxId?: number | null) {
+    const seq = ++loadSeqRef.current;
     try {
       const [p, o, t] = await Promise.all([
         apiFetch<NonNullable<typeof pbxData>>('/api/v1/pbx'),
         apiFetch<OrgData>('/api/v1/organization'),
         apiFetch<{ plans: TariffPlanOption[] }>('/api/v1/tariffs'),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setPbxData(p);
       setOrgData(o);
       setTariffPlans(t.plans);
@@ -494,13 +508,17 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         }));
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load topology and organization data');
     }
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     loadAll();
     return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
       if (copiedProbeTimerRef.current) clearTimeout(copiedProbeTimerRef.current);
     };
   }, []);
@@ -531,6 +549,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }, [mode, testHomeArea, testDigitMode, testDialed, pbxData, selectedPbxId]);
 
   async function handleSavePbxInline(pbx: PbxController) {
+    if (savingPbx) return;
     setErrorMsg('');
     setNotice('');
     setSavingPbx(true);
@@ -567,6 +586,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleCreateSiteWithPbx(e: FormEvent) {
     e.preventDefault();
+    if (creatingSitePbx) return;
     setErrorMsg('');
     setNotice('');
     setCreatingSitePbx(true);
@@ -816,6 +836,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveCostCenter(e: FormEvent) {
     e.preventDefault();
+    if (savingCostCenter) return;
     setErrorMsg('');
     setNotice('');
     setSavingCostCenter(true);
@@ -888,7 +909,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveEmployeeEdit(ev: FormEvent) {
     ev.preventDefault();
-    if (editingEmployeeId === null) return;
+    if (editingEmployeeId === null || savingEmployee) return;
     setErrorMsg('');
     setNotice('');
     setSavingEmployee(true);
@@ -1007,7 +1028,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveExtensionEdit(ev: FormEvent) {
     ev.preventDefault();
-    if (editingExtensionId === null) return;
+    if (editingExtensionId === null || savingExtension) return;
     setErrorMsg('');
     setNotice('');
     setSavingExtension(true);
@@ -1068,7 +1089,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleAssignExtension(extId: number, extNumber: string, employeeIdValue: string) {
-    if (!employeeIdValue) return;
+    if (!employeeIdValue || assigningExtId !== null) return;
     setErrorMsg('');
     setNotice('');
     setAssigningExtId(extId);
@@ -1203,6 +1224,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveTrunkGroup(e: FormEvent) {
     e.preventDefault();
+    if (savingTrunkGroup) return;
     setErrorMsg('');
     setNotice('');
     setSavingTrunkGroup(true);
@@ -1291,6 +1313,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveTrunk(e: FormEvent) {
     e.preventDefault();
+    if (savingTrunk) return;
     setErrorMsg('');
     setNotice('');
     setSavingTrunk(true);
@@ -1342,6 +1365,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleRerateOpenCallsForTrunks() {
+    if (reratingCalls) return;
     setErrorMsg('');
     setNotice('');
     setReratingCalls(true);
@@ -1445,6 +1469,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveAccountCode(e: FormEvent) {
     e.preventDefault();
+    if (savingAccountCode) return;
     setErrorMsg('');
     setNotice('');
     setSavingAccountCode(true);
@@ -1762,15 +1787,15 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <Notice variant="success" onDismiss={() => setNotice('')}>
           {notice}
-        </div>
+        </Notice>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {mode === 'organization' && canManageInfra && addSiteFormCard}
@@ -2701,7 +2726,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 {orgData.sites.length > 1 && (
                                   <button
                                     type="button"
-                                    onClick={() => handleDeleteSite(site.id, site.name)}
+                                    onClick={() => setConfirmDeleteSite({ id: site.id, name: site.name })}
                                     className="text-red-600 dark:text-red-400 hover:underline"
                                   >
                                     Remove
@@ -3655,7 +3680,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 {ext.assigned_employee && (
                                   <button
                                     type="button"
-                                    onClick={() => handleUnassignExtension(ext.id, ext.extension_number)}
+                                    onClick={() => setConfirmUnassignExt({ id: ext.id, extNumber: ext.extension_number })}
                                     className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 hover:underline whitespace-nowrap"
                                   >
                                     <UserMinus className="w-3 h-3" />
@@ -3933,7 +3958,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <button
                         type="button"
                         disabled={reratingCalls}
-                        onClick={handleRerateOpenCallsForTrunks}
+                        onClick={() => setConfirmRerateTrunks(true)}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${reratingCalls ? 'animate-spin' : ''}`} />
@@ -4742,6 +4767,48 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDeleteSite !== null}
+        title={confirmDeleteSite ? `Remove site "${confirmDeleteSite.name}"?` : 'Remove site?'}
+        description="This deletes the site record if no PBX controllers or active calls are blocking removal."
+        confirmLabel="Remove site"
+        variant="danger"
+        onCancel={() => setConfirmDeleteSite(null)}
+        onConfirm={() => {
+          const target = confirmDeleteSite;
+          setConfirmDeleteSite(null);
+          if (target) void handleDeleteSite(target.id, target.name);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmUnassignExt !== null}
+        title={confirmUnassignExt ? `Unassign extension ${confirmUnassignExt.extNumber}?` : 'Unassign extension?'}
+        description="The current holder will be removed and archived in the extension assignment history."
+        confirmLabel="Unassign"
+        variant="danger"
+        onCancel={() => setConfirmUnassignExt(null)}
+        onConfirm={() => {
+          const target = confirmUnassignExt;
+          setConfirmUnassignExt(null);
+          if (target) void handleUnassignExtension(target.id, target.extNumber);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmRerateTrunks}
+        title="Sync trunk assignments & re-rate open calls?"
+        description="This updates trunk-group bindings on open-period calls and recalculates their cost and billed price using active tariff plans."
+        confirmLabel="Sync & re-rate"
+        variant="danger"
+        busy={reratingCalls}
+        onCancel={() => setConfirmRerateTrunks(false)}
+        onConfirm={() => {
+          setConfirmRerateTrunks(false);
+          void handleRerateOpenCallsForTrunks();
+        }}
+      />
     </div>
   );
 }

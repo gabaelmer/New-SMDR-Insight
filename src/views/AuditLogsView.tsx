@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { apiDownload, apiFetch, formatTimestamp, getLocalIsoDate } from '../lib/api.ts';
+import { apiDownload, apiFetch, formatTimestamp, getDefaultTimeZone, getLocalIsoDate } from '../lib/api.ts';
 import type { AuditLogActorOption, AuditLogEntry, AuditLogResponse } from '../types/smdr.ts';
 
 interface AuditLogsViewProps {
@@ -456,7 +456,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           <table className="w-full text-xs">
             <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>
-                <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Timestamp (UTC)</th>
+                <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Timestamp ({getDefaultTimeZone()})</th>
                 <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Operator</th>
                 <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Action &amp; Target</th>
                 <th className="text-left px-4 py-2.5 font-medium">Change Details</th>

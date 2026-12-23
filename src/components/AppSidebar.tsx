@@ -94,7 +94,7 @@ export function AppSidebar({
       <nav
         aria-label="Primary navigation"
         className={`flex-1 overflow-y-auto overflow-x-hidden ${
-          isRail ? 'px-2 py-2.5' : 'px-2.5 py-3 space-y-2.5'
+          isRail ? 'px-2 py-2' : 'px-2.5 py-2 space-y-1.5'
         }`}
       >
         {isRail ? (
@@ -159,14 +159,14 @@ export function AppSidebar({
                 : 0;
 
             return (
-              <section key={category.id} aria-labelledby={headerId} className="space-y-1">
+              <section key={category.id} aria-labelledby={headerId} className="space-y-0.5">
                 <button
                   id={headerId}
                   type="button"
                   onClick={() => onToggleCategory(category.id)}
                   aria-expanded={isSectionOpen}
                   aria-controls={panelId}
-                  className={`nav-category-capsule w-full flex items-center justify-center px-8 py-1.5 min-h-[30px] relative cursor-pointer ${
+                  className={`nav-category-capsule w-full flex items-center justify-center px-8 py-1 min-h-[26px] relative cursor-pointer ${
                     hasActiveChild ? 'font-bold' : 'font-semibold'
                   }`}
                 >
@@ -213,7 +213,7 @@ export function AppSidebar({
                             title={item.label}
                             aria-current={active ? 'page' : undefined}
                             className={`group w-full flex items-center gap-2.5 pl-3 pr-2.5 rounded-[11px] text-[13px] leading-[1.25] transition-colors duration-150 whitespace-nowrap relative ${
-                              isMobileDrawer ? 'min-h-[42px] py-2.5' : 'min-h-[37px] py-1.5'
+                              isMobileDrawer ? 'min-h-[42px] py-2.5' : 'min-h-[34px] py-1.5'
                             } ${
                               active
                                 ? 'nav-item-active text-slate-950 dark:text-white font-semibold'

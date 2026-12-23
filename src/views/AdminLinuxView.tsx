@@ -16,6 +16,9 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { Notice } from '../components/Notice.tsx';
+import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { normalizeUiTheme } from '../lib/theme.ts';
@@ -152,7 +155,12 @@ export function AdminLinuxView({
 }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
-  const [subTab, setSubTab] = useState<'users' | 'system' | 'backups' | 'commissioning'>('users');
+  const [subTab, setSubTab] = useUrlState<'users' | 'system' | 'backups' | 'commissioning'>(
+    'tab',
+    'users',
+    ['users', 'system', 'backups', 'commissioning']
+  );
+  const [confirmToggleUser, setConfirmToggleUser] = useState<{ id: number; username: string; active: boolean } | null>(null);
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
@@ -598,8 +606,8 @@ export function AdminLinuxView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-seg overflow-x-auto flex-nowrap max-w-full" role="tablist" aria-label="Administration sections">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+          <div className="glass-seg overflow-x-auto flex-nowrap max-w-full min-w-0" role="tablist" aria-label="Administration sections">
             {(
               [
                 ['users', 'Users & Access'],
@@ -636,15 +644,15 @@ export function AdminLinuxView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <Notice variant="success" onDismiss={() => setNotice('')}>
           {notice}
-        </div>
+        </Notice>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {subTab === 'users' && (
@@ -688,7 +696,7 @@ export function AdminLinuxView({
                           <button
                             type="button"
                             disabled={togglingUserId !== null}
-                            onClick={() => handleToggleUser(u.id, u.username)}
+                            onClick={() => setConfirmToggleUser({ id: u.id, username: u.username, active: Boolean(u.active) })}
                             className={`text-xs font-medium hover:underline disabled:opacity-50 ${
                               u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
                             }`}
@@ -1896,6 +1904,29 @@ export function AdminLinuxView({
           </div>
         );
       })()}
+
+      <ConfirmDialog
+        open={confirmToggleUser !== null}
+        title={
+          confirmToggleUser
+            ? `${confirmToggleUser.active ? 'Disable' : 'Enable'} operator "${confirmToggleUser.username}"?`
+            : 'Update operator status?'
+        }
+        description={
+          confirmToggleUser?.active
+            ? 'Disabling this account immediately prevents sign-in and revokes active access.'
+            : 'Re-enabling this account restores sign-in access with the operator’s existing role.'
+        }
+        confirmLabel={confirmToggleUser?.active ? 'Disable account' : 'Enable account'}
+        variant={confirmToggleUser?.active ? 'danger' : 'primary'}
+        busy={togglingUserId !== null}
+        onCancel={() => setConfirmToggleUser(null)}
+        onConfirm={() => {
+          const target = confirmToggleUser;
+          setConfirmToggleUser(null);
+          if (target) void handleToggleUser(target.id, target.username);
+        }}
+      />
     </div>
   );
 }

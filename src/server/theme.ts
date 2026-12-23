@@ -7,6 +7,7 @@ export type UiAccentHue = 'teal' | 'sky' | 'purple' | 'emerald' | 'wood' | 'burg
 export interface UiThemeSettings {
   designStyle: UiDesignStyle;
   colorMode: UiColorMode;
+  colorModeConfigured?: boolean;
   glassBlurPx: number;
   glassTintPct: number;
   accentHue: UiAccentHue;
@@ -62,6 +63,7 @@ export function getUiThemeSettings(): UiThemeSettings {
   return {
     designStyle,
     colorMode,
+    colorModeConfigured: map.has('ui_color_mode'),
     glassBlurPx,
     glassTintPct,
     accentHue,

@@ -5,6 +5,7 @@ import { getEnterpriseDefaultTimeZone, getZonedParts } from './timezone.ts';
 export const SIMULATOR_PORT = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
 
 const clients = new Set<net.Socket>();
+const fragmentTimers = new Set<NodeJS.Timeout>();
 let server: net.Server | null = null;
 let sequenceCounter = 100;
 
@@ -215,6 +216,8 @@ export function startSmdrSimulator(): Promise<number> {
 }
 
 export function stopSmdrSimulator(): void {
+  for (const timer of fragmentTimers) clearTimeout(timer);
+  fragmentTimers.clear();
   for (const s of clients) s.destroy();
   clients.clear();
   if (server) {
@@ -236,9 +239,11 @@ export function emitSimulatedBurst(fragmented = false): { sentCount: number; act
         // Deliberately split across arbitrary byte boundaries to test TCP stream reassembly
         const mid = Math.floor(payload.length / 2);
         socket.write(payload.slice(0, mid));
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+          fragmentTimers.delete(timer);
           if (!socket.destroyed) socket.write(payload.slice(mid));
         }, 45);
+        fragmentTimers.add(timer);
       } else {
         socket.write(payload);
       }

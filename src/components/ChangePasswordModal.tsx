@@ -1,5 +1,6 @@
 import { CheckCircle2, Eye, EyeOff, KeyRound, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
 
@@ -33,6 +34,15 @@ export function ChangePasswordModal({
   const savingRef = useRef(saving);
   savingRef.current = saving;
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocus({
+    open,
+    containerRef: dialogRef,
+    onClose: () => onCloseRef.current(),
+    disableEscape: saving,
+  });
+
   useEffect(() => {
     if (!open) return;
     setCurrentPassword('');
@@ -45,14 +55,6 @@ export function ChangePasswordModal({
     setErrorMsg('');
     setSuccessMsg('');
     setEnvNotice('');
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !savingRef.current) {
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
   }, [open]);
 
   if (!open) return null;
@@ -118,7 +120,7 @@ export function ChangePasswordModal({
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="glass-panel rounded-[20px] w-full max-w-md p-5 space-y-4 ui-card-enter">
+      <div ref={dialogRef} className="glass-panel rounded-[20px] w-full max-w-md p-5 space-y-4 ui-card-enter">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-[10px] bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
@@ -138,14 +140,14 @@ export function ChangePasswordModal({
             disabled={saving}
             onClick={onClose}
             aria-label="Close change password dialog"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-white/10 transition-colors disabled:opacity-50"
+            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-white/10 transition-colors disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {errorMsg && (
-          <div className="px-3.5 py-2.5 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
+          <div role="alert" className="px-3.5 py-2.5 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
             {errorMsg}
           </div>
         )}

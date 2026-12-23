@@ -29,7 +29,8 @@ import {
   TagUnknownTrunkModal,
   type OrgRefData,
 } from '../components/UnknownTaggingModals.tsx';
-import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { Notice } from '../components/Notice.tsx';
+import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp, getDefaultTimeZone, getLocalIsoDate } from '../lib/api.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { getAccentHex } from '../lib/theme.ts';
 import type {
@@ -280,6 +281,7 @@ export function CallRecordsView({
   const [zeroPage, setZeroPage] = useState(1);
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const [mobileSummaryExpanded, setMobileSummaryExpanded] = useState(false);
   const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
@@ -810,7 +812,7 @@ export function CallRecordsView({
       'Total With Tax PHP',
     ];
     const rows = calls.map((c) => [
-      formatTimestamp(c.started_at),
+      formatTimestamp(c.started_at, c.pbx_timezone),
       c.pbx_name,
       c.extension_display || c.employee_name || c.site_name,
       c.calling_party_display || c.calling_party,
@@ -832,6 +834,47 @@ export function CallRecordsView({
     return { header, rows };
   }
 
+  function buildActiveCallsFilterQuery() {
+    const qs = new URLSearchParams({
+      direction,
+      destinationType: destType,
+      billingStatus,
+      outcome,
+      sortBy,
+      sortDir,
+    });
+    if (overrideSiteId) {
+      qs.set('siteId', String(overrideSiteId));
+    } else if (siteFilter !== 'all') {
+      qs.set('siteId', siteFilter);
+    }
+    if (departmentId !== null) qs.set('departmentId', String(departmentId));
+    if (billingPeriodId !== null) qs.set('billingPeriodId', String(billingPeriodId));
+    if (trunkKey) qs.set('trunkKey', trunkKey);
+    if (debouncedSearch.trim()) {
+      qs.set('search', debouncedSearch.trim());
+      qs.set('searchField', searchField);
+      qs.set('searchOp', searchOp);
+    }
+    if (startDate) qs.set('startDate', startDate);
+    if (endDate) qs.set('endDate', endDate);
+    if (minDur.trim() !== '' && /^\d+$/.test(minDur.trim())) qs.set('minDur', minDur.trim());
+    const minBaseC = phpInputToCentavos(minBaseCostPhp);
+    const maxBaseC = phpInputToCentavos(maxBaseCostPhp);
+    const minSubC = phpInputToCentavos(minSubtotalPhp);
+    const maxSubC = phpInputToCentavos(maxSubtotalPhp);
+    const minTotC = phpInputToCentavos(minTotalWithTaxPhp);
+    const maxTotC = phpInputToCentavos(maxTotalWithTaxPhp);
+    if (minBaseC !== null) qs.set('minBaseCost', minBaseC);
+    if (maxBaseC !== null) qs.set('maxBaseCost', maxBaseC);
+    if (minSubC !== null) qs.set('minSubtotal', minSubC);
+    if (maxSubC !== null) qs.set('maxSubtotal', maxSubC);
+    if (minTotC !== null) qs.set('minTotalWithTax', minTotC);
+    if (maxTotC !== null) qs.set('maxTotalWithTax', maxTotC);
+    if (afterHoursOnly) qs.set('afterHours', '1');
+    return qs;
+  }
+
   function handleDownloadCsv() {
     const { header, rows } = buildExportRows();
     const csv = [header, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
@@ -844,6 +887,23 @@ export function CallRecordsView({
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function handleDownloadAllFilteredCsv() {
+    if (exportingAll || total === 0) return;
+    setExportingAll(true);
+    setErrorMsg('');
+    try {
+      const qs = buildActiveCallsFilterQuery();
+      await apiDownload(`/api/v1/calls/export?${qs}`, `smdr-calls-${getLocalIsoDate()}.csv`);
+      setCopyNotice(`Exported all ${total.toLocaleString()} filtered call record(s) to CSV.`);
+      if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
+      copyNoticeTimerRef.current = setTimeout(() => setCopyNotice(''), 3000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to export filtered calls');
+    } finally {
+      setExportingAll(false);
+    }
   }
 
   async function handleCopyFormat(fmt: 'csv' | 'tsv' | 'json') {
@@ -926,8 +986,8 @@ export function CallRecordsView({
             Correlated calls, extension directory exceptions, zero-usage inventory audit, and independent finance charge filtering.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-seg" role="tablist" aria-label="Call Records views">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+          <div className="glass-seg max-w-full overflow-x-auto flex-nowrap" role="tablist" aria-label="Call Records views">
             {(
               [
                 ['calls', 'All Calls'],
@@ -1025,7 +1085,7 @@ export function CallRecordsView({
       {viewMode === 'calls' && exportOpen && (
         <div className="glass-panel p-3.5 flex flex-wrap items-center justify-between gap-3 ui-notice-enter">
           <div className="text-xs text-slate-700 dark:text-slate-300">
-            Export {calls.length} visible row(s) on page {page}:
+            Export {calls.length} visible row(s) on page {page}, or all {total.toLocaleString()} filtered calls:
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1055,25 +1115,38 @@ export function CallRecordsView({
             <button
               type="button"
               onClick={handleDownloadCsv}
-              className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Download CSV</span>
+              <span>This page CSV</span>
+            </button>
+            <button
+              type="button"
+              disabled={exportingAll || total === 0}
+              onClick={() => void handleDownloadAllFilteredCsv()}
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap disabled:opacity-60"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {exportingAll
+                  ? 'Exporting...'
+                  : `Download all ${total.toLocaleString()} filtered calls`}
+              </span>
             </button>
           </div>
         </div>
       )}
 
       {copyNotice && (
-        <div className="glass-notice px-4 py-2 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <Notice variant="success" onDismiss={() => setCopyNotice('')}>
           {copyNotice}
-        </div>
+        </Notice>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {viewMode === 'calls' && (() => {
@@ -1666,7 +1739,7 @@ export function CallRecordsView({
                         className="w-full text-left px-3.5 py-3 hover:bg-white/45 dark:hover:bg-white/5 transition-colors space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                          <span>{formatTimestamp(c.started_at)}</span>
+                          <span>{formatTimestamp(c.started_at, c.pbx_timezone)}</span>
                           <span className="font-sans font-medium text-slate-700 dark:text-slate-300">
                             {c.direction} · {c.outcome}
                           </span>
@@ -1678,15 +1751,21 @@ export function CallRecordsView({
                           <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400 truncate">
                             {formatDuration(c.total_duration_sec)} · {c.pbx_name}
                           </span>
-                          <span
-                            className={`font-mono font-semibold tabular-nums shrink-0 ${
-                              totalMoney.isNegative
-                                ? 'text-rose-700 dark:text-rose-400'
-                                : 'text-slate-900 dark:text-slate-100'
-                            }`}
-                          >
-                            {totalMoney.text}
-                          </span>
+                          {c.billing_status === 'UNRATED' ? (
+                            <span className="font-sans font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                              Unrated
+                            </span>
+                          ) : (
+                            <span
+                              className={`font-mono font-semibold tabular-nums shrink-0 ${
+                                totalMoney.isNegative
+                                  ? 'text-rose-700 dark:text-rose-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {totalMoney.text}
+                            </span>
+                          )}
                         </div>
                       </button>
                     );
@@ -1699,7 +1778,7 @@ export function CallRecordsView({
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0 z-10 backdrop-blur-md">
                     <tr>
-                      <th className={`text-left ${cellPad}`}>{renderSortHeader('Started', 'started_at')}</th>
+                      <th className={`text-left ${cellPad}`}>{renderSortHeader(`Started (${getDefaultTimeZone()})`, 'started_at')}</th>
                       <th className={`text-left ${cellPad} font-medium`}>Controller / Owner</th>
                       <th className={`text-left ${cellPad} font-medium`}>Calling → Called</th>
                       {visibleColumns.destination && (
@@ -1761,7 +1840,7 @@ export function CallRecordsView({
                             className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-primary)]"
                           >
                             <td className={`${cellPad} font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300`}>
-                              {formatTimestamp(c.started_at)}
+                              {formatTimestamp(c.started_at, c.pbx_timezone)}
                             </td>
                             <td className={`${cellPad} max-w-[200px]`}>
                               <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
@@ -1835,18 +1914,26 @@ export function CallRecordsView({
                               </td>
                             )}
                             <td className={`${cellPad} text-right font-mono tabular-nums`}>
-                              <div
-                                className={`font-semibold ${
-                                  totalMoney.isNegative
-                                    ? 'text-rose-700 dark:text-rose-400'
-                                    : 'text-slate-900 dark:text-slate-100'
-                                }`}
-                              >
-                                {totalMoney.text}
-                              </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                VAT {formatPhp(c.tax_centavos)}
-                              </div>
+                              {c.billing_status === 'UNRATED' ? (
+                                <div className="font-sans font-semibold text-amber-700 dark:text-amber-300">
+                                  Unrated
+                                </div>
+                              ) : (
+                                <>
+                                  <div
+                                    className={`font-semibold ${
+                                      totalMoney.isNegative
+                                        ? 'text-rose-700 dark:text-rose-400'
+                                        : 'text-slate-900 dark:text-slate-100'
+                                    }`}
+                                  >
+                                    {totalMoney.text}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    VAT {formatPhp(c.tax_centavos)}
+                                  </div>
+                                </>
+                              )}
                             </td>
                           </tr>
                         );

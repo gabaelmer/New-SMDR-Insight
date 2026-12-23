@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, SparklineMetricTile, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { EChartPanel, escapeHtml, getChartTokens, hexToRgba } from '../components/EChartPanel.tsx';
+import { Notice } from '../components/Notice.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp, getLocalIsoDate } from '../lib/api.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -243,14 +244,17 @@ export function DashboardView({
   const [simRunning, setSimRunning] = useState(false);
   const [simNotice, setSimNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string>('');
   const loadSeqRef = useRef(0);
   const simMenuRef = useRef<HTMLDivElement | null>(null);
 
   const loadDashboard = useCallback(
     async (silent = false) => {
       const seq = ++loadSeqRef.current;
-      if (!silent) setLoading(true);
-      setErrorMsg('');
+      if (!silent) {
+        setLoading(true);
+        setErrorMsg('');
+      }
       try {
         const qs = new URLSearchParams();
         if (siteFilter !== 'all') qs.set('siteId', siteFilter);
@@ -261,6 +265,11 @@ export function DashboardView({
         const res = await apiFetch<DashboardData>(`/api/v1/dashboard/summary${query}`);
         if (seq !== loadSeqRef.current) return;
         setData(res);
+        setErrorMsg('');
+        const now = new Date();
+        setLastUpdatedAt(
+          `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+        );
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load dashboard summary');
@@ -279,10 +288,36 @@ export function DashboardView({
 
   useEffect(() => {
     if (!livePolling) return;
-    const timer = window.setInterval(() => {
-      loadDashboard(true);
-    }, 5000);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || document.hidden) return;
+      timerId = window.setTimeout(async () => {
+        if (cancelled || document.hidden) return;
+        await loadDashboard(true);
+        scheduleNext();
+      }, 5000);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+      } else {
+        void loadDashboard(true).finally(() => scheduleNext());
+      }
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [livePolling, loadDashboard]);
 
   useEffect(() => {
@@ -903,11 +938,12 @@ export function DashboardView({
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Call Accounting Overview</h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Correlated SMDR activity, subscriber chargeback, and controller collection across Mitel MiVoice Business
+            {lastUpdatedAt ? ` · Last updated ${lastUpdatedAt}` : ''}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-seg" role="group" aria-label="Dashboard date window">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+          <div className="glass-seg max-w-full overflow-x-auto flex-nowrap min-w-0" role="group" aria-label="Dashboard date window">
             {(
               [
                 ['all', 'All Time'],
@@ -1007,15 +1043,15 @@ export function DashboardView({
       </div>
 
       {simNotice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <Notice variant="success" onDismiss={() => setSimNotice('')}>
           {simNotice}
-        </div>
+        </Notice>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {/* ROW 1: Hero Trend Chart + Twin Interactive Donuts */}
@@ -1064,7 +1100,7 @@ export function DashboardView({
                     title={lowSampleHint}
                     className="text-xs font-medium text-slate-500 dark:text-slate-400"
                   >
-                    n/a (low sample)
+                    Not enough data to compare
                   </span>
                 )}
               </div>

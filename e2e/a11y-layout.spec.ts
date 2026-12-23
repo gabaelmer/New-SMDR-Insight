@@ -50,12 +50,15 @@ test.describe('Accessibility & Responsive Layout (axe-core)', () => {
       { path: '/', label: 'Dashboard' },
       { path: '/calls', label: 'Call Records' },
       { path: '/accounting', label: 'Call Accounting' },
+      { path: '/tariffs', label: 'Tariffs' },
       { path: '/reports', label: 'Reports' },
       { path: '/alerts', label: 'Alerts' },
       { path: '/pbx', label: 'PBX Systems' },
       { path: '/organization', label: 'Organization' },
+      { path: '/inspector', label: 'SMDR Inspector' },
       { path: '/audit', label: 'Audit Logs' },
       { path: '/admin', label: 'Admin' },
+      { path: '/help', label: 'Help' },
     ];
 
     for (const route of routes) {
@@ -74,11 +77,12 @@ test.describe('Accessibility & Responsive Layout (axe-core)', () => {
       expect(unlabeledCharts, `Unlabeled chart on ${route.label}`).toBe(0);
     }
 
-    // Check Alerts → Delivery tab specifically
+    // Check Alerts → Alert Feed delivery settings and Delivery Log & Retries tab
     await page.goto('/alerts');
     await waitForChartsAndSettle(page);
-    await page.getByRole('tab', { name: 'Delivery' }).click();
     await page.getByText('SMTP Email Delivery').waitFor({ state: 'visible' });
+    await page.getByRole('tab', { name: /Delivery Log & Retries/i }).click();
+    await page.getByText('Delivery History').waitFor({ state: 'visible' });
     await expectNoHorizontalOverflow(page, `${testInfo.project.name}:Alerts Delivery`);
     await expectNoCriticalA11yViolations(page, `${testInfo.project.name}:Alerts Delivery`);
 

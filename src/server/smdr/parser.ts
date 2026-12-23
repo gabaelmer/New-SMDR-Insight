@@ -353,9 +353,8 @@ export function parseSmdrRecord(
   }
 
   // Special records: Time Change & Clock Malfunction
-  const safeReceivedIso = Number.isNaN(receivedAt.getTime())
-    ? new Date().toISOString()
-    : receivedAt.toISOString();
+  const safeReceivedAt = Number.isNaN(receivedAt.getTime()) ? new Date() : receivedAt;
+  const safeReceivedIso = safeReceivedAt.toISOString();
   if (rawLine.startsWith('*') && /TIME\s*CHANGE/i.test(rawLine)) {
     return {
       ok: true,
@@ -415,7 +414,7 @@ export function parseSmdrRecord(
     });
   }
 
-  const dtParsed = parseDateAndTime(fieldMap.date ?? '', fieldMap.start_time ?? '', receivedAt, timeZone);
+  const dtParsed = parseDateAndTime(fieldMap.date ?? '', fieldMap.start_time ?? '', safeReceivedAt, timeZone);
   if (!dtParsed) {
     return {
       ok: false,

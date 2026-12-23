@@ -10,8 +10,10 @@ import {
   type AuthTransitionDirection,
   type ScreenRectSnapshot,
 } from './components/login/LoginDashboardTransition.tsx';
+import { ConfirmDialog } from './components/ConfirmDialog.tsx';
+import { useDialogFocus } from './hooks/useDialogFocus.ts';
 import { useReducedMotion } from './hooks/useReducedMotion.ts';
-import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
+import { apiFetch, setAuthToken, setDefaultTimeZone, setUnauthorizedHandler } from './lib/api.ts';
 import {
   findCategoryForModule,
   getModuleFromPath,
@@ -164,17 +166,40 @@ function readInitialRoute(): { tab: NavModuleId; notFound: boolean; siteId: stri
   return { tab: matched, notFound: false, siteId, callPreset };
 }
 
-function buildRouteUrl(moduleId: NavModuleId, siteFilter: string, callPreset: CallFilterPreset | null): string {
+const SITE_SCOPED_MODULES = new Set<NavModuleId>(['dashboard', 'calls', 'reports', 'alerts']);
+
+function buildRouteUrl(
+  moduleId: NavModuleId,
+  siteFilter: string,
+  callPreset: CallFilterPreset | null,
+  preserveCurrentParams = false
+): string {
   const path = getPathForModule(moduleId);
-  const params = new URLSearchParams();
+  const params =
+    preserveCurrentParams && typeof window !== 'undefined' && getModuleFromPath(window.location.pathname) === moduleId
+      ? new URLSearchParams(window.location.search)
+      : new URLSearchParams();
   if (siteFilter && siteFilter !== 'all') {
     params.set('siteId', siteFilter);
+  } else {
+    params.delete('siteId');
   }
-  if (moduleId === 'calls' && callPreset) {
-    if (callPreset.direction) params.set('direction', callPreset.direction);
-    if (callPreset.startDate) params.set('startDate', callPreset.startDate);
-    if (callPreset.endDate) params.set('endDate', callPreset.endDate);
-    if (callPreset.search) params.set('search', callPreset.search);
+  if (moduleId === 'calls') {
+    if (callPreset) {
+      if (callPreset.direction) params.set('direction', callPreset.direction);
+      else params.delete('direction');
+      if (callPreset.startDate) params.set('startDate', callPreset.startDate);
+      else params.delete('startDate');
+      if (callPreset.endDate) params.set('endDate', callPreset.endDate);
+      else params.delete('endDate');
+      if (callPreset.search) params.set('search', callPreset.search);
+      else params.delete('search');
+    } else if (!preserveCurrentParams) {
+      params.delete('direction');
+      params.delete('startDate');
+      params.delete('endDate');
+      params.delete('search');
+    }
   }
   const qs = params.toString();
   return qs ? `${path}?${qs}` : path;
@@ -201,6 +226,7 @@ export default function App() {
     pbxHomeAreaCode?: string;
     pbxIpAddress?: string;
     pbxSmdrPort?: number;
+    timeZone?: string;
     areaCodes?: Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
     uiTheme?: UiThemeSettings;
   } | null>(null);
@@ -226,6 +252,8 @@ export default function App() {
   );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [tariffDirty, setTariffDirty] = useState(false);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
   const [uiTheme, setUiTheme] = useState<UiThemeSettings>(FALLBACK_UI_THEME);
   const [authTransition, setAuthTransition] = useState<{
     direction: AuthTransitionDirection;
@@ -234,6 +262,11 @@ export default function App() {
   const prevActiveTabRef = useRef<NavModuleId>(activeTab);
   const lastLoginScreenRectRef = useRef<ScreenRectSnapshot | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  const sitesSeqRef = useRef(0);
+  const alertsCountSeqRef = useRef(0);
+  const tariffDirtyRef = useRef(false);
+  tariffDirtyRef.current = tariffDirty;
   const reducedMotion = useReducedMotion();
 
   useEffect(() => {
@@ -246,6 +279,8 @@ export default function App() {
       setSimulatorPreset(null);
       setMobileNavOpen(false);
       setChangePasswordOpen(false);
+      setTariffDirty(false);
+      setPendingLeaveAction(null);
       setActiveTab('dashboard');
       try {
         window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
@@ -268,6 +303,21 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       const next = readInitialRoute();
+      if (tariffDirtyRef.current && next.tab !== 'tariffs') {
+        // Restore current tariffs URL until user confirms discarding edits
+        const currentTariffsUrl = buildRouteUrl('tariffs', siteFilter, null, true);
+        window.history.pushState(null, '', currentTariffsUrl);
+        setPendingLeaveAction(() => () => {
+          setTariffDirty(false);
+          setRouteNotFound(next.notFound);
+          setActiveTab(next.tab);
+          setSiteFilter(next.siteId !== null ? next.siteId : 'all');
+          setCallFilterPreset(next.callPreset);
+          const destUrl = buildRouteUrl(next.tab, next.siteId !== null ? next.siteId : 'all', next.callPreset);
+          window.history.pushState(null, '', destUrl);
+        });
+        return;
+      }
       setRouteNotFound(next.notFound);
       setActiveTab(next.tab);
       if (next.siteId !== null) {
@@ -279,7 +329,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [siteFilter]);
 
   useEffect(() => {
     if (prevActiveTabRef.current !== activeTab) {
@@ -311,16 +361,11 @@ export default function App() {
     }
   }, [expandedCategories]);
 
-  useEffect(() => {
-    if (!mobileNavOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMobileNavOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileNavOpen]);
+  useDialogFocus({
+    open: mobileNavOpen,
+    containerRef: mobileDrawerRef,
+    onClose: () => setMobileNavOpen(false),
+  });
 
   function updateThemeState(next: unknown) {
     setUiTheme((prev) => {
@@ -349,14 +394,21 @@ export default function App() {
       pbxHomeAreaCode?: string;
       pbxIpAddress?: string;
       pbxSmdrPort?: number;
+      timeZone?: string;
       areaCodes?: Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
       uiTheme?: UiThemeSettings;
     }>('/api/v1/auth/status')
       .then((res) => {
+        if (res.timeZone) {
+          setDefaultTimeZone(res.timeZone);
+        }
         setAuthStatus(res);
         if (res.uiTheme) {
           const preferredColor =
-            readStoredColorMode() ?? res.uiTheme.colorMode ?? getPreferredInitialColorMode();
+            readStoredColorMode() ??
+            (res.uiTheme.colorModeConfigured
+              ? res.uiTheme.colorMode
+              : getPreferredInitialColorMode());
           setUiTheme((prev) =>
             normalizeUiTheme(
               { ...res.uiTheme, colorMode: preferredColor },
@@ -372,8 +424,11 @@ export default function App() {
     let cancelled = false;
     Promise.all([
       refreshAuthStatus(),
-      apiFetch<{ user: SessionUser }>('/api/v1/auth/me')
+      apiFetch<{ user: SessionUser; timeZone?: string }>('/api/v1/auth/me')
         .then((res) => {
+          if (res?.timeZone) {
+            setDefaultTimeZone(res.timeZone);
+          }
           if (!cancelled && res?.user) {
             setUser(res.user);
           }
@@ -400,7 +455,7 @@ export default function App() {
       // Ignore storage access errors
     }
     if (!routeNotFound) {
-      const desiredUrl = buildRouteUrl(activeTab, siteFilter, callFilterPreset);
+      const desiredUrl = buildRouteUrl(activeTab, siteFilter, callFilterPreset, true);
       const currentUrl = `${window.location.pathname}${window.location.search}`;
       if (desiredUrl !== currentUrl) {
         window.history.replaceState(null, '', desiredUrl);
@@ -410,8 +465,10 @@ export default function App() {
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
+    const seq = ++sitesSeqRef.current;
     return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/sites')
       .then((res) => {
+        if (seq !== sitesSeqRef.current) return;
         setSites(res.sites);
         setSiteFilter((prev) =>
           prev === 'all' || res.sites.some((s) => String(s.id) === prev) ? prev : 'all'
@@ -422,9 +479,13 @@ export default function App() {
 
   const refreshOpenAlerts = useCallback(() => {
     if (!user) return Promise.resolve();
+    const seq = ++alertsCountSeqRef.current;
     const q = siteFilter !== 'all' ? `?siteId=${encodeURIComponent(siteFilter)}` : '';
-    return apiFetch<{ openAlerts?: number }>(`/api/v1/dashboard/summary${q}`)
-      .then((res) => setOpenAlertsCount(res.openAlerts ?? 0))
+    return apiFetch<{ openAlerts?: number }>(`/api/v1/alerts/open-count${q}`)
+      .then((res) => {
+        if (seq !== alertsCountSeqRef.current) return;
+        setOpenAlertsCount(res.openAlerts ?? 0);
+      })
       .catch(() => {});
   }, [user, siteFilter]);
 
@@ -440,10 +501,13 @@ export default function App() {
     refreshOpenAlerts();
   }, [refreshOpenAlerts, activeTab]);
 
-  function navigateToModule(target: NavModuleId, preset?: CallFilterPreset) {
+  function performNavigateToModule(target: NavModuleId, preset?: CallFilterPreset) {
     const nextPreset = target === 'calls' ? preset ?? null : null;
     if (target === 'calls') {
       setCallFilterPreset(nextPreset);
+    }
+    if (target !== 'tariffs') {
+      setTariffDirty(false);
     }
     setRouteNotFound(false);
     setActiveTab(target);
@@ -453,35 +517,24 @@ export default function App() {
     }
   }
 
-  async function toggleColorMode() {
-    const current = uiTheme ?? FALLBACK_UI_THEME;
-    const nextColorMode: UiThemeSettings['colorMode'] = current.colorMode === 'dark' ? 'light' : 'dark';
-    const optimistic: UiThemeSettings = { ...current, colorMode: nextColorMode };
-    saveStoredColorMode(nextColorMode);
-    updateThemeState(optimistic);
-
-    const canPersistTheme =
-      user?.role === 'Super Administrator' || user?.role === 'System Administrator';
-    if (canPersistTheme) {
-      try {
-        const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>('/api/v1/system/theme', {
-          method: 'PUT',
-          body: JSON.stringify({
-            designStyle: 'glass',
-            colorMode: nextColorMode,
-            glassBlurPx: optimistic.glassBlurPx,
-            glassTintPct: optimistic.glassTintPct,
-            accentHue: optimistic.accentHue,
-          }),
-        });
-        updateThemeState(res);
-      } catch {
-        updateThemeState(current);
-      }
+  function navigateToModule(target: NavModuleId, preset?: CallFilterPreset) {
+    if (activeTab === 'tariffs' && target !== 'tariffs' && tariffDirty) {
+      setPendingLeaveAction(() => () => performNavigateToModule(target, preset));
+      return;
     }
+    performNavigateToModule(target, preset);
   }
 
-  function handleSignOut() {
+  function toggleColorMode() {
+    const current = uiTheme ?? FALLBACK_UI_THEME;
+    const nextColorMode: UiThemeSettings['colorMode'] = current.colorMode === 'dark' ? 'light' : 'dark';
+    const nextTheme: UiThemeSettings = { ...current, colorMode: nextColorMode };
+    // Personal preference only (persisted in localStorage); org-wide default is set in Appearance / Admin
+    saveStoredColorMode(nextColorMode);
+    updateThemeState(nextTheme);
+  }
+
+  function performSignOut() {
     // Clear sensitive session/UI state immediately before revealing reverse transition & login screen
     setAuthToken(null);
     setSessionNotice('');
@@ -493,6 +546,8 @@ export default function App() {
     setOpenAlertsCount(0);
     setMobileNavOpen(false);
     setChangePasswordOpen(false);
+    setTariffDirty(false);
+    setPendingLeaveAction(null);
     try {
       window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
       window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
@@ -507,6 +562,14 @@ export default function App() {
     void apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {
       // Cookie cleared client-side on timeout or offline error
     });
+  }
+
+  function handleSignOut() {
+    if (activeTab === 'tariffs' && tariffDirty) {
+      setPendingLeaveAction(() => () => performSignOut());
+      return;
+    }
+    performSignOut();
   }
 
   const handleTransitionComplete = useCallback(() => {
@@ -612,7 +675,10 @@ export default function App() {
               className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs ui-backdrop-enter"
               onClick={() => setMobileNavOpen(false)}
             />
-            <aside className="relative z-10 w-[272px] max-w-[85vw] glass-sidebar rounded-r-[22px] flex flex-col h-full ui-drawer-left-enter overflow-hidden">
+            <aside
+              ref={mobileDrawerRef}
+              className="relative z-10 w-[272px] max-w-[85vw] glass-sidebar rounded-r-[22px] flex flex-col h-full ui-drawer-left-enter overflow-hidden"
+            >
               <AppSidebar
                 isMobileDrawer={true}
                 collapsed={false}
@@ -676,19 +742,33 @@ export default function App() {
             <span aria-hidden="true" className="hidden sm:inline text-slate-400 dark:text-slate-500">
               /
             </span>
-            <span className="truncate font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap text-sm sm:text-xs">
+            <span className="hidden sm:inline truncate font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap text-xs">
               {routeNotFound ? 'Page not found' : activeNav.label}
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <select
-              value={siteFilter}
+              value={SITE_SCOPED_MODULES.has(activeTab) ? siteFilter : 'all'}
               onChange={(e) => setSiteFilter(e.target.value)}
-              aria-label="Global site filter"
-              className="glass-input px-3 py-1.5 text-xs rounded-[11px] font-medium max-w-[130px] sm:max-w-[200px] truncate"
+              disabled={!SITE_SCOPED_MODULES.has(activeTab)}
+              aria-label={
+                SITE_SCOPED_MODULES.has(activeTab)
+                  ? 'Global site filter'
+                  : 'Global site filter (disabled on this screen — showing all sites)'
+              }
+              title={
+                SITE_SCOPED_MODULES.has(activeTab)
+                  ? 'Filter data by site'
+                  : 'This view always shows all sites'
+              }
+              className={`glass-input px-3 py-1.5 text-xs rounded-[11px] font-medium max-w-[130px] sm:max-w-[200px] truncate ${
+                SITE_SCOPED_MODULES.has(activeTab) ? '' : 'opacity-60 cursor-not-allowed'
+              }`}
             >
-              <option value="all">All Sites</option>
+              <option value="all">
+                {SITE_SCOPED_MODULES.has(activeTab) ? 'All Sites' : 'All sites (fixed)'}
+              </option>
               {sites.map((s) => (
                 <option key={s.id} value={String(s.id)}>
                   {s.name}
@@ -803,6 +883,7 @@ export default function App() {
                   userRole={user.role}
                   simulatorPreset={simulatorPreset}
                   onClearSimulatorPreset={() => setSimulatorPreset(null)}
+                  onDirtyChange={setTariffDirty}
                 />
               )}
               {activeTab === 'pbx' && (
@@ -874,6 +955,20 @@ export default function App() {
           onClose={() => setChangePasswordOpen(false)}
           onPasswordChanged={(updatedUser) => {
             setUser(updatedUser);
+          }}
+        />
+        <ConfirmDialog
+          open={pendingLeaveAction !== null}
+          title="Discard unsaved tariff changes?"
+          description="You have unsaved edits in the Tariff & Rate Plan editor. Leaving now will discard them."
+          confirmLabel="Discard changes"
+          cancelLabel="Keep editing"
+          variant="danger"
+          onCancel={() => setPendingLeaveAction(null)}
+          onConfirm={() => {
+            const action = pendingLeaveAction;
+            setPendingLeaveAction(null);
+            action?.();
           }}
         />
         </motion.div>

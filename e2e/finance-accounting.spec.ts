@@ -146,15 +146,15 @@ test.describe('Finance, Call Accounting & Delivery Workflows', () => {
     await page.getByRole('button', { name: `Run schedule ${uniqueName} now` }).click();
     await expect(page.getByText(/saved to Export Archive only/i).first()).toBeVisible();
 
-    // Navigate to Alerts → Delivery and verify secrets are never leaked & RBAC controls render
+    // Navigate to Alerts and verify delivery settings live on Alert Feed while history is on Delivery Log & Retries
     await page.goto('/alerts');
     await waitForChartsAndSettle(page);
-    await page.getByRole('tab', { name: 'Delivery' }).click();
     await expect(page.getByText('SMTP Email Delivery')).toBeVisible();
     await expect(page.getByText('Webhook Delivery')).toBeVisible();
     await expect(page.getByText('Alert Routing & Cooldown')).toBeVisible();
-    await expect(page.getByText('Delivery History')).toBeVisible();
     await expect(page.getByRole('button', { name: /save delivery settings/i })).toBeVisible();
+    await page.getByRole('tab', { name: /Delivery Log & Retries/i }).click();
+    await expect(page.getByText('Delivery History')).toBeVisible();
   });
 
   test('Carrier Reconciliation supports CSV upload, mapping preview, variance summary, export, and passes axe-core', async ({

@@ -268,7 +268,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
             </h2>
             {data && (
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                {data.call.direction} · {data.call.destination_type} · {formatTimestamp(data.call.started_at)} · {data.call.pbx_name}
+                {data.call.direction} · {data.call.destination_type} · {formatTimestamp(data.call.started_at, data.call.pbx_timezone)} · {data.call.pbx_name}
               </p>
             )}
           </div>
@@ -405,7 +405,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <div key={leg.id} className="glass-subsurface border rounded-[14px] p-4">
                       <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2">
                         <span>Leg {i + 1} · Seq {leg.call_sequence_id || '1'} · {leg.parser_profile}</span>
-                        <span className="font-mono tabular-nums">{formatTimestamp(leg.started_at)}</span>
+                        <span className="font-mono tabular-nums">{formatTimestamp(leg.started_at, data.call.pbx_timezone)}</span>
                       </div>
                       <div className="flex items-center justify-between text-sm">
                         <div className="font-mono">
@@ -592,7 +592,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                           <span>{copiedId === leg.id ? 'Copied' : 'Copy Record'}</span>
                         </button>
                       </div>
-                      <div className="raw-smdr-block text-slate-900 dark:text-slate-100">
+                      <div tabIndex={0} role="region" aria-label="Raw SMDR record" className="raw-smdr-block text-slate-900 dark:text-slate-100 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]">
                         <span className="block text-slate-400 dark:text-slate-500 select-none pb-1 border-b border-slate-300/40 dark:border-white/10 mb-1.5">
                           {buildRuler(leg.record_length)}
                         </span>

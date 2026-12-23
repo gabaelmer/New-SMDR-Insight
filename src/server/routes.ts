@@ -116,6 +116,7 @@ import { resolveEffectiveRateVersion, resolveTariffContextForCall } from './smdr
 import {
   getControllerTimeZone,
   getEnterpriseDefaultTimeZone,
+  getZonedParts,
   isValidIanaTimeZone,
   utcIsoToLocalDate,
   utcIsoToLocalDateHour,
@@ -262,6 +263,7 @@ apiRouter.get('/auth/status', (_req, res) => {
           areaCodes,
         }
       : {}),
+    timeZone: getEnterpriseDefaultTimeZone(),
     uiTheme: getUiThemeSettings(),
   });
 });
@@ -619,7 +621,7 @@ apiRouter.post('/auth/logout', (req, res) => {
 });
 
 apiRouter.get('/auth/me', requireAuth, (req, res) => {
-  res.json({ user: req.user });
+  res.json({ user: req.user, timeZone: getEnterpriseDefaultTimeZone() });
 });
 
 apiRouter.put('/auth/password', requireAuth, (req, res) => {
@@ -1284,28 +1286,25 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   });
 });
 
-// Call Records & SMDR Inspector
-apiRouter.get('/calls', requireAuth, (req, res) => {
-  let page = 1;
-  if (req.query.page !== undefined && req.query.page !== '') {
-    const parsedPage = parsePositiveInt(req.query.page);
-    if (!parsedPage) {
-      res.status(400).json({ error: 'Invalid page query parameter' });
-      return;
-    }
-    page = parsedPage;
-  }
-  let limit = 25;
-  if (req.query.limit !== undefined && req.query.limit !== '') {
-    const parsedLimit = parsePositiveInt(req.query.limit);
-    if (!parsedLimit) {
-      res.status(400).json({ error: 'Invalid limit query parameter' });
-      return;
-    }
-    limit = Math.min(100, Math.max(10, parsedLimit));
-  }
-  const offset = (page - 1) * limit;
+function formatIsoInTimeZone(iso: string | null | undefined, timeZone: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return String(iso);
+  const zp = getZonedParts(dt, timeZone);
+  return `${String(zp.year).padStart(4, '0')}-${String(zp.month).padStart(2, '0')}-${String(zp.day).padStart(2, '0')} ${String(zp.hour).padStart(2, '0')}:${String(zp.minute).padStart(2, '0')}:${String(zp.second).padStart(2, '0')}`;
+}
 
+function buildCallsFilterClause(req: express.Request):
+  | {
+      ok: true;
+      baseWhere: string[];
+      baseParams: unknown[];
+      where: string[];
+      params: unknown[];
+      sortKey: string;
+      sortDir: 'ASC' | 'DESC';
+    }
+  | { ok: false; status: number; error: string } {
   const baseWhere: string[] = ['1=1'];
   const baseParams: unknown[] = [];
 
@@ -1323,8 +1322,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     } else {
       const allowedOutcomes = new Set(['ANSWERED', 'UNANSWERED', 'BUSY', 'FAILED', 'TOLL_DENIED', 'DND']);
       if (!allowedOutcomes.has(req.query.outcome)) {
-        res.status(400).json({ error: 'Invalid outcome query parameter' });
-        return;
+        return { ok: false, status: 400, error: 'Invalid outcome query parameter' };
       }
       baseWhere.push('lc.outcome = ?');
       baseParams.push(req.query.outcome);
@@ -1332,29 +1330,25 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   }
   if (req.query.startDate !== undefined && req.query.startDate !== '') {
     if (!isValidIsoDate(req.query.startDate)) {
-      res.status(400).json({ error: 'Invalid startDate query parameter (expected YYYY-MM-DD)' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid startDate query parameter (expected YYYY-MM-DD)' };
     }
     baseWhere.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?');
     baseParams.push(req.query.startDate);
   }
   if (req.query.endDate !== undefined && req.query.endDate !== '') {
     if (!isValidIsoDate(req.query.endDate)) {
-      res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' };
     }
     baseWhere.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?');
     baseParams.push(req.query.endDate);
   }
   if (req.query.minDur !== undefined && req.query.minDur !== '') {
     if (typeof req.query.minDur !== 'string' || !/^\d+$/.test(req.query.minDur.trim())) {
-      res.status(400).json({ error: 'Invalid minDur query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid minDur query parameter' };
     }
     const minDurVal = Number(req.query.minDur.trim());
     if (!Number.isSafeInteger(minDurVal)) {
-      res.status(400).json({ error: 'Invalid minDur query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid minDur query parameter' };
     }
     baseWhere.push('lc.total_duration_sec >= ?');
     baseParams.push(minDurVal);
@@ -1362,8 +1356,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.minCost !== undefined && req.query.minCost !== '') {
     const minCost = parseNonNegativeInt(req.query.minCost);
     if (minCost === null) {
-      res.status(400).json({ error: 'Invalid minCost query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid minCost query parameter' };
     }
     if (req.query.minSubtotal === undefined || req.query.minSubtotal === '') {
       baseWhere.push('lc.subscriber_charge_centavos >= ?');
@@ -1373,8 +1366,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.minBaseCost !== undefined && req.query.minBaseCost !== '') {
     const val = parseNonNegativeInt(req.query.minBaseCost);
     if (val === null) {
-      res.status(400).json({ error: 'Invalid minBaseCost query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid minBaseCost query parameter' };
     }
     baseWhere.push('lc.base_cost_centavos >= ?');
     baseParams.push(val);
@@ -1382,8 +1374,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.maxBaseCost !== undefined && req.query.maxBaseCost !== '') {
     const val = parseNonNegativeInt(req.query.maxBaseCost);
     if (val === null) {
-      res.status(400).json({ error: 'Invalid maxBaseCost query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid maxBaseCost query parameter' };
     }
     baseWhere.push('lc.base_cost_centavos <= ?');
     baseParams.push(val);
@@ -1391,8 +1382,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.minSubtotal !== undefined && req.query.minSubtotal !== '') {
     const val = parseNonNegativeInt(req.query.minSubtotal);
     if (val === null) {
-      res.status(400).json({ error: 'Invalid minSubtotal query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid minSubtotal query parameter' };
     }
     baseWhere.push('lc.subscriber_charge_centavos >= ?');
     baseParams.push(val);
@@ -1400,8 +1390,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.maxSubtotal !== undefined && req.query.maxSubtotal !== '') {
     const val = parseNonNegativeInt(req.query.maxSubtotal);
     if (val === null) {
-      res.status(400).json({ error: 'Invalid maxSubtotal query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid maxSubtotal query parameter' };
     }
     baseWhere.push('lc.subscriber_charge_centavos <= ?');
     baseParams.push(val);
@@ -1409,8 +1398,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.minTotalWithTax !== undefined && req.query.minTotalWithTax !== '') {
     const val = parseNonNegativeInt(req.query.minTotalWithTax);
     if (val === null) {
-      res.status(400).json({ error: 'Invalid minTotalWithTax query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid minTotalWithTax query parameter' };
     }
     baseWhere.push('(lc.subscriber_charge_centavos + lc.tax_centavos) >= ?');
     baseParams.push(val);
@@ -1418,8 +1406,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.maxTotalWithTax !== undefined && req.query.maxTotalWithTax !== '') {
     const val = parseNonNegativeInt(req.query.maxTotalWithTax);
     if (val === null) {
-      res.status(400).json({ error: 'Invalid maxTotalWithTax query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid maxTotalWithTax query parameter' };
     }
     baseWhere.push('(lc.subscriber_charge_centavos + lc.tax_centavos) <= ?');
     baseParams.push(val);
@@ -1427,8 +1414,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.pbxId !== undefined && req.query.pbxId !== '') {
     const pbxId = parsePositiveInt(req.query.pbxId);
     if (!pbxId) {
-      res.status(400).json({ error: 'Invalid pbxId query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid pbxId query parameter' };
     }
     baseWhere.push('lc.pbx_id = ?');
     baseParams.push(pbxId);
@@ -1436,8 +1422,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.siteId !== undefined && req.query.siteId !== '') {
     const siteId = parsePositiveInt(req.query.siteId);
     if (!siteId) {
-      res.status(400).json({ error: 'Invalid siteId query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid siteId query parameter' };
     }
     baseWhere.push('lc.site_id = ?');
     baseParams.push(siteId);
@@ -1448,8 +1433,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     } else {
       const departmentId = parsePositiveInt(req.query.departmentId);
       if (!departmentId) {
-        res.status(400).json({ error: 'Invalid departmentId query parameter' });
-        return;
+        return { ok: false, status: 400, error: 'Invalid departmentId query parameter' };
       }
       baseWhere.push('lc.department_id = ?');
       baseParams.push(departmentId);
@@ -1458,15 +1442,13 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   if (req.query.billingPeriodId !== undefined && req.query.billingPeriodId !== '') {
     const billingPeriodId = parsePositiveInt(req.query.billingPeriodId);
     if (!billingPeriodId) {
-      res.status(400).json({ error: 'Invalid billingPeriodId query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid billingPeriodId query parameter' };
     }
     const periodRow = db
       .prepare('SELECT id, start_date, end_date FROM billing_periods WHERE id = ?')
       .get(billingPeriodId) as { id: number; start_date: string; end_date: string } | undefined;
     if (!periodRow) {
-      res.status(404).json({ error: 'Billing period not found.' });
-      return;
+      return { ok: false, status: 404, error: 'Billing period not found.' };
     }
     baseWhere.push(
       '(lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ? AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?))'
@@ -1480,8 +1462,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     } else if (tk.startsWith('TG:')) {
       const tgId = parsePositiveInt(tk.slice(3));
       if (!tgId) {
-        res.status(400).json({ error: 'Invalid trunkKey query parameter' });
-        return;
+        return { ok: false, status: 400, error: 'Invalid trunkKey query parameter' };
       }
       baseWhere.push('lc.trunk_group_id = ?');
       baseParams.push(tgId);
@@ -1489,15 +1470,13 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       baseWhere.push("lc.trunk_group_id IS NULL AND UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
       baseParams.push(tk.slice(3).trim().toUpperCase());
     } else {
-      res.status(400).json({ error: 'Invalid trunkKey query parameter' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid trunkKey query parameter' };
     }
   } else {
     if (req.query.trunkGroupId !== undefined && req.query.trunkGroupId !== '') {
       const tgId = parsePositiveInt(req.query.trunkGroupId);
       if (!tgId) {
-        res.status(400).json({ error: 'Invalid trunkGroupId query parameter' });
-        return;
+        return { ok: false, status: 400, error: 'Invalid trunkGroupId query parameter' };
       }
       baseWhere.push('lc.trunk_group_id = ?');
       baseParams.push(tgId);
@@ -1606,6 +1585,63 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     }
   }
 
+  const where = [...baseWhere];
+  const params = [...baseParams];
+  if (typeof req.query.direction === 'string' && req.query.direction !== 'ALL') {
+    const allowedDirections = new Set(['OUTBOUND', 'INBOUND', 'INTERNAL']);
+    if (!allowedDirections.has(req.query.direction)) {
+      return { ok: false, status: 400, error: 'Invalid direction query parameter' };
+    }
+    where.push('lc.direction = ?');
+    params.push(req.query.direction);
+  }
+
+  const SORT_COLUMN_MAP: Record<string, string> = {
+    started_at: 'lc.started_at',
+    duration: 'lc.total_duration_sec',
+    base_cost: 'lc.base_cost_centavos',
+    charge: 'lc.subscriber_charge_centavos',
+    tax: 'lc.tax_centavos',
+    total_with_tax: '(lc.subscriber_charge_centavos + lc.tax_centavos)',
+  };
+  const sortKey =
+    typeof req.query.sortBy === 'string' && SORT_COLUMN_MAP[req.query.sortBy]
+      ? SORT_COLUMN_MAP[req.query.sortBy]
+      : 'lc.started_at';
+  const sortDir: 'ASC' | 'DESC' = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
+
+  return { ok: true, baseWhere, baseParams, where, params, sortKey, sortDir };
+}
+
+// Call Records & SMDR Inspector
+apiRouter.get('/calls', requireAuth, (req, res) => {
+  let page = 1;
+  if (req.query.page !== undefined && req.query.page !== '') {
+    const parsedPage = parsePositiveInt(req.query.page);
+    if (!parsedPage) {
+      res.status(400).json({ error: 'Invalid page query parameter' });
+      return;
+    }
+    page = parsedPage;
+  }
+  let limit = 25;
+  if (req.query.limit !== undefined && req.query.limit !== '') {
+    const parsedLimit = parsePositiveInt(req.query.limit);
+    if (!parsedLimit) {
+      res.status(400).json({ error: 'Invalid limit query parameter' });
+      return;
+    }
+    limit = Math.min(100, Math.max(10, parsedLimit));
+  }
+  const offset = (page - 1) * limit;
+
+  const filter = buildCallsFilterClause(req);
+  if (!filter.ok) {
+    res.status(filter.status).json({ error: filter.error });
+    return;
+  }
+  const { baseWhere, baseParams, where, params, sortKey, sortDir } = filter;
+
   const baseWhereSql = baseWhere.join(' AND ');
   const directionAggRows = db
     .prepare(
@@ -1664,29 +1700,6 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     }
   }
 
-  const where = [...baseWhere];
-  const params = [...baseParams];
-  if (typeof req.query.direction === 'string' && req.query.direction !== 'ALL') {
-    const allowedDirections = new Set(['OUTBOUND', 'INBOUND', 'INTERNAL']);
-    if (!allowedDirections.has(req.query.direction)) {
-      res.status(400).json({ error: 'Invalid direction query parameter' });
-      return;
-    }
-    where.push('lc.direction = ?');
-    params.push(req.query.direction);
-  }
-
-  const SORT_COLUMN_MAP: Record<string, string> = {
-    started_at: 'lc.started_at',
-    duration: 'lc.total_duration_sec',
-    base_cost: 'lc.base_cost_centavos',
-    charge: 'lc.subscriber_charge_centavos',
-    tax: 'lc.tax_centavos',
-    total_with_tax: '(lc.subscriber_charge_centavos + lc.tax_centavos)',
-  };
-  const sortKey = typeof req.query.sortBy === 'string' && SORT_COLUMN_MAP[req.query.sortBy] ? SORT_COLUMN_MAP[req.query.sortBy] : 'lc.started_at';
-  const sortDir = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
-
   const whereSql = where.join(' AND ');
   const total = (
     db
@@ -1699,6 +1712,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   const rawItems = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
+              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
               emp.full_name as employee_name, d.name as department_name,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable,
@@ -1735,6 +1749,139 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     },
     directionSummary,
   });
+});
+
+apiRouter.get('/calls/export', requireAuth, (req, res) => {
+  const filter = buildCallsFilterClause(req);
+  if (!filter.ok) {
+    res.status(filter.status).json({ error: filter.error });
+    return;
+  }
+  const { where, params, sortKey, sortDir } = filter;
+  const whereSql = where.join(' AND ');
+  const fileName = `call-records-${utcIsoToLocalDate(new Date(), getEnterpriseDefaultTimeZone())}.csv`;
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+  // UTF-8 BOM so Excel renders ₱ and accented names cleanly
+  res.write('\uFEFF');
+
+  const header = [
+    'Started (Local)',
+    'Time Zone',
+    'Direction',
+    'Destination Type',
+    'Calling Party',
+    'Called Party',
+    'Dialed Digits',
+    'Extension',
+    'Employee',
+    'Department',
+    'Site',
+    'PBX Controller',
+    'Duration (sec)',
+    'Outcome',
+    'Billing Status',
+    'Base Cost (PHP)',
+    'Internal Charge (PHP)',
+    'VAT (PHP)',
+    'Total incl. VAT (PHP)',
+    'Account Code',
+    'Call Identifier',
+  ];
+  res.write(header.map(escapeCsvCell).join(',') + '\n');
+
+  const stmt = db.prepare(
+    `SELECT lc.id, lc.pbx_id, lc.started_at, lc.local_business_date, lc.direction, lc.destination_type,
+            lc.calling_party, lc.called_party, lc.dialed_digits, lc.normalized_number, lc.extension_number,
+            lc.employee_id, emp.full_name as employee_name, d.name as department_name,
+            s.name as site_name, p.name as pbx_name,
+            COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
+            lc.total_duration_sec, lc.outcome, lc.billing_status,
+            lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos,
+            lc.account_code, lc.call_identifier, lc.has_transfer
+     FROM logical_calls lc
+     JOIN pbx_systems p ON p.id = lc.pbx_id
+     JOIN sites s ON s.id = lc.site_id
+     LEFT JOIN employees emp ON emp.id = lc.employee_id
+     LEFT JOIN departments d ON d.id = lc.department_id
+     WHERE ${whereSql}
+     ORDER BY ${sortKey} ${sortDir}, lc.id ${sortDir}`
+  );
+
+  let rowCount = 0;
+  let batch: Array<
+    ResolvableCallInput & {
+      pbx_name: string;
+      site_name: string;
+      pbx_timezone: string;
+      dialed_digits: string | null;
+      normalized_number: string | null;
+      department_name: string | null;
+      total_duration_sec: number;
+      outcome: string;
+      billing_status: string;
+      base_cost_centavos: number;
+      subscriber_charge_centavos: number;
+      tax_centavos: number;
+      account_code: string | null;
+      call_identifier: string | null;
+    }
+  > = [];
+
+  const flushBatch = () => {
+    if (batch.length === 0) return;
+    const resolved = batchResolveCallParties(batch);
+    const lines: string[] = [];
+    for (const c of resolved) {
+      const tz = c.pbx_timezone || getEnterpriseDefaultTimeZone();
+      const base = (Number(c.base_cost_centavos ?? 0) / 100).toFixed(2);
+      const sub = (Number(c.subscriber_charge_centavos ?? 0) / 100).toFixed(2);
+      const tax = (Number(c.tax_centavos ?? 0) / 100).toFixed(2);
+      const totalWithTax = ((Number(c.subscriber_charge_centavos ?? 0) + Number(c.tax_centavos ?? 0)) / 100).toFixed(2);
+      lines.push(
+        [
+          formatIsoInTimeZone(c.started_at, tz),
+          tz,
+          c.direction ?? '',
+          c.destination_type ?? '',
+          c.calling_party_display || c.calling_party,
+          c.normalized_number || c.dialed_digits || c.called_party_display || c.called_party,
+          c.dialed_digits ?? '',
+          c.extension_display || c.extension_number || '',
+          c.employee_name ?? '',
+          c.department_name ?? '',
+          c.site_name ?? '',
+          c.pbx_name ?? '',
+          String(c.total_duration_sec ?? 0),
+          c.outcome ?? '',
+          c.billing_status ?? '',
+          base,
+          sub,
+          tax,
+          totalWithTax,
+          c.account_code ?? '',
+          c.call_identifier ?? '',
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+    res.write(lines.join('\n') + '\n');
+    batch = [];
+  };
+
+  for (const row of stmt.iterate(...params)) {
+    batch.push(row as (typeof batch)[number]);
+    rowCount++;
+    if (batch.length >= 250) {
+      flushBatch();
+    }
+  }
+  flushBatch();
+  res.end();
+
+  logAudit(req.user!.username, 'EXPORT_CALLS_CSV', 'logical_calls', 'filtered', `Exported ${rowCount} call record(s) to CSV`);
 });
 
 apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
@@ -2553,6 +2700,7 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
   const call = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, p.parser_profile, s.name as site_name,
+              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
               emp.full_name as employee_name, d.name as department_name, cc.code as cost_center_code,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable
@@ -8514,6 +8662,43 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
 });
 
 // Alerts
+apiRouter.get('/alerts/open-count', requireAuth, (req, res) => {
+  const rawSiteId = req.query.siteId;
+  const siteId =
+    typeof rawSiteId === 'string' && rawSiteId !== '' && rawSiteId !== 'all' ? parsePositiveInt(rawSiteId) : null;
+  if (typeof rawSiteId === 'string' && rawSiteId !== '' && rawSiteId !== 'all' && !siteId) {
+    res.status(400).json({ error: 'Invalid siteId query parameter' });
+    return;
+  }
+  const deptScope = getDepartmentScope(req.user);
+  const where: string[] = ['ae.acknowledged = 0'];
+  const params: unknown[] = [];
+  if (siteId) {
+    where.push('COALESCE(lc.site_id, p.site_id) = ?');
+    params.push(siteId);
+  }
+  if (deptScope.scoped) {
+    if (deptScope.departmentId) {
+      where.push('lc.department_id = ?');
+      params.push(deptScope.departmentId);
+    } else {
+      where.push('1 = 0');
+    }
+  }
+  const openAlerts = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt
+         FROM alert_events ae
+         LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
+         LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+         WHERE ${where.join(' AND ')}`
+      )
+      .get(...params) as { cnt: number }
+  ).cnt;
+  res.json({ openAlerts });
+});
+
 apiRouter.get('/alerts', requireAuth, (req, res) => {
   const rawSiteId = req.query.siteId;
   const siteId =

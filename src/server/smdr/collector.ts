@@ -674,6 +674,15 @@ export async function testTcpConnectivity(
   timeoutMs = 2500
 ): Promise<{ reachable: boolean; latencyMs: number; message: string }> {
   const start = Date.now();
+  const safeHost = typeof host === 'string' ? host.trim() : '';
+  const safePort = Math.trunc(Number(port));
+  if (!safeHost || !Number.isFinite(safePort) || safePort < 1 || safePort > 65535) {
+    return {
+      reachable: false,
+      latencyMs: 0,
+      message: `Invalid TCP target ${safeHost || '(empty)'}:${String(port)}.`,
+    };
+  }
   return new Promise((resolve) => {
     const socket = new net.Socket();
     let settled = false;
@@ -685,10 +694,14 @@ export async function testTcpConnectivity(
     };
 
     socket.setTimeout(timeoutMs);
-    socket.once('connect', () => finish(true, `TCP connection to ${host}:${port} succeeded.`));
-    socket.once('timeout', () => finish(false, `Timed out after ${timeoutMs}ms connecting to ${host}:${port}.`));
+    socket.once('connect', () => finish(true, `TCP connection to ${safeHost}:${safePort} succeeded.`));
+    socket.once('timeout', () => finish(false, `Timed out after ${timeoutMs}ms connecting to ${safeHost}:${safePort}.`));
     socket.once('error', (err) => finish(false, err.message));
-    socket.connect(port, host);
+    try {
+      socket.connect(safePort, safeHost);
+    } catch (err) {
+      finish(false, err instanceof Error ? err.message : String(err));
+    }
   });
 }
 

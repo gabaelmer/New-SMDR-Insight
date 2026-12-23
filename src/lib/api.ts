@@ -93,7 +93,64 @@ export function formatDuration(sec: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export function formatTimestamp(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  return iso.replace('T', ' ').slice(0, 19);
+let defaultTimeZone = 'Asia/Manila';
+
+export function setDefaultTimeZone(tz?: string | null): void {
+  if (!tz || typeof tz !== 'string' || !tz.trim()) return;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz.trim() });
+    defaultTimeZone = tz.trim();
+  } catch {
+    // Ignore invalid timezone values
+  }
+}
+
+export function getDefaultTimeZone(): string {
+  return defaultTimeZone;
+}
+
+const tzFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getTimestampFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = tzFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('sv-SE', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    if (tzFormatterCache.size >= 32) {
+      const oldest = tzFormatterCache.keys().next().value;
+      if (oldest) tzFormatterCache.delete(oldest);
+    }
+    tzFormatterCache.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+export function formatTimestamp(value: string | null | undefined, timeZone?: string | null): string {
+  if (!value) return '—';
+  const trimmed = value.trim();
+  if (!trimmed) return '—';
+  // Leave date-only values (YYYY-MM-DD) untouched so they never shift across days.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  // SQLite datetime('now') yields "YYYY-MM-DD HH:MM:SS" in UTC with no suffix.
+  const iso = /(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
+    ? trimmed
+    : trimmed.includes(' ')
+      ? `${trimmed.replace(' ', 'T')}Z`
+      : trimmed;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return value;
+  const tz = timeZone && timeZone.trim() ? timeZone.trim() : defaultTimeZone;
+  try {
+    return getTimestampFormatter(tz).format(date);
+  } catch {
+    return getTimestampFormatter(defaultTimeZone).format(date);
+  }
 }

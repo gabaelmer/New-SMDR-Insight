@@ -20,6 +20,7 @@ export interface SessionUser {
 export interface UiThemeSettings {
   designStyle: 'glass';
   colorMode: 'light' | 'dark';
+  colorModeConfigured?: boolean;
   glassBlurPx: number;
   glassTintPct: number;
   accentHue: 'teal' | 'sky' | 'purple' | 'emerald' | 'wood' | 'burgundy';
@@ -62,6 +63,7 @@ export interface CallRecordRow {
   correlation_key: string;
   pbx_id: number;
   pbx_name: string;
+  pbx_timezone?: string;
   site_name: string;
   started_at: string;
   ended_at: string;

@@ -200,7 +200,10 @@ export function processAndCorrelateParsedLeg(params: {
 
   const startedAtIso = parsed.startedAtIso!;
   const durationSec = parsed.durationSec ?? 0;
-  const endedAtIso = new Date(Date.parse(startedAtIso) + durationSec * 1000).toISOString();
+  const parsedStartMs = Date.parse(startedAtIso);
+  const endedAtIso = Number.isFinite(parsedStartMs)
+    ? new Date(parsedStartMs + durationSec * 1000).toISOString()
+    : startedAtIso;
   const controllerTz = getControllerTimeZone(params.pbxId);
   const callLocalDate = utcIsoToLocalDate(startedAtIso, controllerTz);
 
@@ -665,6 +668,13 @@ function evaluateAlertsForCall(
       context?.startedAtIso &&
       isAfterHoursIso(context.startedAtIso, tz)
     ) {
+      const dt = new Date(context.startedAtIso);
+      const localStamp = Number.isNaN(dt.getTime())
+        ? context.startedAtIso.replace('T', ' ').slice(0, 16)
+        : (() => {
+            const zp = getZonedParts(dt, tz);
+            return `${String(zp.year).padStart(4, '0')}-${String(zp.month).padStart(2, '0')}-${String(zp.day).padStart(2, '0')} ${String(zp.hour).padStart(2, '0')}:${String(zp.minute).padStart(2, '0')}`;
+          })();
       const evInfo = db.prepare(
         'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
       ).run(
@@ -673,7 +683,7 @@ function evaluateAlertsForCall(
         logicalCallId,
         r.severity,
         r.name,
-        `Outside business hours outbound call #${logicalCallId} at ${context.startedAtIso.replace('T', ' ').slice(0, 16)}.`
+        `Outside business hours outbound call #${logicalCallId} at ${localStamp} (${tz}).`
       );
       enqueueAlertNotification(Number(evInfo.lastInsertRowid));
     } else if (r.rule_type === 'repeated_destination' && isOutbound && targetNum && r.threshold_value >= 2) {

@@ -1,5 +1,6 @@
 import { Cable, Hash, UserPlus, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { apiFetch } from '../lib/api.ts';
 import type {
   UnknownAccountCodeItem,
@@ -53,14 +54,13 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
     setError('');
   }, [item, org.employees, org.departments]);
 
-  useEffect(() => {
-    if (!item) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [item, saving, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus({
+    open: Boolean(item),
+    containerRef: dialogRef,
+    onClose,
+    disableEscape: saving,
+  });
 
   if (!item) return null;
 
@@ -139,7 +139,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
+      <div ref={dialogRef} className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-[10px] bg-sky-500/15 text-sky-700 dark:text-sky-300">
@@ -158,7 +158,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
+            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
@@ -167,7 +167,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           {error && (
-            <div className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
+            <div role="alert" className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
               {error}
             </div>
           )}
@@ -375,14 +375,13 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
     setError('');
   }, [item, org.trunkGroups]);
 
-  useEffect(() => {
-    if (!item) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [item, saving, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus({
+    open: Boolean(item),
+    containerRef: dialogRef,
+    onClose,
+    disableEscape: saving,
+  });
 
   if (!item) return null;
 
@@ -445,7 +444,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
+      <div ref={dialogRef} className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-[10px] bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
@@ -464,7 +463,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
+            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
@@ -473,7 +472,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           {error && (
-            <div className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
+            <div role="alert" className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
               {error}
             </div>
           )}
@@ -622,14 +621,13 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
     setError('');
   }, [item, org.costCenters, org.departments]);
 
-  useEffect(() => {
-    if (!item) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [item, saving, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus({
+    open: Boolean(item),
+    containerRef: dialogRef,
+    onClose,
+    disableEscape: saving,
+  });
 
   if (!item) return null;
 
@@ -701,7 +699,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
+      <div ref={dialogRef} className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
@@ -720,7 +718,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
+            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-50"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
@@ -729,7 +727,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           {error && (
-            <div className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
+            <div role="alert" className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
               {error}
             </div>
           )}

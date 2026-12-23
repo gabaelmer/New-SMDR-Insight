@@ -285,7 +285,9 @@ export function syncUnknownExtensionRegistryState(pbxId: number, extensionNumber
 
   const stats = db
     .prepare(
-      `SELECT COUNT(DISTINCT lc.id) as cnt, MIN(lc.started_at) as first_seen, MAX(lc.started_at) as last_seen
+      `SELECT COUNT(DISTINCT lc.id) as cnt,
+              MIN(COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) as first_seen,
+              MAX(COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) as last_seen
        FROM logical_calls lc
        LEFT JOIN call_legs cl ON cl.logical_call_id = lc.id
        WHERE lc.pbx_id = ?

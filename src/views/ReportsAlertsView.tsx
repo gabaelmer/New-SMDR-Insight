@@ -2,8 +2,12 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Download, Extern
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { DeliverySettingsPanel } from '../components/DeliverySettingsPanel.tsx';
 import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens } from '../components/EChartPanel.tsx';
+import { Notice } from '../components/Notice.tsx';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
+import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallFilterPreset, CallRecordRow, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -392,7 +396,7 @@ export function ReportsAlertsView({
   const [runningScheduleId, setRunningScheduleId] = useState<number | null>(null);
 
   // Alerts state
-  const [alertTab, setAlertTab] = useState<'feed' | 'rules' | 'delivery'>('feed');
+  const [alertTab, setAlertTab] = useUrlState<'feed' | 'rules' | 'delivery'>('tab', 'feed', ['feed', 'rules', 'delivery']);
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
   const [selectedAlertIds, setSelectedAlertIds] = useState<number[]>([]);
   const [expandedAlertGroups, setExpandedAlertGroups] = useState<Record<string, boolean>>({});
@@ -400,6 +404,7 @@ export function ReportsAlertsView({
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
+  const [confirmAckAll, setConfirmAckAll] = useState(false);
   const [alerts, setAlerts] = useState<{
     rules: AlertRule[];
     events: AlertEvent[];
@@ -413,6 +418,16 @@ export function ReportsAlertsView({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const catalogSectionRef = useRef<HTMLElement | null>(null);
+  const drillDialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocus({
+    open: Boolean(drillFilter),
+    containerRef: drillDialogRef,
+    onClose: () => {
+      if (selectedDrillCallId === null) setDrillFilter(null);
+    },
+    disableEscape: selectedDrillCallId !== null,
+  });
   const copiedCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewSeqRef = useRef(0);
   const drillSeqRef = useRef(0);
@@ -1108,20 +1123,20 @@ export function ReportsAlertsView({
               <button
                 type="button"
                 disabled={ackingAll}
-                onClick={handleAckAllAlerts}
+                onClick={() => setConfirmAckAll(true)}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
               >
                 <Check className="w-3.5 h-3.5" />
                 <span>{ackingAll ? 'Acknowledging...' : 'Acknowledge all open'}</span>
               </button>
             )}
-            <div className="glass-seg" role="tablist" aria-label="Alerts workspace view">
+            <div className="glass-seg max-w-full overflow-x-auto flex-nowrap" role="tablist" aria-label="Alerts workspace view">
               <button
                 type="button"
                 role="tab"
                 aria-selected={alertTab === 'feed'}
                 onClick={() => setAlertTab('feed')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
                 Alert Feed
               </button>
@@ -1130,7 +1145,7 @@ export function ReportsAlertsView({
                 role="tab"
                 aria-selected={alertTab === 'rules'}
                 onClick={() => setAlertTab('rules')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
                 Call Accounting Rules
               </button>
@@ -1139,7 +1154,7 @@ export function ReportsAlertsView({
                 role="tab"
                 aria-selected={alertTab === 'delivery'}
                 onClick={() => setAlertTab('delivery')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
                 Delivery Log &amp; Retries
               </button>
@@ -1148,15 +1163,15 @@ export function ReportsAlertsView({
         </div>
 
         {notice && (
-          <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+          <Notice variant="success" onDismiss={() => setNotice('')}>
             {notice}
-          </div>
+          </Notice>
         )}
 
         {errorMsg && (
-          <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          <Notice variant="error" onDismiss={() => setErrorMsg('')}>
             {errorMsg}
-          </div>
+          </Notice>
         )}
 
         {alertTab === 'delivery' ? (
@@ -1279,7 +1294,7 @@ export function ReportsAlertsView({
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto justify-end sm:justify-start">
                                 {onNavigateCalls && (
                                   <button
                                     type="button"
@@ -1754,6 +1769,20 @@ export function ReportsAlertsView({
             </div>
           </div>
         )}
+
+        <ConfirmDialog
+          open={confirmAckAll}
+          title={`Acknowledge all ${openCount} open alert${openCount === 1 ? '' : 's'}?`}
+          description="Every currently open alert in this scope will be marked as acknowledged under your operator account."
+          confirmLabel="Acknowledge all"
+          variant="primary"
+          busy={ackingAll}
+          onCancel={() => setConfirmAckAll(false)}
+          onConfirm={() => {
+            setConfirmAckAll(false);
+            void handleAckAllAlerts();
+          }}
+        />
       </div>
     );
   }
@@ -1839,15 +1868,15 @@ export function ReportsAlertsView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <Notice variant="success" onDismiss={() => setNotice('')}>
           {notice}
-        </div>
+        </Notice>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,340px)_minmax(0,1fr)] gap-5 items-start">
@@ -3296,7 +3325,7 @@ export function ReportsAlertsView({
             }
           }}
         >
-          <div className="glass-panel rounded-[20px] w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+          <div ref={drillDialogRef} className="glass-panel rounded-[20px] w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">

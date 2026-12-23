@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 /**
  * Syncs a string state value with a URL query parameter via history.replaceState
@@ -9,13 +9,17 @@ export function useUrlState<T extends string>(
   defaultValue: T,
   allowedValues?: readonly T[]
 ): [T, (next: T) => void] {
+  const allowedRef = useRef(allowedValues);
+  allowedRef.current = allowedValues;
+
   const readValue = useCallback((): T => {
     if (typeof window === 'undefined') return defaultValue;
     const raw = new URLSearchParams(window.location.search).get(key);
     if (raw === null) return defaultValue;
-    if (allowedValues && !allowedValues.includes(raw as T)) return defaultValue;
+    const allowed = allowedRef.current;
+    if (allowed && !allowed.includes(raw as T)) return defaultValue;
     return raw as T;
-  }, [key, defaultValue, allowedValues]);
+  }, [key, defaultValue]);
 
   const [value, setValueState] = useState<T>(readValue);
 

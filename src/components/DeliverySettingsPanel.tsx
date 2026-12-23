@@ -11,6 +11,7 @@ import {
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
+import { Notice } from './Notice.tsx';
 
 interface PublicNotificationSettings {
   smtpEnabled: boolean;
@@ -361,14 +362,14 @@ export function DeliverySettingsPanel({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <Notice variant="success" onDismiss={() => setNotice('')}>
           {notice}
-        </div>
+        </Notice>
       )}
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {!canEdit && (

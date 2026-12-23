@@ -267,7 +267,8 @@ export function validateWebhookUrl(
     BLOCKED_METADATA_HOSTS.has(host) ||
     BLOCKED_METADATA_HOSTS.has(normalizedV4) ||
     /^169\.254\.\d{1,3}\.\d{1,3}$/.test(normalizedV4) ||
-    /^fe[89ab][0-9a-f]{0,2}:/i.test(host)
+    /^fe[89ab][0-9a-f]{0,2}:/i.test(host) ||
+    /^fd00:ec2:/i.test(host)
   ) {
     return { ok: false, error: 'Webhook URL targets a blocked link-local or metadata endpoint.' };
   }

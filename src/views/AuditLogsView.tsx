@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Notice } from '../components/Notice.tsx';
 import { apiDownload, apiFetch, formatTimestamp, getDefaultTimeZone, getLocalIsoDate } from '../lib/api.ts';
 import type { AuditLogActorOption, AuditLogEntry, AuditLogResponse } from '../types/smdr.ts';
 
@@ -429,9 +430,9 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       </div>
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {/* Security & Configuration Audit Log */}

@@ -334,11 +334,14 @@ export function CallRecordsView({
     return () => clearTimeout(timer);
   }, [search]);
 
+  const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const copyNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
     };
   }, []);
@@ -877,7 +880,7 @@ export function CallRecordsView({
 
   function handleDownloadCsv() {
     const { header, rows } = buildExportRows();
-    const csv = [header, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+    const csv = '\uFEFF' + [header, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -896,13 +899,17 @@ export function CallRecordsView({
     try {
       const qs = buildActiveCallsFilterQuery();
       await apiDownload(`/api/v1/calls/export?${qs}`, `smdr-calls-${getLocalIsoDate()}.csv`);
+      if (!mountedRef.current) return;
       setCopyNotice(`Exported all ${total.toLocaleString()} filtered call record(s) to CSV.`);
       if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
-      copyNoticeTimerRef.current = setTimeout(() => setCopyNotice(''), 3000);
+      copyNoticeTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopyNotice('');
+      }, 3000);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to export filtered calls');
     } finally {
-      setExportingAll(false);
+      if (mountedRef.current) setExportingAll(false);
     }
   }
 
@@ -920,10 +927,14 @@ export function CallRecordsView({
     }
     try {
       await navigator.clipboard.writeText(payload);
+      if (!mountedRef.current) return;
       setCopyNotice(`Copied ${calls.length} rows as ${fmt.toUpperCase()} to clipboard.`);
       if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
-      copyNoticeTimerRef.current = setTimeout(() => setCopyNotice(''), 2500);
+      copyNoticeTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopyNotice('');
+      }, 2500);
     } catch {
+      if (!mountedRef.current) return;
       setCopyNotice('Clipboard write unavailable in this context.');
     }
   }

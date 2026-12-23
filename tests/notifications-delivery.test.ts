@@ -179,6 +179,7 @@ describe('Outbound Alert & Report Delivery (SMTP & Webhooks)', () => {
     expect(validateWebhookUrl('http://10.0.0.5:8080/hook').ok).toBe(false);
     expect(validateWebhookUrl('http://10.0.0.5:8080/hook', { allowHttp: true }).ok).toBe(true);
     expect(validateWebhookUrl('http://169.254.169.254/latest/meta-data', { allowHttp: true }).ok).toBe(false);
+    expect(validateWebhookUrl('http://[fd00:ec2::254]/latest/meta-data', { allowHttp: true }).ok).toBe(false);
     expect(validateWebhookUrl('https://metadata.google.internal/computeMetadata/v1').ok).toBe(false);
     expect(validateWebhookUrl('file:///etc/passwd', { allowHttp: true }).ok).toBe(false);
   });

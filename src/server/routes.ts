@@ -1809,7 +1809,16 @@ apiRouter.get('/calls/export', requireAuth, (req, res) => {
      ORDER BY ${sortKey} ${sortDir}, lc.id ${sortDir}`
   );
 
+  let aborted = false;
+  const onClose = () => {
+    if (!res.writableEnded) {
+      aborted = true;
+    }
+  };
+  res.on('close', onClose);
+
   let rowCount = 0;
+  let exportFailed = false;
   let batch: Array<
     ResolvableCallInput & {
       pbx_name: string;
@@ -1830,7 +1839,10 @@ apiRouter.get('/calls/export', requireAuth, (req, res) => {
   > = [];
 
   const flushBatch = () => {
-    if (batch.length === 0) return;
+    if (aborted || res.destroyed || batch.length === 0) {
+      batch = [];
+      return;
+    }
     const resolved = batchResolveCallParties(batch);
     const lines: string[] = [];
     for (const c of resolved) {
@@ -1871,17 +1883,37 @@ apiRouter.get('/calls/export', requireAuth, (req, res) => {
     batch = [];
   };
 
-  for (const row of stmt.iterate(...params)) {
-    batch.push(row as (typeof batch)[number]);
-    rowCount++;
-    if (batch.length >= 250) {
-      flushBatch();
+  try {
+    for (const row of stmt.iterate(...params)) {
+      if (aborted || res.destroyed) break;
+      batch.push(row as (typeof batch)[number]);
+      rowCount++;
+      if (batch.length >= 250) {
+        flushBatch();
+      }
     }
+    if (!aborted && !res.destroyed) {
+      flushBatch();
+      res.end();
+    }
+  } catch (err) {
+    exportFailed = true;
+    console.error('[Calls Export] Streaming CSV export failed:', err);
+    if (!res.destroyed && !res.writableEnded) {
+      res.end();
+    }
+  } finally {
+    res.off('close', onClose);
   }
-  flushBatch();
-  res.end();
 
-  logAudit(req.user!.username, 'EXPORT_CALLS_CSV', 'logical_calls', 'filtered', `Exported ${rowCount} call record(s) to CSV`);
+  const suffix = exportFailed ? ' (interrupted by server error)' : aborted ? ' (client disconnected early)' : '';
+  logAudit(
+    req.user!.username,
+    'EXPORT_CALLS_CSV',
+    'logical_calls',
+    'filtered',
+    `Exported ${rowCount} call record(s) to CSV${suffix}`
+  );
 });
 
 apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
@@ -9769,7 +9801,7 @@ apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Admi
     return;
   }
   const target = path.resolve(ARCHIVES_DIR, cleanName);
-  if (!target.startsWith(ARCHIVES_DIR + path.sep) || !fs.existsSync(target)) {
+  if (!target.startsWith(ARCHIVES_DIR + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
     res.status(404).json({ error: 'Archive file not found' });
     return;
   }
@@ -10065,6 +10097,6 @@ apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrat
   const stamp = new Date().toISOString().slice(0, 10);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="smdr-audit-logs-${stamp}.csv"`);
-  res.send(csvLines.join('\n'));
+  res.send('\uFEFF' + csvLines.join('\n'));
 });
 

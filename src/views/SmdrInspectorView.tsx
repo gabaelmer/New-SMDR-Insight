@@ -78,10 +78,9 @@ function buildByteRuler(length: number) {
 }
 
 function formatStreamTime(iso: string): string {
-  const m = iso.match(/(\d{2}:\d{2}:\d{2})/);
-  if (m) return m[1];
-  const dt = new Date(iso);
-  return Number.isNaN(dt.getTime()) ? iso : dt.toTimeString().slice(0, 8);
+  const formatted = formatTimestamp(iso);
+  const m = formatted.match(/(\d{2}:\d{2}:\d{2})/);
+  return m ? m[1] : formatted;
 }
 
 export function SmdrInspectorView({
@@ -245,14 +244,48 @@ export function SmdrInspectorView({
 
   useEffect(() => {
     if (subTab !== 'stream') return;
+    let cancelled = false;
+    let timerId: number | null = null;
     streamGenRef.current += 1;
     latestStreamIdRef.current = 0;
-    loadStream(false);
-    if (!streamRunning) return;
-    const timer = setInterval(() => {
-      loadStream(true);
-    }, 2000);
-    return () => clearInterval(timer);
+
+    const clearScheduled = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (cancelled || !streamRunning || document.hidden) return;
+      clearScheduled();
+      timerId = window.setTimeout(() => {
+        if (cancelled || !streamRunning || document.hidden) return;
+        void loadStream(true).finally(() => {
+          scheduleNext();
+        });
+      }, 2000);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        clearScheduled();
+      } else if (streamRunning) {
+        void loadStream(true).finally(() => {
+          scheduleNext();
+        });
+      }
+    };
+
+    void loadStream(false).finally(() => {
+      scheduleNext();
+    });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      clearScheduled();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [subTab, streamRunning, streamPbxFilter]);
 
   async function handleEmitBurst() {

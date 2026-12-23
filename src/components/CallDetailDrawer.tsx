@@ -1,5 +1,6 @@
 import { Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 
@@ -119,7 +120,6 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!callId) {
@@ -150,45 +150,12 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     };
   }, [callId, initialTab]);
 
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    if (!callId) return;
-    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const focusTimer = window.setTimeout(() => {
-      closeBtnRef.current?.focus();
-    }, 0);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCloseRef.current();
-        return;
-      }
-      if (e.key === 'Tab' && drawerRef.current) {
-        const focusables = drawerRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey) {
-          if (document.activeElement === first || !drawerRef.current.contains(document.activeElement)) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (document.activeElement === last || !drawerRef.current.contains(document.activeElement)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.clearTimeout(focusTimer);
-      window.removeEventListener('keydown', onKeyDown);
-      returnFocusRef.current?.focus?.();
-    };
-  }, [callId]);
+  useDialogFocus({
+    containerRef: drawerRef,
+    open: Boolean(callId),
+    onClose,
+    initialFocusRef: closeBtnRef,
+  });
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -312,7 +279,10 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
 
         <div className="flex-1 overflow-y-auto p-6">
           {errorMsg ? (
-            <div className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm">
+            <div
+              role="alert"
+              className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm"
+            >
               {errorMsg}
             </div>
           ) : loading || !data ? (

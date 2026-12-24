@@ -343,7 +343,14 @@ export function updateNotificationSettings(
 
   const nextSmtpEnabled = input.smtpEnabled !== undefined ? (input.smtpEnabled ? 1 : 0) : current.smtp_enabled;
   const nextSmtpHost = input.smtpHost !== undefined ? stripHeaderInjection(input.smtpHost) : current.smtp_host;
-  const nextSmtpPort = input.smtpPort !== undefined ? input.smtpPort : current.smtp_port;
+  const nextSmtpPort =
+    input.smtpPort !== undefined
+      ? typeof input.smtpPort === 'number' && Number.isFinite(input.smtpPort)
+        ? Math.min(65535, Math.max(1, Math.round(input.smtpPort)))
+        : (() => {
+            throw new Error('SMTP port must be a number between 1 and 65535.');
+          })()
+      : current.smtp_port;
   const nextSmtpSecure = input.smtpSecure !== undefined ? input.smtpSecure : current.smtp_secure;
   const nextSmtpUsername = input.smtpUsername !== undefined ? stripHeaderInjection(input.smtpUsername) : current.smtp_username;
   const nextSmtpFrom = input.smtpFrom !== undefined ? stripHeaderInjection(input.smtpFrom) : current.smtp_from;
@@ -383,7 +390,13 @@ export function updateNotificationSettings(
   const nextAlertsRecipients =
     input.alertsRecipients !== undefined ? input.alertsRecipients.trim() : current.alerts_recipients;
   const nextAlertsCooldownSec =
-    input.alertsCooldownSec !== undefined ? input.alertsCooldownSec : current.alerts_cooldown_sec;
+    input.alertsCooldownSec !== undefined
+      ? typeof input.alertsCooldownSec === 'number' && Number.isFinite(input.alertsCooldownSec)
+        ? Math.min(86400, Math.max(0, Math.round(input.alertsCooldownSec)))
+        : (() => {
+            throw new Error('Alert cooldown must be a number between 0 and 86400 seconds.');
+          })()
+      : current.alerts_cooldown_sec;
 
   if (nextSmtpFrom && !EMAIL_REGEX.test(nextSmtpFrom)) {
     throw new Error('Invalid SMTP "From" email address.');

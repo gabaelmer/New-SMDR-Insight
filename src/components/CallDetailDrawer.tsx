@@ -251,7 +251,26 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
         </div>
 
         <div className="px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
-          <div className="glass-seg" role="tablist" aria-label="Call record sections">
+          <div
+            className="glass-seg"
+            role="tablist"
+            aria-label="Call record sections"
+            onKeyDown={(e) => {
+              const order = ['overview', 'timeline', 'accounting', 'raw', 'fields', 'diagnostics', 'lifecycle'] as const;
+              const idx = order.indexOf(tab);
+              let nextIdx = -1;
+              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = order.length - 1;
+              if (nextIdx >= 0) {
+                e.preventDefault();
+                setTab(order[nextIdx]);
+                const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                btns[nextIdx]?.focus();
+              }
+            }}
+          >
             {(
               [
                 ['overview', 'Overview'],
@@ -268,6 +287,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                 type="button"
                 role="tab"
                 aria-selected={tab === id}
+                tabIndex={tab === id ? 0 : -1}
                 onClick={() => setTab(id)}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300"
               >
@@ -531,6 +551,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                             <button
                               key={f.name}
                               type="button"
+                              aria-pressed={active}
                               onMouseEnter={() => setHighlightField(f.name)}
                               onClick={() => setHighlightField(active ? null : f.name)}
                               className={`px-2 py-1 text-[11px] font-mono rounded-lg border transition-colors whitespace-nowrap ${
@@ -643,7 +664,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <li>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">1. Received by Collector</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                        Source: {firstLeg?.source_type || 'tcp'} · {formatTimestamp(firstLeg?.received_at || data.call.started_at)} · Raw #{firstLeg?.raw_record_id ?? '—'}
+                        Source: {firstLeg?.source_type || 'tcp'} · {firstLeg?.received_at ? formatTimestamp(firstLeg.received_at) : formatTimestamp(data.call.started_at, data.call.pbx_timezone)} · Raw #{firstLeg?.raw_record_id ?? '—'}
                       </div>
                     </li>
                     <li>

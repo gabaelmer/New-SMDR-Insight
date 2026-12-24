@@ -153,6 +153,17 @@ describe('Carrier Invoice Parsing & Normalization Helpers', () => {
     expect(rows).toEqual([['2026-12-01', '09171234567', '02:05', '₱1,234.50', 'Line, "quoted"']]);
   });
 
+  it('rejects unclosed quoted CSV fields and preserves mid-field quotes literally', () => {
+    expect(() => parseCsvTable('Date,Notes\n2026-12-01,"unclosed quote')).toThrow(/unclosed quoted field/i);
+
+    const { headers, rows } = parseCsvTable('Date,Label,Amount\n2026-12-01,Part 12"A,10.00\n2026-12-02,Next,20.00');
+    expect(headers).toEqual(['Date', 'Label', 'Amount']);
+    expect(rows).toEqual([
+      ['2026-12-01', 'Part 12"A', '10.00'],
+      ['2026-12-02', 'Next', '20.00'],
+    ]);
+  });
+
   it('auto-detects common carrier invoice headers', () => {
     expect(
       detectColumnMapping(['Timestamp', 'Destination', 'Talk Time', 'Total Charge', 'Ref'])

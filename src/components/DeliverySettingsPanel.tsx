@@ -115,6 +115,7 @@ export function DeliverySettingsPanel({
   const [statusFilter, setStatusFilter] = useState<'all' | 'sent' | 'pending' | 'retry_pending' | 'failed'>('all');
   const [channelFilter, setChannelFilter] = useState<'all' | 'email' | 'webhook'>('all');
 
+  const [smtpPortDraft, setSmtpPortDraft] = useState(String(DEFAULT_SETTINGS.smtpPort));
   const [smtpPassword, setSmtpPassword] = useState('');
   const [clearSmtpPassword, setClearSmtpPassword] = useState(false);
   const [webhookSecret, setWebhookSecret] = useState('');
@@ -148,6 +149,7 @@ export function DeliverySettingsPanel({
       );
       if (!mountedRef.current || seq !== settingsSeqRef.current) return;
       setSettings(settingsRes.settings);
+      setSmtpPortDraft(String(settingsRes.settings.smtpPort));
       setSummary(settingsRes.summary);
     } catch (err) {
       if (!mountedRef.current || seq !== settingsSeqRef.current) return;
@@ -198,11 +200,18 @@ export function DeliverySettingsPanel({
     setSaving(true);
     setNotice('');
     setErrorMsg('');
+    const trimmedPort = smtpPortDraft.trim();
+    const parsedPort = Number(trimmedPort);
+    if (!trimmedPort || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      setErrorMsg('SMTP port must be a whole number between 1 and 65535.');
+      setSaving(false);
+      return;
+    }
     try {
       const payload: Record<string, unknown> = {
         smtpEnabled: settings.smtpEnabled,
         smtpHost: settings.smtpHost.trim(),
-        smtpPort: Number(settings.smtpPort) || 587,
+        smtpPort: parsedPort,
         smtpSecure: settings.smtpSecure,
         smtpUsername: settings.smtpUsername.trim(),
         smtpFrom: settings.smtpFrom.trim(),
@@ -231,6 +240,7 @@ export function DeliverySettingsPanel({
       );
       if (!mountedRef.current) return;
       setSettings(res.settings);
+      setSmtpPortDraft(String(res.settings.smtpPort));
       setSummary(res.summary);
       setSmtpPassword('');
       setClearSmtpPassword(false);
@@ -431,8 +441,8 @@ export function DeliverySettingsPanel({
                   min={1}
                   max={65535}
                   disabled={!canEdit}
-                  value={settings.smtpPort}
-                  onChange={(e) => setSettings((s) => ({ ...s, smtpPort: Number(e.target.value) || 587 }))}
+                  value={smtpPortDraft}
+                  onChange={(e) => setSmtpPortDraft(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                 />
               </label>
@@ -816,7 +826,11 @@ export function DeliverySettingsPanel({
               {deliveries.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                    {loading ? 'Loading delivery history...' : 'No outbound deliveries recorded yet.'}
+                    {loading
+                      ? 'Loading delivery history...'
+                      : errorMsg
+                        ? 'Unable to load delivery history. Retry or refresh.'
+                        : 'No outbound deliveries recorded yet.'}
                   </td>
                 </tr>
               ) : (

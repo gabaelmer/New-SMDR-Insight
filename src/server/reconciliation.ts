@@ -99,7 +99,8 @@ export function parseCsvTable(rawContent: string): { headers: string[]; rows: st
       continue;
     }
 
-    if (ch === '"') {
+    if (ch === '"' && field.trim().length === 0) {
+      field = '';
       inQuotes = true;
     } else if (ch === ',') {
       row.push(field.trim());
@@ -128,6 +129,10 @@ export function parseCsvTable(rawContent: string): { headers: string[]; rows: st
     } else {
       field += ch;
     }
+  }
+
+  if (inQuotes) {
+    throw new Error('Malformed CSV file: unclosed quoted field.');
   }
 
   if (field.length > 0 || row.length > 0) {

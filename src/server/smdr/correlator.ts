@@ -181,15 +181,17 @@ export function processAndCorrelateParsedLeg(params: {
         JSON.stringify(parsed.diagnostics)
       );
 
-    const evInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
-      params.pbxId,
-      parsed.recordType === 'clock_malfunction' ? 'critical' : 'info',
-      parsed.recordType === 'clock_malfunction'
-        ? 'MiVB Clock Malfunction SMDR Record'
-        : 'MiVB Time Change SMDR Record',
-      parsed.diagnostics.join(' ')
-    );
-    enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+    if (legRes.changes > 0) {
+      const evInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
+        params.pbxId,
+        parsed.recordType === 'clock_malfunction' ? 'critical' : 'info',
+        parsed.recordType === 'clock_malfunction'
+          ? 'MiVB Clock Malfunction SMDR Record'
+          : 'MiVB Time Change SMDR Record',
+        parsed.diagnostics.join(' ')
+      );
+      enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+    }
 
     db.prepare(
       "UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ?, correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"

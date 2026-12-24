@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
+import { Notice } from './Notice.tsx';
 
 interface ChangePasswordModalProps {
   open: boolean;
@@ -30,9 +31,6 @@ export function ChangePasswordModal({
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-
-  const savingRef = useRef(saving);
-  savingRef.current = saving;
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -147,9 +145,9 @@ export function ChangePasswordModal({
         </div>
 
         {errorMsg && (
-          <div role="alert" className="px-3.5 py-2.5 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
+          <Notice variant="error" className="rounded-[12px]">
             {errorMsg}
-          </div>
+          </Notice>
         )}
 
         {successMsg ? (

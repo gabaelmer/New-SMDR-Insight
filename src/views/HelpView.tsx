@@ -325,7 +325,7 @@ const MODULE_GUIDE: Array<{
     tab: 'inspector',
     title: 'SMDR Inspector',
     icon: Terminal,
-    roles: 'View: All · Import & Reprocess Quarantine: Super Admin & System Admin',
+    roles: 'View: Super/System/Billing Admin & Auditor · Import & Reprocess Quarantine: Super Admin & System Admin',
     subTabs: ['Raw Records', 'Quarantine Queue', 'Collector Stream', 'Historical Import', 'Profile Offset Map'],
     description:
       'Low-level fixed-width SMDR diagnostic workbench for inspecting raw ASCII records, byte offsets, live TCP stream lines, and malformed record recovery.',

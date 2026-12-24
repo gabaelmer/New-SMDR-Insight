@@ -1548,7 +1548,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   if ((!pbxData || !orgData) && errorMsg) {
     return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div
+        role="alert"
+        className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4"
+      >
         <span>{errorMsg}</span>
         <button
           type="button"

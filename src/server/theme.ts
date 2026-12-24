@@ -76,8 +76,14 @@ export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'upda
   const next: Omit<UiThemeSettings, 'updatedAt'> = {
     designStyle: 'glass',
     colorMode: partial.colorMode ?? current.colorMode,
-    glassBlurPx: partial.glassBlurPx !== undefined ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx))) : current.glassBlurPx,
-    glassTintPct: partial.glassTintPct !== undefined ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct))) : current.glassTintPct,
+    glassBlurPx:
+      typeof partial.glassBlurPx === 'number' && Number.isFinite(partial.glassBlurPx)
+        ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx)))
+        : current.glassBlurPx,
+    glassTintPct:
+      typeof partial.glassTintPct === 'number' && Number.isFinite(partial.glassTintPct)
+        ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct)))
+        : current.glassTintPct,
     accentHue: partial.accentHue ?? current.accentHue,
   };
 

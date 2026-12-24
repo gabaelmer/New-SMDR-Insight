@@ -6,11 +6,11 @@ import {
   Search,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
+import { Notice } from './Notice.tsx';
 
 type ReconciliationStatus = 'matched' | 'variance' | 'unmatched_invoice' | 'unmatched_smdr';
 
@@ -346,6 +346,7 @@ export function CarrierReconciliationPanel({
         '/api/v1/accounting/reconciliation/import',
         { method: 'POST', body: formData }
       );
+      if (!mountedRef.current) return;
       setNotice(
         `Reconciled "${res.batch.name}" (${res.batch.total_invoice_lines} lines: ${res.batch.matched_count} matched, ${res.batch.variance_count} variance, ${res.batch.unmatched_invoice_count} invoice only, ${res.batch.unmatched_smdr_count} SMDR only${res.skippedRows > 0 ? `, ${res.skippedRows} skipped` : ''}).`
       );
@@ -358,14 +359,19 @@ export function CarrierReconciliationPanel({
       const isSameSelected = selectedBatchId === res.batch.id;
       setShowImportForm(false);
       await loadBatches(res.batch.id);
+      if (!mountedRef.current) return;
       setSelectedBatchId(res.batch.id);
       if (isSameSelected) {
         await loadBatchDetail(res.batch.id, 'all', '', 0);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Carrier reconciliation failed.');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Carrier reconciliation failed.');
+      }
     } finally {
-      setImporting(false);
+      if (mountedRef.current) {
+        setImporting(false);
+      }
     }
   }
 
@@ -427,37 +433,15 @@ export function CarrierReconciliationPanel({
   return (
     <div className="space-y-5 min-w-0">
       {notice && (
-        <div
-          role="status"
-          className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-3"
-        >
-          <span>{notice}</span>
-          <button
-            type="button"
-            aria-label="Dismiss message"
-            onClick={() => setNotice('')}
-            className="text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white p-1"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <Notice variant="success" onDismiss={() => setNotice('')}>
+          {notice}
+        </Notice>
       )}
 
       {errorMsg && (
-        <div
-          role="alert"
-          className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200 flex items-center justify-between gap-3"
-        >
-          <span>{errorMsg}</span>
-          <button
-            type="button"
-            aria-label="Dismiss error"
-            onClick={() => setErrorMsg('')}
-            className="text-red-800 hover:text-red-950 dark:text-red-200 dark:hover:text-white p-1"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <Notice variant="error" onDismiss={() => setErrorMsg('')}>
+          {errorMsg}
+        </Notice>
       )}
 
       {/* Import Section */}

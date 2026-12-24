@@ -186,7 +186,13 @@ export function verifyToken(token: string): SessionUser | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (!parsed || typeof parsed.sub !== 'number' || parsed.exp < Date.now()) {
+    if (
+      !parsed ||
+      typeof parsed.sub !== 'number' ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp < Date.now()
+    ) {
       return null;
     }
     const row = db

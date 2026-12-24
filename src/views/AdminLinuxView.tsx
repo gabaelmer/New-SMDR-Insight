@@ -197,6 +197,9 @@ export function AdminLinuxView({
   const mountedRef = useRef(true);
   const overviewSeqRef = useRef(0);
   const doctorSeqRef = useRef(0);
+  const commissioningSeqRef = useRef(0);
+  const uiThemeRef = useRef(uiTheme);
+  uiThemeRef.current = uiTheme;
 
   // Admin password reset state
   const [resetTarget, setResetTarget] = useState<{ id: number; username: string } | null>(null);
@@ -254,7 +257,13 @@ export function AdminLinuxView({
         setDepartmentId((prev) => prev || String(res.departments![0].id));
       }
       if (res.uiTheme) {
-        onThemeChange(normalizeUiTheme(res.uiTheme, uiTheme));
+        const currentTheme = uiThemeRef.current;
+        onThemeChange(
+          normalizeUiTheme(
+            { ...res.uiTheme, colorMode: currentTheme.colorMode },
+            currentTheme
+          )
+        );
       }
     } catch (err) {
       if (!mountedRef.current || seq !== overviewSeqRef.current) return;
@@ -562,14 +571,17 @@ export function AdminLinuxView({
           ? { ...commissioning.acceptance, [key]: !commissioning.acceptance[key] }
           : commissioning.acceptance,
     };
+    const seq = ++commissioningSeqRef.current;
     setCommissioning((prev) => ({ ...prev, ...nextState }));
     try {
       const saved = await apiFetch<typeof commissioning>('/api/v1/admin/commissioning', {
         method: 'PUT',
         body: JSON.stringify(nextState),
       });
+      if (!mountedRef.current || seq !== commissioningSeqRef.current) return;
       setCommissioning(saved);
     } catch (err) {
+      if (!mountedRef.current || seq !== commissioningSeqRef.current) return;
       setCommissioning(previousCommissioning);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save commissioning checklist');
     }
@@ -579,7 +591,10 @@ export function AdminLinuxView({
 
   if (!data && errorMsg) {
     return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div
+        role="alert"
+        className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4"
+      >
         <span>{errorMsg}</span>
         <button
           type="button"

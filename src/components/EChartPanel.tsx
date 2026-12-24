@@ -216,20 +216,25 @@ export function EChartPanel({
     });
 
     const observer = new ResizeObserver(() => {
-      chart.resize();
+      if (!chart.isDisposed()) {
+        chart.resize();
+      }
     });
     observer.observe(el);
 
     return () => {
       observer.disconnect();
-      chart.dispose();
+      if (!chart.isDisposed()) {
+        chart.dispose();
+      }
       chartRef.current = null;
     };
   }, [dark]);
 
   useEffect(() => {
-    if (!chartRef.current) return;
-    chartRef.current.setOption(
+    const chart = chartRef.current;
+    if (!chart || chart.isDisposed()) return;
+    chart.setOption(
       {
         backgroundColor: 'transparent',
         animationDuration: 360,
@@ -242,7 +247,7 @@ export function EChartPanel({
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart) return;
+    if (!chart || chart.isDisposed()) return;
     const prev = prevLegendHighlightRef.current;
     if (prev !== null && prev !== highlightIndex) {
       chart.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex: prev });

@@ -1654,7 +1654,7 @@ export async function writeReportExportFile(params: {
         dataset.columns.map(escapeCsvCell).join(','),
         ...allExportRows.map((r) => r.map(escapeCsvCell).join(',')),
       ];
-      fs.writeFileSync(tmpPath, lines.join('\n'), { encoding: 'utf8', flag: 'wx' });
+      fs.writeFileSync(tmpPath, '\uFEFF' + lines.join('\n'), { encoding: 'utf8', flag: 'wx' });
     } else if (params.format === 'xlsx') {
       const toXlsxCell = (val: string | number, bold = false) => {
         if (typeof val === 'number' && Number.isFinite(val)) {

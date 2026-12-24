@@ -791,6 +791,6 @@ export function exportReconciliationCsv(batchId: number, statusFilter?: string):
   const safeBase = detail.batch.name.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40) || `batch-${batchId}`;
   return {
     fileName: `reconciliation-${safeBase}.csv`,
-    csv: lines.join('\r\n'),
+    csv: '\uFEFF' + lines.join('\r\n'),
   };
 }

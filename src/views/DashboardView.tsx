@@ -401,7 +401,10 @@ export function DashboardView({
 
   if (!data) {
     return (
-      <div className="glass-panel p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div
+        role="alert"
+        className="glass-panel p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4"
+      >
         <span>{errorMsg || 'Dashboard metrics are unavailable.'}</span>
         <button
           type="button"

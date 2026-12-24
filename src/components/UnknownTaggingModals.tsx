@@ -7,6 +7,7 @@ import type {
   UnknownExtensionRegistryItem,
   UnknownTrunkItem,
 } from '../types/smdr.ts';
+import { Notice } from './Notice.tsx';
 
 export interface OrgRefData {
   sites: Array<{ id: number; name: string }>;
@@ -167,9 +168,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           {error && (
-            <div role="alert" className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
+            <Notice variant="error" className="rounded-[10px]">
               {error}
-            </div>
+            </Notice>
           )}
 
           <div className="glass-seg w-full grid grid-cols-2">
@@ -194,8 +195,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
 
           {empMode === 'existing' ? (
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Employee</label>
+              <label htmlFor="assign-ext-employee" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Employee</label>
               <select
+                id="assign-ext-employee"
                 value={employeeId}
                 onChange={(e) => setEmployeeId(e.target.value)}
                 className="glass-input w-full px-3 py-2"
@@ -213,8 +215,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
             <div className="space-y-3 rounded-[12px] border border-[var(--glass-line)] bg-white/35 dark:bg-white/5 p-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Full Name *</label>
+                  <label htmlFor="assign-ext-fullname" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Full Name *</label>
                   <input
+                    id="assign-ext-fullname"
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
@@ -224,8 +227,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Employee Code (optional)</label>
+                  <label htmlFor="assign-ext-empcode" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Employee Code (optional)</label>
                   <input
+                    id="assign-ext-empcode"
                     type="text"
                     value={employeeCode}
                     onChange={(e) => setEmployeeCode(e.target.value)}
@@ -234,8 +238,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Email (optional)</label>
+                  <label htmlFor="assign-ext-email" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Email (optional)</label>
                   <input
+                    id="assign-ext-email"
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -265,6 +270,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
                 </div>
                 {deptMode === 'existing' && (
                   <select
+                    aria-label="Existing department"
                     value={departmentId}
                     onChange={(e) => setDepartmentId(e.target.value)}
                     className="glass-input w-full px-3 py-2"
@@ -282,6 +288,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
                     <div>
                       <input
                         type="text"
+                        aria-label="New department name"
                         value={newDepartmentName}
                         onChange={(e) => setNewDepartmentName(e.target.value)}
                         placeholder="Department name *"
@@ -292,6 +299,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
                     <div>
                       <input
                         type="text"
+                        aria-label="New department division"
                         value={newDepartmentDivision}
                         onChange={(e) => setNewDepartmentDivision(e.target.value)}
                         placeholder="Division (e.g. Operations)"
@@ -306,8 +314,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Extension Label</label>
+              <label htmlFor="assign-ext-label" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Extension Label</label>
               <input
+                id="assign-ext-label"
                 type="text"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
@@ -316,8 +325,9 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
               />
             </div>
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Extension Type</label>
+              <label htmlFor="assign-ext-type" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Extension Type</label>
               <select
+                id="assign-ext-type"
                 value={extensionType}
                 onChange={(e) => setExtensionType(e.target.value as typeof extensionType)}
                 className="glass-input w-full px-3 py-2"
@@ -472,14 +482,15 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           {error && (
-            <div role="alert" className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
+            <Notice variant="error" className="rounded-[10px]">
               {error}
-            </div>
+            </Notice>
           )}
 
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
+            <label htmlFor="tag-trunk-desc" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
             <input
+              id="tag-trunk-desc"
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -518,8 +529,9 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
 
           {groupMode === 'existing' && (
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Trunk Group</label>
+              <label htmlFor="tag-trunk-group" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Trunk Group</label>
               <select
+                id="tag-trunk-group"
                 value={trunkGroupId}
                 onChange={(e) => setTrunkGroupId(e.target.value)}
                 className="glass-input w-full px-3 py-2"
@@ -538,8 +550,9 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
           {groupMode === 'new' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-[12px] border border-[var(--glass-line)] bg-white/35 dark:bg-white/5 p-3">
               <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Group Code *</label>
+                <label htmlFor="tag-trunk-group-code" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Group Code *</label>
                 <input
+                  id="tag-trunk-group-code"
                   type="text"
                   value={newGroupCode}
                   onChange={(e) => setNewGroupCode(e.target.value)}
@@ -549,8 +562,9 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Trunk Type</label>
+                <label htmlFor="tag-trunk-group-type" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Trunk Type</label>
                 <select
+                  id="tag-trunk-group-type"
                   value={newGroupType}
                   onChange={(e) => setNewGroupType(e.target.value as 'public' | 'private')}
                   className="glass-input w-full px-3 py-2"
@@ -560,8 +574,9 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
                 </select>
               </div>
               <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Group Name *</label>
+                <label htmlFor="tag-trunk-group-name" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Group Name *</label>
                 <input
+                  id="tag-trunk-group-name"
                   type="text"
                   value={newGroupName}
                   onChange={(e) => setNewGroupName(e.target.value)}
@@ -727,15 +742,16 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           {error && (
-            <div role="alert" className="rounded-[10px] border border-rose-300/70 bg-rose-500/10 px-3 py-2 text-rose-800 dark:text-rose-200">
+            <Notice variant="error" className="rounded-[10px]">
               {error}
-            </div>
+            </Notice>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
             <div className="sm:col-span-2">
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description *</label>
+              <label htmlFor="tag-ac-desc" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description *</label>
               <input
+                id="tag-ac-desc"
                 type="text"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -785,8 +801,9 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
 
           {ccMode === 'existing' && (
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Cost Center</label>
+              <label htmlFor="tag-ac-cc" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Cost Center</label>
               <select
+                id="tag-ac-cc"
                 value={costCenterId}
                 onChange={(e) => setCostCenterId(e.target.value)}
                 className="glass-input w-full px-3 py-2"
@@ -806,8 +823,9 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
             <div className="space-y-2.5 rounded-[12px] border border-[var(--glass-line)] bg-white/35 dark:bg-white/5 p-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Cost Center Code *</label>
+                  <label htmlFor="tag-ac-cc-code" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Cost Center Code *</label>
                   <input
+                    id="tag-ac-cc-code"
                     type="text"
                     value={newCcCode}
                     onChange={(e) => setNewCcCode(e.target.value)}
@@ -817,8 +835,9 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Cost Center Name *</label>
+                  <label htmlFor="tag-ac-cc-name" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Cost Center Name *</label>
                   <input
+                    id="tag-ac-cc-name"
                     type="text"
                     value={newCcName}
                     onChange={(e) => setNewCcName(e.target.value)}
@@ -848,6 +867,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
                 </div>
                 {deptMode === 'existing' && (
                   <select
+                    aria-label="Existing department"
                     value={departmentId}
                     onChange={(e) => setDepartmentId(e.target.value)}
                     className="glass-input w-full px-3 py-2"
@@ -863,6 +883,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
                 {deptMode === 'new' && (
                   <input
                     type="text"
+                    aria-label="New department name"
                     value={newDepartmentName}
                     onChange={(e) => setNewDepartmentName(e.target.value)}
                     placeholder="New department name *"

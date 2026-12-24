@@ -517,46 +517,46 @@ export function LoginForm({
         {error && (
           <div
             role="alert"
-            aria-live="assertive"
-            className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${
+            className={`rounded-xl px-3 py-2 text-xs border space-y-1 ${
               connectionFailed
                 ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200'
                 : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
-              {connectionFailed ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                  <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Server unreachable</span>
-                </span>
-              ) : (
-                <>
-                  <AlertCircle
-                    className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400"
-                    aria-hidden="true"
-                  />
-                  <span>{error}</span>
-                </>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                {connectionFailed ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Server unreachable</span>
+                  </span>
+                ) : (
+                  <>
+                    <AlertCircle
+                      className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400"
+                      aria-hidden="true"
+                    />
+                    <span>{error}</span>
+                  </>
+                )}
+              </div>
+              {connectionFailed && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
               )}
             </div>
             {connectionFailed && (
-              <button
-                type="button"
-                onClick={onRetry}
-                className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer whitespace-nowrap"
-              >
-                <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                <span>Retry</span>
-              </button>
+              <p className="text-[11px] text-amber-900/85 dark:text-amber-200/85 leading-relaxed">
+                {error} Verify the SMDR Insight service is running and try again.
+              </p>
             )}
           </div>
-        )}
-
-        {connectionFailed && error && (
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {error} Verify the SMDR Insight service is running and try again.
-          </p>
         )}
 
         <button

@@ -231,21 +231,34 @@ export function emitSimulatedBurst(fragmented = false): { sentCount: number; act
   const records = sampleSet.map((s) => s.raw);
   const payload = records.join('\r\n') + '\r\n';
 
+  const safeWrite = (socket: net.Socket, chunk: string) => {
+    if (socket.destroyed || !socket.writable) {
+      clients.delete(socket);
+      return;
+    }
+    try {
+      socket.write(chunk);
+    } catch {
+      clients.delete(socket);
+    }
+  };
+
   let activeSockets = 0;
   for (const socket of clients) {
-    if (!socket.destroyed) {
+    if (!socket.destroyed && socket.writable) {
       activeSockets++;
       if (fragmented) {
         // Deliberately split across arbitrary byte boundaries to test TCP stream reassembly
         const mid = Math.floor(payload.length / 2);
-        socket.write(payload.slice(0, mid));
+        safeWrite(socket, payload.slice(0, mid));
         const timer = setTimeout(() => {
           fragmentTimers.delete(timer);
-          if (!socket.destroyed) socket.write(payload.slice(mid));
+          safeWrite(socket, payload.slice(mid));
         }, 45);
+        timer.unref?.();
         fragmentTimers.add(timer);
       } else {
-        socket.write(payload);
+        safeWrite(socket, payload);
       }
     }
   }

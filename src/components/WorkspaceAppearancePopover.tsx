@@ -158,7 +158,7 @@ export function WorkspaceAppearancePopover({
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Close appearance menu"
-              className="p-1 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+              className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -299,12 +299,12 @@ export function WorkspaceAppearancePopover({
 
           <div aria-live="polite" className="empty:hidden space-y-1">
             {statusMsg && (
-              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+              <div role="status" className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
                 {statusMsg}
               </div>
             )}
             {errorMsg && (
-              <div className="text-[11px] text-red-700 dark:text-red-400 font-medium">
+              <div role="alert" className="text-[11px] text-red-700 dark:text-red-400 font-medium">
                 {errorMsg}
               </div>
             )}

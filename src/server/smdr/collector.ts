@@ -727,31 +727,39 @@ class SmdrCollectorManager {
 
     const truncated = cleaned.slice(0, 512);
     const nowIso = new Date().toISOString();
-    const rawInsert = db
-      .prepare(
-        `INSERT INTO raw_smdr_records (
-          pbx_id, received_at, source_type, raw_text, record_length, parse_status, correlation_status
-        ) VALUES (?, ?, 'tcp', ?, ?, 'quarantined', 'pending')`
-      )
-      .run(pbxId, nowIso, truncated, cleaned.length);
-    const rawId = Number(rawInsert.lastInsertRowid);
-
     const msg =
       errorCode === 'FRAME_OVERFLOW'
         ? `SMDR TCP frame exceeded ${MAX_FRAME_BUFFER_BYTES} bytes (${cleaned.length} bytes) during ${reason}. Buffer discarded safely.`
         : `Socket ${reason} with incomplete frame (${cleaned.length} bytes): ${truncated.slice(0, 80)}`;
 
-    db.prepare(
-      `INSERT INTO smdr_parse_errors (
-        raw_record_id, pbx_id, error_code, error_message, raw_text, record_length
-      ) VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(rawId, pbxId, errorCode, msg, truncated, cleaned.length);
+    try {
+      db.transaction(() => {
+        const exists = db.prepare('SELECT 1 FROM pbx_systems WHERE id = ?').get(pbxId);
+        if (!exists) return;
+        const rawInsert = db
+          .prepare(
+            `INSERT INTO raw_smdr_records (
+              pbx_id, received_at, source_type, raw_text, record_length, parse_status, correlation_status
+            ) VALUES (?, ?, 'tcp', ?, ?, 'quarantined', 'pending')`
+          )
+          .run(pbxId, nowIso, truncated, cleaned.length);
+        const rawId = Number(rawInsert.lastInsertRowid);
 
-    db.prepare(
-      'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
-    ).run(pbxId, errorCode === 'FRAME_OVERFLOW' ? 'frame_overflow' : 'incomplete_frame', msg);
+        db.prepare(
+          `INSERT INTO smdr_parse_errors (
+            raw_record_id, pbx_id, error_code, error_message, raw_text, record_length
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        ).run(rawId, pbxId, errorCode, msg, truncated, cleaned.length);
 
-    db.prepare('UPDATE pbx_systems SET error_count = error_count + 1 WHERE id = ?').run(pbxId);
+        db.prepare(
+          'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
+        ).run(pbxId, errorCode === 'FRAME_OVERFLOW' ? 'frame_overflow' : 'incomplete_frame', msg);
+
+        db.prepare('UPDATE pbx_systems SET error_count = error_count + 1 WHERE id = ?').run(pbxId);
+      })();
+    } catch (err) {
+      console.error(`[SMDR Collector PBX #${pbxId}] Failed to record frame diagnostic:`, err);
+    }
   }
 
   startAll(): void {
@@ -797,7 +805,11 @@ class SmdrCollectorManager {
     }
     this.connections.delete(pbxId);
     if (db.open) {
-      db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
+      try {
+        db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
+      } catch {
+        // Ignore if controller row was deleted concurrently
+      }
     }
   }
 
@@ -855,13 +867,22 @@ class SmdrCollectorManager {
         }
         state.attempt = 0;
         const now = new Date().toISOString();
-        db.prepare("UPDATE pbx_systems SET status = 'connected', last_connected_at = ? WHERE id = ?").run(
-          now,
-          pbxId
-        );
-        db.prepare(
-          'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
-        ).run(pbxId, 'connected', `TCP stream established to ${latest.ip_address}:${latest.smdr_port}`);
+        try {
+          const exists = db.prepare('SELECT 1 FROM pbx_systems WHERE id = ?').get(pbxId);
+          if (!exists) {
+            socket.destroy();
+            return;
+          }
+          db.prepare("UPDATE pbx_systems SET status = 'connected', last_connected_at = ? WHERE id = ?").run(
+            now,
+            pbxId
+          );
+          db.prepare(
+            'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
+          ).run(pbxId, 'connected', `TCP stream established to ${latest.ip_address}:${latest.smdr_port}`);
+        } catch (err) {
+          console.error(`[SMDR Collector PBX #${pbxId}] Failed to record connect event:`, err);
+        }
       });
 
       socket.on('data', (chunk: Buffer) => {
@@ -905,10 +926,20 @@ class SmdrCollectorManager {
           clearTimeout(state.timer);
           state.timer = null;
         }
-        db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
-        db.prepare(
-          'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
-        ).run(pbxId, 'disconnected', reason);
+        try {
+          const exists = db.prepare('SELECT 1 FROM pbx_systems WHERE id = ?').get(pbxId);
+          if (!exists) {
+            state.stopped = true;
+            this.connections.delete(pbxId);
+            return;
+          }
+          db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
+          db.prepare(
+            'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
+          ).run(pbxId, 'disconnected', reason);
+        } catch (err) {
+          console.error(`[SMDR Collector PBX #${pbxId}] Failed to record disconnect event:`, err);
+        }
 
         const baseDelay = Math.min(
           latest.max_reconnect_sec,
@@ -917,6 +948,7 @@ class SmdrCollectorManager {
         const jitter = Math.random() * 1.5;
         state.attempt = Math.min(state.attempt + 1, 6);
         state.timer = setTimeout(openSocket, (baseDelay + jitter) * 1000);
+        state.timer.unref?.();
       };
 
       socket.on('error', (err) => {
@@ -929,7 +961,12 @@ class SmdrCollectorManager {
         scheduleReconnect('Remote MiVB SMDR TCP socket closed.');
       });
 
-      socket.connect(latest.smdr_port, latest.ip_address);
+      try {
+        socket.connect(latest.smdr_port, latest.ip_address);
+      } catch (err) {
+        socket.destroy();
+        scheduleReconnect(`Connect failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     };
 
     openSocket();

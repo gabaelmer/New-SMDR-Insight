@@ -959,10 +959,10 @@ export function ReportsAlertsView({
       const failCount = results.length - okCount;
       setSelectedAlertIds([]);
       if (okCount > 0) {
-        setNotice(`Acknowledged ${okCount} selected alert${okCount === 1 ? '' : 's'}${failCount > 0 ? ` (${failCount} failed)` : ''}.`);
+        setNotice(`Acknowledged ${okCount} selected alert${okCount === 1 ? '' : 's'}.`);
       }
-      if (failCount > 0 && okCount === 0) {
-        setErrorMsg('Failed to acknowledge selected alerts.');
+      if (failCount > 0) {
+        setErrorMsg(`Failed to acknowledge ${failCount} selected alert${failCount === 1 ? '' : 's'}.`);
       }
       await loadAlerts();
       onAlertsChanged?.();
@@ -3232,8 +3232,9 @@ export function ReportsAlertsView({
                   </span>
                   <button
                     type="button"
+                    aria-label="Close run history"
                     onClick={() => setSelectedScheduleRuns(null)}
-                    className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                    className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                   >
                     <X className="w-4 h-4" />
                   </button>

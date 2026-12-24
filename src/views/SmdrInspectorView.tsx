@@ -1,5 +1,6 @@
 import { Check, Copy, Pause, Play, RefreshCw, Terminal, Upload, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Notice } from '../components/Notice.tsx';
 import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
@@ -544,15 +545,15 @@ export function SmdrInspectorView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 shrink-0">
+        <Notice variant="success" className="shrink-0" onDismiss={() => setNotice('')}>
           {notice}
-        </div>
+        </Notice>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200 shrink-0">
+        <Notice variant="error" className="shrink-0" onDismiss={() => setErrorMsg('')}>
           {errorMsg}
-        </div>
+        </Notice>
       )}
 
       {subTab === 'raw' && (

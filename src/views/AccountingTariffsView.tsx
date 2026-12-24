@@ -4029,7 +4029,10 @@ export function AccountingTariffsView({
             </div>
 
             {errorMsg && (
-              <div className="rounded-[11px] border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-700 dark:text-red-300">
+              <div
+                role="alert"
+                className="rounded-[11px] border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-700 dark:text-red-300"
+              >
                 {errorMsg}
               </div>
             )}

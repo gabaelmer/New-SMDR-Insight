@@ -295,8 +295,14 @@ export function normalizeReportFilters(
   const src = raw && typeof raw === 'object' ? raw : {};
   const includeDates = options?.includeDates ?? true;
 
-  const siteIdNum = Number(src.siteId);
-  const siteId = Number.isInteger(siteIdNum) && siteIdNum > 0 ? siteIdNum : undefined;
+  let siteId: number | undefined;
+  if (src.siteId !== undefined && src.siteId !== null && src.siteId !== '' && src.siteId !== 'all') {
+    const siteIdNum = Number(src.siteId);
+    if (!Number.isInteger(siteIdNum) || siteIdNum <= 0) {
+      throw new Error('Invalid siteId filter.');
+    }
+    siteId = siteIdNum;
+  }
 
   let departmentUnassigned = src.departmentUnassigned === true || src.departmentId === 'unassigned';
   let departmentId: number | undefined;
@@ -371,6 +377,15 @@ export function normalizeReportFilters(
   if (includeDates) {
     if (typeof src.startDate === 'string' && src.startDate.trim()) normalized.startDate = src.startDate.trim();
     if (typeof src.endDate === 'string' && src.endDate.trim()) normalized.endDate = src.endDate.trim();
+    if (
+      normalized.startDate &&
+      normalized.endDate &&
+      /^\d{4}-\d{2}-\d{2}$/.test(normalized.startDate) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(normalized.endDate) &&
+      normalized.startDate > normalized.endDate
+    ) {
+      throw new Error('startDate cannot be after endDate.');
+    }
   }
   if (siteId !== undefined) normalized.siteId = siteId;
   if (departmentId !== undefined) normalized.departmentId = departmentId;

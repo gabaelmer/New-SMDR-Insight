@@ -171,7 +171,7 @@ function listBackupsToPrune(retainCount: number): string[] {
       }
     })
     .filter((x): x is { fileName: string; fullPath: string; mtimeMs: number } => x !== null)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.fileName.localeCompare(a.fileName));
 
   if (files.length <= retainCount) return [];
   return files.slice(retainCount).map((f) => f.fullPath);

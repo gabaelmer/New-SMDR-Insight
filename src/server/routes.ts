@@ -195,9 +195,16 @@ export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: stri
     return { ok: false, error: 'Digit pattern must be 1 to 60 characters.' };
   }
   if (trimmed === '*') return { ok: true };
-  // Reject nested quantifiers / catastrophic backtracking constructs like (a+)+ or ([0-9]*)*
-  if (/(\+|\*|\{\d+,?\d*\})\s*\)*\s*(\+|\*|\?|\{\d+,?\d*\})/.test(trimmed) || /\([^)]*(\+|\*)[^)]*\)\s*(\+|\*|\{)/.test(trimmed)) {
-    return { ok: false, error: 'Digit pattern contains unsafe nested quantifiers.' };
+  // Reject nested quantifiers / catastrophic backtracking constructs like (a+)+, ([0-9]*)*,
+  // quantified alternation groups like (a|aa)+, backreferences, and lookaround assertions.
+  if (
+    /(\+|\*|\{\d+,?\d*\})\s*\)*\s*(\+|\*|\?|\{\d+,?\d*\})/.test(trimmed) ||
+    /\([^)]*(\+|\*)[^)]*\)\s*(\+|\*|\{)/.test(trimmed) ||
+    /\([^)]*\|[^)]*\)\s*(\+|\*|\{\d)/.test(trimmed) ||
+    /\\[1-9]/.test(trimmed) ||
+    /\(\?[=<!]/.test(trimmed)
+  ) {
+    return { ok: false, error: 'Digit pattern contains unsafe regex constructs.' };
   }
   try {
     new RegExp(trimmed);

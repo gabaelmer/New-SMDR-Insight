@@ -1652,7 +1652,12 @@ export function DashboardView({
         </div>
 
         {feedExpanded && recentFeed.length > 0 && (
-          <div className="mt-3 pt-3 border-t border-[var(--glass-line)] overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Recent SMDR activity feed"
+            className="mt-3 pt-3 border-t border-[var(--glass-line)] overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+          >
             <table className="w-full text-xs">
               <thead className="text-slate-500 dark:text-slate-400 border-b border-[var(--glass-line)]">
                 <tr>
@@ -1777,7 +1782,12 @@ export function DashboardView({
               View All
             </button>
           </div>
-          <div className="overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Top extensions by charge table"
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+          >
             <table className="w-full text-xs">
               <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                 <tr>
@@ -1856,7 +1866,12 @@ export function DashboardView({
               Mapping
             </button>
           </div>
-          <div className="overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Trunk groups usage table"
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+          >
             <table className="w-full text-xs">
               <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                 <tr>

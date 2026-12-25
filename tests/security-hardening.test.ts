@@ -22,7 +22,7 @@ import {
   verifyPassword,
 } from '../src/server/auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR } from '../src/server/db.ts';
-import { buildReportDataset, escapeCsvCell, writeReportExportFile } from '../src/server/reports.ts';
+import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
@@ -88,6 +88,7 @@ describe('Input & Regex Safety Helpers', () => {
     expect(isSafeRegexPattern('*').ok).toBe(true);
     expect(isSafeRegexPattern('^09').ok).toBe(true);
     expect(isSafeRegexPattern('^0[2-8]').ok).toBe(true);
+    expect(isSafeRegexPattern('^00(1|44|65)').ok).toBe(true);
 
     expect(isSafeRegexPattern('').ok).toBe(false);
     expect(isSafeRegexPattern('^' + '9'.repeat(65)).ok).toBe(false);
@@ -95,6 +96,26 @@ describe('Input & Regex Safety Helpers', () => {
     expect(isSafeRegexPattern('(a+)+').ok).toBe(false);
     expect(isSafeRegexPattern('([0-9]*)*').ok).toBe(false);
     expect(isSafeRegexPattern('a++').ok).toBe(false);
+    expect(isSafeRegexPattern('(a|aa)+').ok).toBe(false);
+    expect(isSafeRegexPattern('(0|09)*').ok).toBe(false);
+    expect(isSafeRegexPattern('(a)\\1+').ok).toBe(false);
+    expect(isSafeRegexPattern('(?=09)09').ok).toBe(false);
+  });
+
+  it('rejects invalid siteId values and inverted ISO date ranges in normalizeReportFilters', () => {
+    expect(normalizeReportFilters({ siteId: 2 }).siteId).toBe(2);
+    expect(normalizeReportFilters({ siteId: 'all' }).siteId).toBeUndefined();
+    expect(normalizeReportFilters({ siteId: '' }).siteId).toBeUndefined();
+    expect(() => normalizeReportFilters({ siteId: 'abc' })).toThrow(/Invalid siteId filter/i);
+    expect(() => normalizeReportFilters({ siteId: -3 })).toThrow(/Invalid siteId filter/i);
+    expect(() => normalizeReportFilters({ siteId: 1.5 })).toThrow(/Invalid siteId filter/i);
+
+    expect(
+      normalizeReportFilters({ startDate: '2026-12-01', endDate: '2026-12-24' })
+    ).toMatchObject({ startDate: '2026-12-01', endDate: '2026-12-24' });
+    expect(() =>
+      normalizeReportFilters({ startDate: '2026-12-25', endDate: '2026-12-01' })
+    ).toThrow(/startDate cannot be after endDate/i);
   });
 });
 

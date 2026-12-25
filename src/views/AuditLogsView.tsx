@@ -118,9 +118,15 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     }
   }
 
+  const invalidDateRange = Boolean(startDate && endDate && startDate > endDate);
+
   useEffect(() => {
+    if (invalidDateRange) {
+      setErrorMsg('Start date cannot be after end date.');
+      return;
+    }
     loadAuditLogs(1);
-  }, [scope, selectedUser, category, excludeLogins, startDate, endDate, debouncedSearch]);
+  }, [scope, selectedUser, category, excludeLogins, startDate, endDate, debouncedSearch, invalidDateRange]);
 
   async function handleExportCsv() {
     if (exporting) return;
@@ -360,7 +366,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                   setSearch('');
                   setDebouncedSearch('');
                 }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-[26px] h-[26px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
                 aria-label="Clear audit search"
               >
                 <X className="w-3.5 h-3.5" />
@@ -540,7 +546,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               type="button"
               disabled={loading || page <= 1}
               onClick={() => loadAuditLogs(page - 1)}
-              className="glass-btn-secondary p-1.5 disabled:opacity-40"
+              className="glass-btn-secondary min-w-[28px] min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
               aria-label="Previous audit page"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -549,7 +555,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               type="button"
               disabled={loading || page >= totalPages}
               onClick={() => loadAuditLogs(page + 1)}
-              className="glass-btn-secondary p-1.5 disabled:opacity-40"
+              className="glass-btn-secondary min-w-[28px] min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
               aria-label="Next audit page"
             >
               <ChevronRight className="w-3.5 h-3.5" />

@@ -658,7 +658,12 @@ export function SmdrInspectorView({
                 })()}
 
                 {inspectSpec && (
-                  <div className="flex-1 min-h-0 overflow-auto max-h-72 lg:max-h-none">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Extracted SMDR fields table"
+                    className="flex-1 min-h-0 overflow-auto max-h-72 lg:max-h-none focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>

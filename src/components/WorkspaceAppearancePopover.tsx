@@ -35,6 +35,8 @@ export function WorkspaceAppearancePopover({
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const lastSavedThemeRef = useRef<UiThemeSettings>(uiTheme);
   const mountedRef = useRef(true);
   const persistSeqRef = useRef(0);
@@ -54,13 +56,17 @@ export function WorkspaceAppearancePopover({
 
   useEffect(() => {
     if (!open) return;
+    dialogRef.current?.focus({ preventScroll: true });
     function handleOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     }
     function handleEsc(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     }
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -121,6 +127,7 @@ export function WorkspaceAppearancePopover({
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => {
           setStatusMsg('');
@@ -139,9 +146,11 @@ export function WorkspaceAppearancePopover({
 
       {open && (
         <div
+          ref={dialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-label="Workspace appearance settings"
-          className="glass-panel absolute right-0 mt-2 w-[310px] sm:w-[340px] max-w-[calc(100vw-1.5rem)] rounded-[18px] p-4 z-50 space-y-3.5 shadow-2xl"
+          className="glass-panel absolute right-0 mt-2 w-[310px] sm:w-[340px] max-w-[calc(100vw-1.5rem)] rounded-[18px] p-4 z-50 space-y-3.5 shadow-2xl outline-none"
         >
           <div className="flex items-start justify-between gap-2 border-b border-[var(--glass-line)] pb-2.5">
             <div>
@@ -156,7 +165,10 @@ export function WorkspaceAppearancePopover({
             </div>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                setOpen(false);
+                triggerRef.current?.focus({ preventScroll: true });
+              }}
               aria-label="Close appearance menu"
               className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
             >

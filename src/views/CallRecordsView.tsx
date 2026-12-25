@@ -1785,7 +1785,12 @@ export function CallRecordsView({
               </div>
 
               {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto max-h-[68vh]">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Call records table"
+                className="hidden md:block overflow-x-auto max-h-[68vh] focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0 z-10 backdrop-blur-md">
                     <tr>
@@ -2357,7 +2362,12 @@ export function CallRecordsView({
                 Click any call to inspect SMDR & rating trace
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Calls from unknown or unassigned extensions table"
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>

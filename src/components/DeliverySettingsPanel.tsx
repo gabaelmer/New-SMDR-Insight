@@ -116,6 +116,7 @@ export function DeliverySettingsPanel({
   const [channelFilter, setChannelFilter] = useState<'all' | 'email' | 'webhook'>('all');
 
   const [smtpPortDraft, setSmtpPortDraft] = useState(String(DEFAULT_SETTINGS.smtpPort));
+  const [cooldownDraft, setCooldownDraft] = useState(String(DEFAULT_SETTINGS.alertsCooldownSec));
   const [smtpPassword, setSmtpPassword] = useState('');
   const [clearSmtpPassword, setClearSmtpPassword] = useState(false);
   const [webhookSecret, setWebhookSecret] = useState('');
@@ -128,6 +129,7 @@ export function DeliverySettingsPanel({
   const [retryingId, setRetryingId] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [historyError, setHistoryError] = useState('');
 
   const mountedRef = useRef(true);
   const settingsSeqRef = useRef(0);
@@ -150,6 +152,7 @@ export function DeliverySettingsPanel({
       if (!mountedRef.current || seq !== settingsSeqRef.current) return;
       setSettings(settingsRes.settings);
       setSmtpPortDraft(String(settingsRes.settings.smtpPort));
+      setCooldownDraft(String(settingsRes.settings.alertsCooldownSec));
       setSummary(settingsRes.summary);
     } catch (err) {
       if (!mountedRef.current || seq !== settingsSeqRef.current) return;
@@ -161,6 +164,7 @@ export function DeliverySettingsPanel({
     if (!canView) return;
     const seq = ++deliveriesSeqRef.current;
     setLoading(true);
+    setHistoryError('');
     try {
       const qs = new URLSearchParams();
       if (statusFilter !== 'all') qs.set('status', statusFilter);
@@ -174,7 +178,9 @@ export function DeliverySettingsPanel({
       setDeliveries(deliveriesRes.deliveries || []);
     } catch (err) {
       if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load delivery history.');
+      const msg = err instanceof Error ? err.message : 'Unable to load delivery history.';
+      setHistoryError(msg);
+      setErrorMsg(msg);
     } finally {
       if (mountedRef.current && seq === deliveriesSeqRef.current) {
         setLoading(false);
@@ -207,6 +213,13 @@ export function DeliverySettingsPanel({
       setSaving(false);
       return;
     }
+    const trimmedCooldown = cooldownDraft.trim();
+    const parsedCooldown = Number(trimmedCooldown);
+    if (!trimmedCooldown || !Number.isInteger(parsedCooldown) || parsedCooldown < 0 || parsedCooldown > 86400) {
+      setErrorMsg('Alert cooldown must be a whole number between 0 and 86400 seconds.');
+      setSaving(false);
+      return;
+    }
     try {
       const payload: Record<string, unknown> = {
         smtpEnabled: settings.smtpEnabled,
@@ -224,7 +237,7 @@ export function DeliverySettingsPanel({
         alertsWebhookEnabled: settings.alertsWebhookEnabled,
         alertsMinSeverity: settings.alertsMinSeverity,
         alertsRecipients: settings.alertsRecipients.trim(),
-        alertsCooldownSec: Math.max(0, Math.floor(Number(settings.alertsCooldownSec) || 0)),
+        alertsCooldownSec: parsedCooldown,
       };
       if (clearSmtpPassword) payload.clearSmtpPassword = true;
       else if (smtpPassword.length > 0) payload.smtpPassword = smtpPassword;
@@ -241,6 +254,7 @@ export function DeliverySettingsPanel({
       if (!mountedRef.current) return;
       setSettings(res.settings);
       setSmtpPortDraft(String(res.settings.smtpPort));
+      setCooldownDraft(String(res.settings.alertsCooldownSec));
       setSummary(res.summary);
       setSmtpPassword('');
       setClearSmtpPassword(false);
@@ -716,10 +730,8 @@ export function DeliverySettingsPanel({
                 min={0}
                 max={86400}
                 disabled={!canEdit}
-                value={settings.alertsCooldownSec}
-                onChange={(e) =>
-                  setSettings((s) => ({ ...s, alertsCooldownSec: Math.max(0, Number(e.target.value) || 0) }))
-                }
+                value={cooldownDraft}
+                onChange={(e) => setCooldownDraft(e.target.value)}
                 className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
               />
             </label>
@@ -828,7 +840,7 @@ export function DeliverySettingsPanel({
                   <td colSpan={6} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
                     {loading
                       ? 'Loading delivery history...'
-                      : errorMsg
+                      : historyError
                         ? 'Unable to load delivery history. Retry or refresh.'
                         : 'No outbound deliveries recorded yet.'}
                   </td>
@@ -880,7 +892,7 @@ export function DeliverySettingsPanel({
                           type="button"
                           disabled={retryingId !== null}
                           onClick={() => handleRetry(row.id)}
-                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium disabled:opacity-60"
+                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[28px] rounded-[9px] text-[11px] font-medium disabled:opacity-60"
                         >
                           <RotateCcw className="w-3 h-3" />
                           <span>{retryingId === row.id ? 'Retrying...' : 'Retry'}</span>

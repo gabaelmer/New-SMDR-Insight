@@ -170,12 +170,14 @@ export function TelephoneHandset({
           ))}
           {isAuthenticating && (
             <circle cx="50" cy="20" r="3" fill="#F59E0B">
-              <animate
-                attributeName="opacity"
-                values="0.35;1;0.35"
-                dur="0.75s"
-                repeatCount="indefinite"
-              />
+              {!reducedMotion && (
+                <animate
+                  attributeName="opacity"
+                  values="0.35;1;0.35"
+                  dur="0.75s"
+                  repeatCount="indefinite"
+                />
+              )}
             </circle>
           )}
         </g>

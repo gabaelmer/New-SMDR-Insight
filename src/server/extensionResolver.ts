@@ -685,27 +685,14 @@ export interface ResolvedPartyFields {
   transferred_party_display: string | null;
 }
 
-/**
- * High-performance batched party resolver (O(1) lookup after 2 indexed queries).
- * Resolves `Employee Name (Extension Number)` for Calling Party, Called Party,
- * Transferred Party, Third Party, and Primary Extension across any page of call records,
- * while keeping external numbers and trunks untouched.
- */
-export function batchResolveCallParties<T extends ResolvableCallInput>(
-  rows: T[],
-  providedLegsByCallId?: Map<
-    number,
-    Array<{
-      calling_party: string;
-      called_party: string;
-      third_party: string | null;
-      transfer_flag?: string | null;
-    }>
-  >
-): Array<T & ResolvedPartyFields> {
-  if (rows.length === 0) return [];
+interface PbxDirectoryIndex {
+  tzByPbx: Map<number, string>;
+  extEntriesByPbx: Map<number, Map<string, BatchAssignmentEntry[]>>;
+  knownExtSetByPbx: Map<number, Set<string>>;
+  empNameById: Map<number, string>;
+}
 
-  const pbxIds = Array.from(new Set(rows.map((r) => r.pbx_id).filter((id) => Number.isFinite(id))));
+function loadPbxDirectoryIndex(pbxIds: number[]): PbxDirectoryIndex {
   const tzByPbx = new Map<number, string>();
   for (const id of pbxIds) {
     tzByPbx.set(id, getControllerTimeZone(id));
@@ -774,6 +761,54 @@ export function batchResolveCallParties<T extends ResolvableCallInput>(
     }
   }
 
+  return { tzByPbx, extEntriesByPbx, knownExtSetByPbx, empNameById };
+}
+
+function lookupDateOwnerFromIndex(
+  extEntriesByPbx: Map<number, Map<string, BatchAssignmentEntry[]>>,
+  pbxId: number,
+  token: string,
+  callDate: string
+): string | null {
+  const pbxMap = extEntriesByPbx.get(pbxId);
+  if (!pbxMap) return null;
+  const entries = pbxMap.get(token);
+  if (!entries || entries.length === 0) return null;
+  const datePart = callDate.slice(0, 10);
+  for (const entry of entries) {
+    if (
+      entry.effectiveFrom <= datePart &&
+      (!entry.effectiveTo || (entry.effectiveTo >= entry.effectiveFrom && entry.effectiveTo >= datePart))
+    ) {
+      return entry.employeeName;
+    }
+  }
+  return null;
+}
+
+/**
+ * High-performance batched party resolver (O(1) lookup after 2 indexed queries).
+ * Resolves `Employee Name (Extension Number)` for Calling Party, Called Party,
+ * Transferred Party, Third Party, and Primary Extension across any page of call records,
+ * while keeping external numbers and trunks untouched.
+ */
+export function batchResolveCallParties<T extends ResolvableCallInput>(
+  rows: T[],
+  providedLegsByCallId?: Map<
+    number,
+    Array<{
+      calling_party: string;
+      called_party: string;
+      third_party: string | null;
+      transfer_flag?: string | null;
+    }>
+  >
+): Array<T & ResolvedPartyFields> {
+  if (rows.length === 0) return [];
+
+  const pbxIds = Array.from(new Set(rows.map((r) => r.pbx_id).filter((id) => Number.isFinite(id))));
+  const { tzByPbx, extEntriesByPbx, knownExtSetByPbx, empNameById } = loadPbxDirectoryIndex(pbxIds);
+
   // Ensure all explicitly stored employee_ids on rows have live employee full_name
   const missingEmpIds = new Set<number>();
   for (const r of rows) {
@@ -830,21 +865,8 @@ export function batchResolveCallParties<T extends ResolvableCallInput>(
     }
   }
 
-  const lookupDateOwner = (pbxId: number, token: string, callDate: string): string | null => {
-    const pbxMap = extEntriesByPbx.get(pbxId);
-    if (!pbxMap) return null;
-    const entries = pbxMap.get(token);
-    if (!entries || entries.length === 0) return null;
-    for (const entry of entries) {
-      if (
-        entry.effectiveFrom <= callDate &&
-        (!entry.effectiveTo || (entry.effectiveTo >= entry.effectiveFrom && entry.effectiveTo >= callDate))
-      ) {
-        return entry.employeeName;
-      }
-    }
-    return null;
-  };
+  const lookupDateOwner = (pbxId: number, token: string, callDate: string): string | null =>
+    lookupDateOwnerFromIndex(extEntriesByPbx, pbxId, token, callDate);
 
   return rows.map((row) => {
     const callDate =
@@ -956,21 +978,7 @@ export function resolveLegParties<
 > {
   if (legs.length === 0) return [];
   const legPbxIds = Array.from(new Set(legs.map((l) => l.pbx_id).filter((id) => Number.isFinite(id))));
-  const tzByPbx = new Map<number, string>();
-  const knownExtSetByPbx = new Map<number, Set<string>>();
-  if (legPbxIds.length > 0) {
-    for (const pId of legPbxIds) {
-      tzByPbx.set(pId, getControllerTimeZone(pId));
-      knownExtSetByPbx.set(pId, new Set<string>());
-    }
-    const pPh = legPbxIds.map(() => '?').join(',');
-    const knownExtRows = db
-      .prepare(`SELECT pbx_id, TRIM(extension_number) as ext FROM extensions WHERE pbx_id IN (${pPh})`)
-      .all(...legPbxIds) as Array<{ pbx_id: number; ext: string }>;
-    for (const r of knownExtRows) {
-      knownExtSetByPbx.get(r.pbx_id)?.add(r.ext);
-    }
-  }
+  const { tzByPbx, extEntriesByPbx, knownExtSetByPbx } = loadPbxDirectoryIndex(legPbxIds);
 
   return legs.map((leg) => {
     const knownExtSet = knownExtSetByPbx.get(leg.pbx_id) ?? new Set<string>();
@@ -978,8 +986,8 @@ export function resolveLegParties<
     const resolveTok = (tok: string | null | undefined): string | null => {
       const clean = (tok ?? '').trim();
       if (!clean || !isInternalExtensionToken(clean, knownExtSet)) return null;
-      const owner = resolveExtensionOwner(leg.pbx_id, clean, legLocalDate);
-      if (owner) return owner.employeeName;
+      const ownerName = lookupDateOwnerFromIndex(extEntriesByPbx, leg.pbx_id, clean, legLocalDate);
+      if (ownerName) return ownerName;
       if (fallbackEmployee?.extensionNumber && fallbackEmployee.extensionNumber.trim() === clean) {
         return fallbackEmployee.employeeName;
       }

@@ -17,14 +17,16 @@ export async function loginAs(page: Page, username: string, password = getE2ePas
 }
 
 export async function expectNoHorizontalOverflow(page: Page, label: string): Promise<void> {
+  const configuredWidth = page.viewportSize()?.width;
   const metrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     innerWidth: window.innerWidth,
   }));
+  const limit = configuredWidth ? Math.min(metrics.innerWidth, configuredWidth) : metrics.innerWidth;
   expect(
     metrics.scrollWidth,
-    `Horizontal overflow on ${label}: scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth}`
-  ).toBeLessThanOrEqual(metrics.innerWidth + 1);
+    `Horizontal overflow on ${label}: scrollWidth=${metrics.scrollWidth} > viewportWidth=${limit} (innerWidth=${metrics.innerWidth})`
+  ).toBeLessThanOrEqual(limit + 1);
 }
 
 export async function expectNoCriticalA11yViolations(page: Page, label: string): Promise<void> {

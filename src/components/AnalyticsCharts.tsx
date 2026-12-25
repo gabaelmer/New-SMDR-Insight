@@ -279,7 +279,8 @@ export function SparklineMetricTile({
   const gradId = useId().replace(/:/g, '');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const safeSeries = series.length >= 2 ? series : series.length === 1 ? [series[0], series[0]] : [0, 0];
+  const finiteSeries = series.map((v) => (Number.isFinite(v) ? v : 0));
+  const safeSeries = finiteSeries.length >= 2 ? finiteSeries : finiteSeries.length === 1 ? [finiteSeries[0], finiteSeries[0]] : [0, 0];
   const minVal = Math.min(...safeSeries);
   const maxVal = Math.max(...safeSeries);
   const span = maxVal - minVal || 1;

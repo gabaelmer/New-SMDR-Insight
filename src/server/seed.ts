@@ -196,14 +196,6 @@ export function seedInitialData(options?: { cleanProduction?: boolean }): void {
       db.prepare("INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES ('Weekly Toll Fraud & Unrated Audit', 'unrated_calls', 'weekly', 'xlsx', 'it-voice@nexusmetro.ph', 1)").run();
     }
 
-    // Philippine NTC Area Codes (synced above)
-    const insertArea = db.prepare(
-      "INSERT OR IGNORE INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status) VALUES ('Philippines', ?, ?, ?, ?, ?, 1, 'NTC Numbering Plan', ?)"
-    );
-    for (const a of DEFAULT_PH_AREA_CODES) {
-      insertArea.run(a.countryCode, a.areaCode, a.areaName, a.region ?? a.areaName, a.subscriberLength, a.status);
-    }
-
     // Billing Periods
     const nowLocalDate = utcIsoToLocalDate(new Date(), 'Asia/Manila');
     const currentCode = nowLocalDate.slice(0, 7);

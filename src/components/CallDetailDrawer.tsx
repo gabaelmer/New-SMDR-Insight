@@ -226,7 +226,8 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
         role="dialog"
         aria-modal="true"
         aria-labelledby={`call-detail-title-${callId}`}
-        className="w-full max-w-3xl glass-drawer h-full flex flex-col ui-drawer-enter"
+        tabIndex={-1}
+        className="w-full max-w-3xl glass-drawer h-full flex flex-col ui-drawer-enter outline-none"
       >
         <div className="px-6 py-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
           <div>
@@ -553,6 +554,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                               type="button"
                               aria-pressed={active}
                               onMouseEnter={() => setHighlightField(f.name)}
+                              onFocus={() => setHighlightField(f.name)}
                               onClick={() => setHighlightField(active ? null : f.name)}
                               className={`px-2 py-1 text-[11px] font-mono rounded-lg border transition-colors whitespace-nowrap ${
                                 active
@@ -595,7 +597,12 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
               )}
 
               {tab === 'fields' && (
-                <div className="glass-subsurface border rounded-[14px] overflow-x-auto">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Parsed fields table"
+                  className="glass-subsurface border rounded-[14px] overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface border-b text-slate-500 dark:text-slate-400">
                       <tr>

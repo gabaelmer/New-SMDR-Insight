@@ -5,7 +5,7 @@
  */
 export function escapeCsvCell(val: string | number): string {
   if (typeof val === 'number') {
-    return String(val);
+    return Number.isFinite(val) ? String(val) : '';
   }
   let s = String(val);
   const isNumericOrDash = s === '-' || /^-?\d+(\.\d+)?$/.test(s);

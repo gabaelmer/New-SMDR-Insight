@@ -82,7 +82,7 @@ test.describe('Accessibility & Responsive Layout (axe-core)', () => {
     await waitForChartsAndSettle(page);
     await page.getByText('SMTP Email Delivery').waitFor({ state: 'visible' });
     await page.getByRole('tab', { name: /Delivery Log & Retries/i }).click();
-    await page.getByText('Delivery History').waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: 'Delivery History' }).waitFor({ state: 'visible' });
     await expectNoHorizontalOverflow(page, `${testInfo.project.name}:Alerts Delivery`);
     await expectNoCriticalA11yViolations(page, `${testInfo.project.name}:Alerts Delivery`);
 

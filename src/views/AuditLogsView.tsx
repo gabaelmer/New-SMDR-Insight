@@ -204,6 +204,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <button
             type="button"
+            aria-pressed={scope === 'others' && excludeLogins}
             onClick={() => {
               setScope('others');
               setExcludeLogins(true);
@@ -229,6 +230,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
           <button
             type="button"
+            aria-pressed={scope === 'all' && excludeLogins}
             onClick={() => {
               setScope('all');
               setExcludeLogins(true);
@@ -253,6 +255,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
           <button
             type="button"
+            aria-pressed={scope === 'all' && !excludeLogins}
             onClick={() => {
               setScope('all');
               setExcludeLogins(false);
@@ -333,7 +336,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           </button>
 
           <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
@@ -353,8 +356,11 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             {search && (
               <button
                 type="button"
-                onClick={() => setSearch('')}
-                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                onClick={() => {
+                  setSearch('');
+                  setDebouncedSearch('');
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 aria-label="Clear audit search"
               >
                 <X className="w-3.5 h-3.5" />
@@ -532,7 +538,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={page <= 1}
+              disabled={loading || page <= 1}
               onClick={() => loadAuditLogs(page - 1)}
               className="glass-btn-secondary p-1.5 disabled:opacity-40"
               aria-label="Previous audit page"
@@ -541,7 +547,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             </button>
             <button
               type="button"
-              disabled={page >= totalPages}
+              disabled={loading || page >= totalPages}
               onClick={() => loadAuditLogs(page + 1)}
               className="glass-btn-secondary p-1.5 disabled:opacity-40"
               aria-label="Next audit page"

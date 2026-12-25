@@ -375,11 +375,11 @@ export function AuthGate({
         audio.playAuthSuccess();
         onAuthenticated(res.user, res.enterpriseName ?? entName, screenRect);
       } else {
-        saveRememberedUsername(username, rememberMe);
         const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/login', {
           method: 'POST',
           body: JSON.stringify({ username, password, rememberMe }),
         });
+        saveRememberedUsername(username, rememberMe);
         const screenRect = measureScreenRect(touchscreenRef.current);
         setAuthToken(res.token);
         setAuthPhase('success');

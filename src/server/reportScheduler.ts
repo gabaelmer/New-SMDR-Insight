@@ -918,6 +918,9 @@ export async function processDueReportSchedules(options?: {
             candidate = following;
             guard++;
           }
+          if (guard >= 400 && candidate.getTime() <= now.getTime()) {
+            candidate = computeNextRunAfter(parsedFreq, tz, now, false);
+          }
         }
         const reconciledNextIso = candidate.toISOString();
         const adv = db
@@ -993,7 +996,8 @@ export async function runReportScheduleNow(
     throw new Error('Report schedule not found.');
   }
   const parsedFreq = parseScheduleFrequency(schedule.frequency);
-  const tz = schedule.timezone && isValidIanaTimeZone(schedule.timezone) ? schedule.timezone : getEnterpriseDefaultTimeZone();
+  const trimmedTz = schedule.timezone?.trim();
+  const tz = trimmedTz && isValidIanaTimeZone(trimmedTz) ? trimmedTz : getEnterpriseDefaultTimeZone();
   const now = new Date();
   const nowIso = now.toISOString();
   const windowDates = computeDueWindow(parsedFreq, tz, now);

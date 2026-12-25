@@ -1925,7 +1925,7 @@ export function AccountingTariffsView({
                         <th className="text-right px-3 py-2.5 font-medium">VAT</th>
                         <th className="text-right px-3 py-2.5 font-medium">Adjustments</th>
                         <th className="text-right px-3 py-2.5 font-medium">Total due</th>
-                        <th className="text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
+                        <th className="relative text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -1967,7 +1967,7 @@ export function AccountingTariffsView({
                                       })
                                     }
                                     title="Open exact billable calls and rating calculations"
-                                    className="font-mono tabular-nums text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline cursor-pointer"
+                                    className="font-mono tabular-nums text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline cursor-pointer inline-flex items-center justify-center min-w-[28px] min-h-[28px] sm:min-w-0 sm:min-h-0 px-1.5 sm:px-0"
                                   >
                                     {row.billableCalls.toLocaleString()}
                                   </button>
@@ -3366,7 +3366,7 @@ export function AccountingTariffsView({
                         <th className="text-left px-3 py-2.5 font-medium">Note</th>
                         <th className="text-left px-3 py-2.5 font-medium">Saved by</th>
                         <th className="text-left px-3 py-2.5 font-medium">Markups</th>
-                        <th className="text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
+                        <th className="relative text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -3981,15 +3981,16 @@ export function AccountingTariffsView({
       {showSaveTariffModal && selectedPlan && canManageTariffs && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 ui-backdrop-enter"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="save-tariff-modal-title"
           onClick={(e) => {
             if (e.target === e.currentTarget && !savingVersion) setShowSaveTariffModal(false);
           }}
         >
           <form
             ref={saveTariffDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="save-tariff-modal-title"
+            tabIndex={-1}
             onSubmit={(e) => {
               e.preventDefault();
               if ((!tarDirty && !isEditingHistoricalVersion) || savingVersion || tarImpactLoading || Boolean(tarImpact?.closedPeriod)) {
@@ -3997,7 +3998,7 @@ export function AccountingTariffsView({
               }
               void handleSaveNewVersion();
             }}
-            className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] space-y-4 text-xs ui-card-enter"
+            className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] space-y-4 text-xs ui-card-enter outline-none"
           >
             <div className="flex items-start justify-between gap-3">
               <div>

@@ -47,19 +47,23 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo)
-      REPO_URL="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "ERROR: --repo requires a URL." >&2; exit 1; fi
+      REPO_URL="$2"
       shift 2
       ;;
     --branch)
-      REPO_BRANCH="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "ERROR: --branch requires a name." >&2; exit 1; fi
+      REPO_BRANCH="$2"
       shift 2
       ;;
     --port)
-      APP_PORT="${2:-3000}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "ERROR: --port requires a port number." >&2; exit 1; fi
+      APP_PORT="$2"
       shift 2
       ;;
     --domain)
-      SERVER_DOMAIN="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "ERROR: --domain requires a hostname." >&2; exit 1; fi
+      SERVER_DOMAIN="$2"
       shift 2
       ;;
     --no-nginx)
@@ -102,6 +106,23 @@ fi
 if ! [[ "${APP_PORT}" =~ ^[0-9]+$ ]] || [[ "${APP_PORT}" -lt 1 || "${APP_PORT}" -gt 65535 ]]; then
   echo "ERROR: Invalid port number '${APP_PORT}'." >&2
   exit 1
+fi
+
+if [[ -n "${REPO_URL}" && "${REPO_URL}" == -* ]]; then
+  echo "ERROR: Invalid repository URL '${REPO_URL}'." >&2
+  exit 1
+fi
+
+if [[ -n "${REPO_BRANCH}" && ! "${REPO_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${REPO_BRANCH}" == -* ]]; then
+  echo "ERROR: Invalid branch or tag name '${REPO_BRANCH}'." >&2
+  exit 1
+fi
+
+if [[ -n "${SERVER_DOMAIN}" ]]; then
+  if [[ "${#SERVER_DOMAIN}" -gt 253 ]] || ! [[ "${SERVER_DOMAIN}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || [[ "${SERVER_DOMAIN}" == *..* ]]; then
+    echo "ERROR: Invalid domain or hostname '${SERVER_DOMAIN}'." >&2
+    exit 1
+  fi
 fi
 
 # Detect whether the script is running inside an existing local checkout
@@ -196,9 +217,9 @@ if [[ -n "${REPO_URL}" ]]; then
   echo "[3/6] Cloning SMDR Insight from ${REPO_URL}..."
   TMP_CLONE_DIR="$(mktemp -d /tmp/smdr-insight-src.XXXXXX)"
   if [[ -n "${REPO_BRANCH}" ]]; then
-    git clone --depth 1 --branch "${REPO_BRANCH}" "${REPO_URL}" "${TMP_CLONE_DIR}"
+    git clone --depth 1 --branch "${REPO_BRANCH}" -- "${REPO_URL}" "${TMP_CLONE_DIR}"
   else
-    git clone --depth 1 "${REPO_URL}" "${TMP_CLONE_DIR}"
+    git clone --depth 1 -- "${REPO_URL}" "${TMP_CLONE_DIR}"
   fi
   SRC_DIR="${TMP_CLONE_DIR}"
 else
@@ -295,6 +316,9 @@ cp packaging/systemd/smdr-insight-backup.timer /etc/systemd/system/smdr-insight-
 if [[ "${ENABLE_NGINX}" -eq 1 ]]; then
   PRIMARY_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
   CERT_CN="${SERVER_DOMAIN:-$(hostname -f 2>/dev/null || hostname)}"
+  if [[ -z "${CERT_CN}" || ! "${CERT_CN}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+    CERT_CN="localhost"
+  fi
 
   if [[ ! -f /etc/ssl/certs/smdr-insight.crt || ! -f /etc/ssl/private/smdr-insight.key ]]; then
     mkdir -p /etc/ssl/certs /etc/ssl/private

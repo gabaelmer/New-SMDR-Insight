@@ -4594,11 +4594,19 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, requireRole('System Admin
     return;
   }
 
+  for (const p of patterns) {
+    const regexCheck = isSafeRegexPattern(p.pattern);
+    if (!regexCheck.ok) {
+      res.status(400).json({ error: regexCheck.error || `Invalid digit pattern for ${p.rateName}` });
+      return;
+    }
+  }
+
   const draftRules: RatingPatternRule[] = patterns.map((p, idx) => ({
     id: idx + 1,
     rateName: p.rateName,
     callType: p.callType,
-    pattern: p.pattern,
+    pattern: p.pattern.trim(),
     priority: p.priority,
     initialChargeCentavos: p.initialChargeCentavos,
     initialIntervalSec: p.initialIntervalSec,

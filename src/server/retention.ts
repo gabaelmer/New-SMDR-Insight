@@ -661,6 +661,9 @@ export function runDataRetention(options?: {
             raw_smdr_records?: Array<{ id?: number }>;
             logical_calls?: Array<{ id?: number }>;
             smdr_parse_errors?: Array<{ id?: number }>;
+            pbx_connection_events?: Array<{ id?: number }>;
+            alert_events?: Array<{ id?: number }>;
+            audit_logs?: Array<{ id?: number }>;
           };
         };
         if (verifiedDoc.format !== 'smdr-insight-archive-v1') {
@@ -669,6 +672,9 @@ export function runDataRetention(options?: {
         verifySameIdSet(eligible.rawRecordIds, verifiedDoc.tables?.raw_smdr_records, 'raw_smdr_records');
         verifySameIdSet(eligible.logicalCallIds, verifiedDoc.tables?.logical_calls, 'logical_calls');
         verifySameIdSet(eligible.parseErrorIds, verifiedDoc.tables?.smdr_parse_errors, 'smdr_parse_errors');
+        verifySameIdSet(eligible.pbxEventIds, verifiedDoc.tables?.pbx_connection_events, 'pbx_connection_events');
+        verifySameIdSet(eligible.acknowledgedAlertIds, verifiedDoc.tables?.alert_events, 'alert_events');
+        verifySameIdSet(eligible.auditLogIds, verifiedDoc.tables?.audit_logs, 'audit_logs');
 
         fs.renameSync(tmpPath, destPath);
         archiveSizeBytes = fs.statSync(destPath).size;
@@ -704,6 +710,9 @@ export function runDataRetention(options?: {
         const reRaw = new Set(rechecked.rawRecordIds);
         const reCalls = new Set(rechecked.logicalCallIds);
         const reErr = new Set(rechecked.parseErrorIds);
+        const rePbxEvents = new Set(rechecked.pbxEventIds);
+        const reAlerts = new Set(rechecked.acknowledgedAlertIds);
+        const reAudits = new Set(rechecked.auditLogIds);
 
         for (const id of eligible.rawRecordIds) {
           if (!reRaw.has(id)) {
@@ -718,6 +727,21 @@ export function runDataRetention(options?: {
         for (const id of eligible.parseErrorIds) {
           if (!reErr.has(id)) {
             throw new Error(`Retention eligibility changed before deletion for smdr_parse_errors#${id}; aborting purge.`);
+          }
+        }
+        for (const id of eligible.pbxEventIds) {
+          if (!rePbxEvents.has(id)) {
+            throw new Error(`Retention eligibility changed before deletion for pbx_connection_events#${id}; aborting purge.`);
+          }
+        }
+        for (const id of eligible.acknowledgedAlertIds) {
+          if (!reAlerts.has(id)) {
+            throw new Error(`Retention eligibility changed before deletion for alert_events#${id}; aborting purge.`);
+          }
+        }
+        for (const id of eligible.auditLogIds) {
+          if (!reAudits.has(id)) {
+            throw new Error(`Retention eligibility changed before deletion for audit_logs#${id}; aborting purge.`);
           }
         }
 

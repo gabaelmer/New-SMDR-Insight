@@ -593,7 +593,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
             <button
               type="button"
               onClick={() => setSearch('')}
-              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[26px] min-h-[26px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
               aria-label="Clear help search"
             >
               <X className="w-3.5 h-3.5" />
@@ -856,7 +856,12 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   </button>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="SMDR format profiles table"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                       <tr>
@@ -985,7 +990,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                         <button
                           type="button"
                           onClick={() => setGuidelineSearch('')}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[26px] min-h-[26px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                           aria-label="Clear MiVB option filter"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -995,7 +1000,12 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="MiVB SMDR options guidelines table"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -1181,7 +1191,12 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="overflow-x-auto">
+                <div
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Alert rules reference table"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                       <tr>
@@ -1237,7 +1252,12 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                 )}
               </div>
 
-              <div className="overflow-x-auto">
+              <div
+                className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                tabIndex={0}
+                role="region"
+                aria-label="Role-based access control matrix"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                     <tr>

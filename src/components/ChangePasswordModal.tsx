@@ -111,14 +111,19 @@ export function ChangePasswordModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs ui-backdrop-enter flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="change-password-title"
+      role="presentation"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div ref={dialogRef} className="glass-panel rounded-[20px] w-full max-w-md p-5 space-y-4 ui-card-enter">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="change-password-title"
+        tabIndex={-1}
+        className="glass-panel rounded-[20px] w-full max-w-md p-5 space-y-4 ui-card-enter outline-none"
+      >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-[10px] bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
@@ -196,7 +201,7 @@ export function ChangePasswordModal({
                   type="button"
                   onClick={() => setShowCurrent((v) => !v)}
                   aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                 >
                   {showCurrent ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -227,7 +232,7 @@ export function ChangePasswordModal({
                   type="button"
                   onClick={() => setShowNew((v) => !v)}
                   aria-label={showNew ? 'Hide new password' : 'Show new password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                 >
                   {showNew ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -258,7 +263,7 @@ export function ChangePasswordModal({
                   type="button"
                   onClick={() => setShowConfirm((v) => !v)}
                   aria-label={showConfirm ? 'Hide confirmation password' : 'Show confirmation password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                 >
                   {showConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>

@@ -154,7 +154,7 @@ test.describe('Finance, Call Accounting & Delivery Workflows', () => {
     await expect(page.getByText('Alert Routing & Cooldown')).toBeVisible();
     await expect(page.getByRole('button', { name: /save delivery settings/i })).toBeVisible();
     await page.getByRole('tab', { name: /Delivery Log & Retries/i }).click();
-    await expect(page.getByText('Delivery History')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Delivery History' })).toBeVisible();
   });
 
   test('Carrier Reconciliation supports CSV upload, mapping preview, variance summary, export, and passes axe-core', async ({

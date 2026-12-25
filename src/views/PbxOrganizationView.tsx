@@ -2722,7 +2722,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 <button
                                   type="button"
                                   onClick={() => openEditSite(site)}
-                                  className="text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline mr-3"
+                                  className="text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-0 sm:min-h-0 px-1.5 sm:px-0 mr-2 sm:mr-3"
                                 >
                                   Edit
                                 </button>
@@ -2730,7 +2730,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteSite({ id: site.id, name: site.name })}
-                                    className="text-red-600 dark:text-red-400 hover:underline"
+                                    className="text-red-600 dark:text-red-400 hover:underline inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-0 sm:min-h-0 px-1.5 sm:px-0"
                                   >
                                     Remove
                                   </button>

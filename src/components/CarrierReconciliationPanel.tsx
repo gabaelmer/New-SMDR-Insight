@@ -325,10 +325,25 @@ export function CarrierReconciliationPanel({
       return;
     }
 
-    const durTol = Math.max(0, Math.min(3600, Math.round(Number(durationTolSec) || 0)));
-    const amtTolPhpNum = Number(amountTolPhp);
-    const amtTolCentavos = Number.isFinite(amtTolPhpNum) && amtTolPhpNum >= 0 ? Math.round(amtTolPhpNum * 100) : 0;
-    const dTol = Math.max(0, Math.min(7, Math.round(Number(dateTolDays) || 0)));
+    const durTolRaw = durationTolSec.trim() === '' ? 0 : Number(durationTolSec);
+    if (!Number.isFinite(durTolRaw) || durTolRaw < 0 || durTolRaw > 3600) {
+      setErrorMsg('Duration tolerance must be a number between 0 and 3600 seconds.');
+      return;
+    }
+    const amtTolPhpNum = amountTolPhp.trim() === '' ? 0 : Number(amountTolPhp);
+    if (!Number.isFinite(amtTolPhpNum) || amtTolPhpNum < 0) {
+      setErrorMsg('Amount tolerance must be a non-negative number.');
+      return;
+    }
+    const dateTolRaw = dateTolDays.trim() === '' ? 0 : Number(dateTolDays);
+    if (!Number.isFinite(dateTolRaw) || dateTolRaw < 0 || dateTolRaw > 7) {
+      setErrorMsg('Date tolerance must be a number between 0 and 7 days.');
+      return;
+    }
+
+    const durTol = Math.round(durTolRaw);
+    const amtTolCentavos = Math.round(amtTolPhpNum * 100);
+    const dTol = Math.round(dateTolRaw);
 
     setImporting(true);
     try {

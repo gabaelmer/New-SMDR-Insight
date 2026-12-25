@@ -189,6 +189,8 @@ describe('Carrier Invoice Parsing & Normalization Helpers', () => {
     expect(parseInvoiceDate('2026-13-01')).toBeNull();
     expect(parseInvoiceDate('Dec 1, 2026')).toBe('2026-12-01');
     expect(parseInvoiceDate('2026-12-01T00:30:00Z')).toBe('2026-12-01');
+    expect(parseInvoiceDate('2026')).toBeNull();
+    expect(parseInvoiceDate('1')).toBeNull();
 
     expect(parseDurationSeconds('125')).toBe(125);
     expect(parseDurationSeconds('02:05')).toBe(125);
@@ -202,6 +204,9 @@ describe('Carrier Invoice Parsing & Normalization Helpers', () => {
     expect(parseAmountCentavos('(10.50)')).toBe(-1050);
     expect(parseAmountCentavos('(₱1,000.00)')).toBe(-100000);
     expect(parseAmountCentavos('-0.00')).toBe(0);
+    expect(parseAmountCentavos('0x10')).toBeNull();
+    expect(parseAmountCentavos('1e99')).toBeNull();
+    expect(parseAmountCentavos('1e3')).toBeNull();
   });
 });
 

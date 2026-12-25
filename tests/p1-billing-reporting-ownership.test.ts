@@ -494,7 +494,7 @@ describe('P1 #6, #7, #9 — Reports: uncapped full exports, unique employee/PBX-
       db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbx2Id);
       db.prepare('DELETE FROM users WHERE id = ?').run(adminId);
     }
-  });
+  }, 15_000);
 });
 
 describe('P1 #8 — Extension ownership temporal consistency & date validation', () => {

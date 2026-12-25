@@ -93,8 +93,10 @@ class PhoneAudioEngine {
       this.activeCue = {
         stop: () => {
           try {
-            gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-            osc.stop();
+            const t = ctx.currentTime;
+            gain.gain.cancelScheduledValues(t);
+            gain.gain.setValueAtTime(0.0001, t);
+            osc.stop(t + 0.005);
           } catch {
             // Ignore already-stopped nodes
           }

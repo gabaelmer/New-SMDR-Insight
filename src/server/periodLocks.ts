@@ -126,12 +126,20 @@ export function hasLockedReferencesForEntity(
     )
   `;
 
+  const periodCodeExpr = `COALESCE(bp.period_code, (
+    SELECT bp_lock.period_code FROM billing_periods bp_lock
+    WHERE bp_lock.status = 'locked'
+      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
+      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
+    ORDER BY bp_lock.id DESC LIMIT 1
+  ))`;
+
   let callCheckSql = '';
   let params: unknown[] = [];
 
   if (entityType === 'site_id') {
     callCheckSql = `
-      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      SELECT COUNT(*) as cnt, MIN(${periodCodeExpr}) as period_code
       FROM logical_calls lc
       ${lockedJoin}
         AND (
@@ -147,7 +155,7 @@ export function hasLockedReferencesForEntity(
     params = [entityId, entityId, entityId, entityId, entityId];
   } else if (entityType === 'department_id') {
     callCheckSql = `
-      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      SELECT COUNT(*) as cnt, MIN(${periodCodeExpr}) as period_code
       FROM logical_calls lc
       ${lockedJoin}
         AND lc.department_id = ?
@@ -155,7 +163,7 @@ export function hasLockedReferencesForEntity(
     params = [entityId];
   } else if (entityType === 'cost_center_id') {
     callCheckSql = `
-      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      SELECT COUNT(*) as cnt, MIN(${periodCodeExpr}) as period_code
       FROM logical_calls lc
       ${lockedJoin}
         AND lc.cost_center_id = ?
@@ -163,7 +171,7 @@ export function hasLockedReferencesForEntity(
     params = [entityId];
   } else if (entityType === 'trunk_group_id') {
     callCheckSql = `
-      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      SELECT COUNT(*) as cnt, MIN(${periodCodeExpr}) as period_code
       FROM logical_calls lc
       ${lockedJoin}
         AND lc.trunk_group_id = ?
@@ -171,7 +179,7 @@ export function hasLockedReferencesForEntity(
     params = [entityId];
   } else {
     callCheckSql = `
-      SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      SELECT COUNT(*) as cnt, MIN(${periodCodeExpr}) as period_code
       FROM logical_calls lc
       ${lockedJoin}
         AND lc.pbx_id = ?
@@ -225,7 +233,13 @@ export function isRateEntityLocked(
 
   const row = db
     .prepare(
-      `SELECT COUNT(*) as cnt, MIN(bp.period_code) as period_code
+      `SELECT COUNT(*) as cnt, MIN(COALESCE(bp.period_code, (
+                SELECT bp_lock.period_code FROM billing_periods bp_lock
+                WHERE bp_lock.status = 'locked'
+                  AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
+                  AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
+                ORDER BY bp_lock.id DESC LIMIT 1
+              ))) as period_code
        FROM call_charges cc
        JOIN logical_calls lc ON lc.id = cc.logical_call_id
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id

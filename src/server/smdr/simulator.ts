@@ -28,10 +28,17 @@ export function buildSampleCallSet(
   const mmdd = `${pad2(zp.month)}/${pad2(zp.day)}`;
   const hhmmss = `${pad2(zp.hour)}:${pad2(zp.minute)}:${pad2(zp.second)}`;
   const hhmm = `${pad2(zp.hour)}:${pad2(zp.minute)}`;
-  sequenceCounter += 1;
-  const callId1 = `C${String(sequenceCounter).padStart(7, '0')}`;
-  sequenceCounter += 1;
-  const callId2 = `C${String(sequenceCounter).padStart(7, '0')}`;
+  const nextSeq = () => {
+    sequenceCounter += 1;
+    return String(sequenceCounter).padStart(7, '0');
+  };
+  const callId1 = `C${nextSeq()}`;
+  const localCallId = `A${nextSeq()}`;
+  const nddCallId = `A${nextSeq()}`;
+  const iddCallId = `A${nextSeq()}`;
+  const transferSeq = nextSeq();
+  const callId2 = `C${transferSeq}`;
+  const callId2Leg2 = `B${transferSeq}`;
 
   return [
     {
@@ -78,7 +85,7 @@ export function buildSampleCallSet(
         account_code: '2001',
         system_id: '001',
         ani: '0288102002',
-        call_identifier: `A${String(sequenceCounter + 1).padStart(7, '0')}`,
+        call_identifier: localCallId,
         call_sequence_id: '1',
         network_oli: '0001',
         calling_location: 'MNL-HQ-F2',
@@ -99,7 +106,7 @@ export function buildSampleCallSet(
         dialed_digits: '0321234567',
         system_id: '001',
         ani: '0288102004',
-        call_identifier: `A${String(sequenceCounter + 2).padStart(7, '0')}`,
+        call_identifier: nddCallId,
         call_sequence_id: '1',
         network_oli: '0001',
       }),
@@ -120,7 +127,7 @@ export function buildSampleCallSet(
         account_code: '1001',
         system_id: '001',
         ani: '0288102005',
-        call_identifier: `A${String(sequenceCounter + 3).padStart(7, '0')}`,
+        call_identifier: iddCallId,
         call_sequence_id: '1',
         network_oli: '0001',
       }),
@@ -166,7 +173,7 @@ export function buildSampleCallSet(
         system_id: '001',
         ani: '09171234567',
         dnis: '88102000',
-        call_identifier: `${callId2.slice(0, 7)}B`,
+        call_identifier: callId2Leg2,
         call_sequence_id: '2',
         associated_call_id: callId2,
         network_oli: '0001',

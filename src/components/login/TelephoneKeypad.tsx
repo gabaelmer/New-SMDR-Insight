@@ -90,7 +90,9 @@ export function usePhysicalKeypad(options: {
 
   useEffect(() => {
     return () => {
-      void audioCtxRef.current?.close().catch(() => undefined);
+      const ctx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      void ctx?.close().catch(() => undefined);
     };
   }, []);
 
@@ -102,6 +104,9 @@ export function usePhysicalKeypad(options: {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       try {
+        if (audioCtxRef.current && audioCtxRef.current.state === 'closed') {
+          audioCtxRef.current = null;
+        }
         const ctx = (audioCtxRef.current ??= new AudioCtx());
         if (ctx.state === 'suspended') {
           void ctx.resume().catch(() => undefined);

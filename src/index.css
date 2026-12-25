@@ -565,7 +565,7 @@ select option {
 
   /* Subtle, GPU-composited UI entrance utilities */
   .ui-view-enter {
-    animation: ui-view-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: ui-view-in 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
 
   .ui-card-enter {

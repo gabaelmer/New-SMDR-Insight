@@ -200,6 +200,7 @@ export function WorkspaceAppearancePopover({
                   <button
                     key={opt.id}
                     type="button"
+                    aria-pressed={selected}
                     disabled={!canPersistServer || saving}
                     onClick={() => void persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
                     style={

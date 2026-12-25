@@ -142,6 +142,31 @@ async function bootstrapServer() {
       }
       next();
     });
+    // Serve immutable font binaries and versioned pre-bundled deps with browser caching in dev
+    // so repeated reloads don't burst uncached requests through the preview proxy.
+    const fontsourceDir = path.resolve(process.cwd(), 'node_modules/@fontsource');
+    if (fs.existsSync(fontsourceDir)) {
+      const staticFonts = express.static(fontsourceDir, { maxAge: '7d', immutable: true });
+      app.use('/node_modules/@fontsource', (req, res, next) => {
+        if (/\.(woff2?|ttf)$/i.test(req.path)) {
+          staticFonts(req, res, next);
+          return;
+        }
+        next();
+      });
+    }
+    app.use('/node_modules/.vite/deps', (req, res, next) => {
+      if (typeof req.query.v === 'string' && req.query.v.length > 0) {
+        const origSetHeader = res.setHeader.bind(res);
+        res.setHeader = (name: string, value: number | string | readonly string[]) => {
+          if (name.toLowerCase() === 'cache-control') {
+            return origSetHeader(name, 'public, max-age=86400, immutable');
+          }
+          return origSetHeader(name, value);
+        };
+      }
+      next();
+    });
     app.use(vite.middlewares);
   }
 
@@ -191,7 +216,12 @@ async function bootstrapServer() {
     stopRetentionScheduler();
     smdrCollector.stopAll();
     stopSmdrSimulator();
+    const forceCloseTimer = setTimeout(() => {
+      httpServer.closeAllConnections?.();
+    }, 5000);
+    forceCloseTimer.unref?.();
     httpServer.close(() => {
+      clearTimeout(forceCloseTimer);
       try {
         db.pragma('wal_checkpoint(TRUNCATE)');
       } catch {
@@ -204,7 +234,6 @@ async function bootstrapServer() {
       }
       process.exit(0);
     });
-    httpServer.closeAllConnections?.();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

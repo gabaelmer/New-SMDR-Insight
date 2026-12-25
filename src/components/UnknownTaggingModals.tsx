@@ -39,8 +39,15 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const lastItemKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!item) return;
+    if (!item) {
+      lastItemKeyRef.current = null;
+      return;
+    }
+    const key = `${item.pbxId}:${item.extensionNumber}`;
+    if (lastItemKeyRef.current === key) return;
+    lastItemKeyRef.current = key;
     setEmpMode(org.employees.length > 0 ? 'existing' : 'new');
     setEmployeeId(org.employees[0] ? String(org.employees[0].id) : '');
     setFullName('');
@@ -133,14 +140,18 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 ui-backdrop-enter"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="assign-ext-modal-title"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div ref={dialogRef} className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="assign-ext-modal-title"
+        tabIndex={-1}
+        className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
+      >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-[10px] bg-sky-500/15 text-sky-700 dark:text-sky-300">
@@ -373,8 +384,15 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const lastItemKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!item) return;
+    if (!item) {
+      lastItemKeyRef.current = null;
+      return;
+    }
+    const key = `${item.pbxId}:${item.trunkIdentifier}`;
+    if (lastItemKeyRef.current === key) return;
+    lastItemKeyRef.current = key;
     const groups = org.trunkGroups.filter((g) => g.pbx_id === item.pbxId);
     setGroupMode(groups.length > 0 ? 'existing' : 'new');
     setTrunkGroupId(groups[0] ? String(groups[0].id) : '');
@@ -447,14 +465,18 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 ui-backdrop-enter"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="tag-trunk-modal-title"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div ref={dialogRef} className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="tag-trunk-modal-title"
+        tabIndex={-1}
+        className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
+      >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-[10px] bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
@@ -622,8 +644,15 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const lastItemKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!item) return;
+    if (!item) {
+      lastItemKeyRef.current = null;
+      return;
+    }
+    const key = item.accountCode;
+    if (lastItemKeyRef.current === key) return;
+    lastItemKeyRef.current = key;
     setDescription(`Account code ${item.accountCode}`);
     setBillable(true);
     setCcMode(org.costCenters.length > 0 ? 'existing' : 'new');
@@ -707,14 +736,18 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 ui-backdrop-enter"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="tag-account-code-modal-title"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div ref={dialogRef} className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="tag-account-code-modal-title"
+        tabIndex={-1}
+        className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
+      >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">

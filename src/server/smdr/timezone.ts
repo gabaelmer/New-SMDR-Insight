@@ -58,6 +58,7 @@ export interface ZonedDateParts {
 }
 
 const dtfCache = new Map<string, Intl.DateTimeFormat>();
+const MAX_DTF_CACHE_SIZE = 32;
 
 function getFormatter(timeZone: string): Intl.DateTimeFormat {
   const tz = isValidIanaTimeZone(timeZone) ? timeZone.trim() : DEFAULT_CONTROLLER_TIMEZONE;
@@ -74,6 +75,10 @@ function getFormatter(timeZone: string): Intl.DateTimeFormat {
       weekday: 'short',
       hourCycle: 'h23',
     });
+    if (dtfCache.size >= MAX_DTF_CACHE_SIZE) {
+      const oldest = dtfCache.keys().next().value;
+      if (oldest) dtfCache.delete(oldest);
+    }
     dtfCache.set(tz, fmt);
   }
   return fmt;

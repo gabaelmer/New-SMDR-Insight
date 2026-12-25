@@ -489,4 +489,45 @@ describe('Outbound Alert & Report Delivery (SMTP & Webhooks)', () => {
     expect(r1.sent + r2.sent).toBe(1);
     expect(r1.processed + r2.processed).toBe(1);
   });
+
+  it('marks rows stuck at max attempts as failed instead of executing an extra attempt', async () => {
+    updateNotificationSettings(
+      {
+        webhookEnabled: true,
+        webhookUrl: 'https://hooks.example.com/cap',
+        alertsWebhookEnabled: true,
+        alertsMinSeverity: 'warning',
+        alertsCooldownSec: 0,
+      },
+      'notif_super'
+    );
+    const id = Number(
+      db
+        .prepare(
+          `INSERT INTO notification_deliveries
+           (event_kind, channel, target, subject, payload_json, status, attempt_count, last_error)
+           VALUES ('alert', 'webhook', 'https://hooks.example.com/cap', 'Cap Test', '{}', 'pending', 3, 'Worker stopped mid-send')`
+        )
+        .run().lastInsertRowid
+    );
+
+    let sendCalls = 0;
+    setNotificationTestHooks({
+      async sendWebhook() {
+        sendCalls += 1;
+        return { ok: true, responseCode: 200 };
+      },
+    });
+
+    const pass = await processNotificationOutbox({ now: new Date('2026-12-18T12:00:00Z') });
+    expect(sendCalls).toBe(0);
+    expect(pass.processed).toBe(1);
+    expect(pass.failed).toBe(1);
+    const row = db.prepare('SELECT status, attempt_count FROM notification_deliveries WHERE id = ?').get(id) as {
+      status: string;
+      attempt_count: number;
+    };
+    expect(row.status).toBe('failed');
+    expect(row.attempt_count).toBe(3);
+  });
 });

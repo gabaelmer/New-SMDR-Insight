@@ -333,6 +333,7 @@ export function SmdrInspectorView({
           body: JSON.stringify({ pbxId: Number(importPbxId), content: pasteContent }),
         }
       );
+      if (!mountedRef.current) return;
       setNotice(
         res.skippedDuplicateFile
           ? 'Duplicate import skipped (checksum already processed).'
@@ -342,9 +343,10 @@ export function SmdrInspectorView({
       loadData();
       onAlertsChanged?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'SMDR import failed');
     } finally {
-      setImportingPaste(false);
+      if (mountedRef.current) setImportingPaste(false);
     }
   }
 
@@ -424,12 +426,14 @@ export function SmdrInspectorView({
   async function handleCopyRaw(text: string) {
     try {
       await navigator.clipboard.writeText(text);
+      if (!mountedRef.current) return;
       setCopiedRaw(true);
       if (copyRawTimerRef.current) clearTimeout(copyRawTimerRef.current);
       copyRawTimerRef.current = setTimeout(() => {
         if (mountedRef.current) setCopiedRaw(false);
       }, 1800);
     } catch {
+      if (!mountedRef.current) return;
       setNotice('Copy to clipboard unavailable.');
     }
   }
@@ -446,7 +450,7 @@ export function SmdrInspectorView({
 
   if (errorMsg && profiles.length === 0) {
     return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div role="alert" className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
         <span>{errorMsg}</span>
         <button
           type="button"
@@ -948,7 +952,12 @@ export function SmdrInspectorView({
               ))}
             </select>
           </div>
-          <div className="overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="SMDR profile offset map"
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+          >
             <table className="w-full text-xs">
               <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                 <tr>

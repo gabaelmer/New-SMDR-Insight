@@ -1392,7 +1392,7 @@ export function DashboardView({
                 <button
                   type="button"
                   onClick={() => onNavigate('pbx')}
-                  className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 hover:underline"
+                  className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 hover:underline inline-flex items-center justify-center min-w-[28px] min-h-[28px] sm:min-w-0 sm:min-h-0 px-1 sm:px-0"
                 >
                   {health.connectedCount}/{health.enabledCount}
                 </button>
@@ -1408,7 +1408,7 @@ export function DashboardView({
                 <button
                   type="button"
                   onClick={() => onNavigate('inspector')}
-                  className={`font-mono font-semibold tabular-nums hover:underline ${
+                  className={`font-mono font-semibold tabular-nums hover:underline inline-flex items-center justify-center min-w-[28px] min-h-[28px] sm:min-w-0 sm:min-h-0 px-1 sm:px-0 ${
                     health.unresolvedQuarantine > 0
                       ? 'text-amber-700 dark:text-amber-300'
                       : 'text-slate-900 dark:text-slate-100'
@@ -1419,19 +1419,19 @@ export function DashboardView({
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-600 dark:text-slate-400">Unrated / Alerts</span>
-                <span className="font-mono font-semibold tabular-nums">
+                <span className="font-mono font-semibold tabular-nums inline-flex items-center">
                   <button
                     type="button"
                     onClick={() => onNavigate('calls', { billingStatus: 'UNRATED', ...activeDateRange })}
-                    className="hover:underline text-slate-900 dark:text-slate-100"
+                    className="hover:underline text-slate-900 dark:text-slate-100 inline-flex items-center justify-center min-w-[28px] min-h-[28px] sm:min-w-0 sm:min-h-0 px-1 sm:px-0"
                   >
                     {health.unratedCalls}
                   </button>
-                  <span className="text-slate-400 mx-1">/</span>
+                  <span className="text-slate-400 mx-0.5 sm:mx-1">/</span>
                   <button
                     type="button"
                     onClick={() => onNavigate('alerts')}
-                    className="hover:underline text-slate-900 dark:text-slate-100"
+                    className="hover:underline text-slate-900 dark:text-slate-100 inline-flex items-center justify-center min-w-[28px] min-h-[28px] sm:min-w-0 sm:min-h-0 px-1 sm:px-0"
                   >
                     {data.openAlerts}
                   </button>
@@ -1616,7 +1616,7 @@ export function DashboardView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full text-xs">
             <button
               type="button"
               onClick={() => setLivePolling((v) => !v)}

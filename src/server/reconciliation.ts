@@ -241,6 +241,9 @@ export function parseInvoiceDate(raw: string): string | null {
     return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
 
+  // Only fall back to Date parsing for strings containing month names or timezone markers,
+  // avoiding V8 coercing bare numbers like "2026" or "1" into bogus invoice dates.
+  if (!/[a-z]/i.test(s)) return null;
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
     if (/(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
@@ -295,10 +298,11 @@ export function parseAmountCentavos(raw: string): number | null {
   } else if (cleaned.startsWith('+')) {
     cleaned = cleaned.slice(1);
   }
-  if (!cleaned) return null;
+  if (!cleaned || !/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
   const num = Number(cleaned);
   if (!Number.isFinite(num) || num < 0) return null;
   const centavos = phpToCentavos(num);
+  if (!Number.isSafeInteger(centavos)) return null;
   if (centavos === 0) return 0;
   return isNegative ? -centavos : centavos;
 }

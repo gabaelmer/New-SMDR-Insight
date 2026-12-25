@@ -26,7 +26,7 @@ export function Notice({ variant, onDismiss, className = '', children }: NoticeP
           type="button"
           onClick={onDismiss}
           aria-label={isError ? 'Dismiss error' : 'Dismiss message'}
-          className={`p-1 min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-md shrink-0 ${
+          className={`p-1 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md shrink-0 ${
             isError
               ? 'text-red-800 hover:text-red-950 dark:text-red-200 dark:hover:text-white'
               : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'

@@ -710,6 +710,7 @@ export async function dispatchWebhook(
         error: `Webhook returned HTTP ${res.status}${bodyText ? `: ${bodyText}` : ''}`,
       };
     }
+    void res.body?.cancel().catch(() => {});
     return { ok: true, responseCode: res.status };
   } catch (err) {
     return {
@@ -826,7 +827,7 @@ export function getDeliverySummaryCounts(): {
       `SELECT
          SUM(CASE WHEN status IN ('pending', 'retry_pending') THEN 1 ELSE 0 END) as pending_cnt,
          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_cnt,
-         SUM(CASE WHEN status = 'sent' AND created_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as sent_24h_cnt
+         SUM(CASE WHEN status = 'sent' AND COALESCE(replace(substr(sent_at, 1, 19), 'T', ' '), created_at) >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as sent_24h_cnt
        FROM notification_deliveries`
     )
     .get() as { pending_cnt: number | null; failed_cnt: number | null; sent_24h_cnt: number | null };
@@ -880,6 +881,23 @@ export async function processNotificationOutbox(options?: {
 
   for (const row of dueRows) {
     if (inFlightDeliveryIds.has(row.id)) {
+      continue;
+    }
+    if (row.attempt_count >= MAX_DELIVERY_ATTEMPTS) {
+      const capErr = row.last_error || 'Exceeded maximum delivery attempts after interrupted worker run';
+      const capped = db
+        .prepare(
+          `UPDATE notification_deliveries
+           SET status = 'failed',
+               next_retry_at = NULL,
+               last_error = ?
+           WHERE id = ? AND attempt_count = ? AND status IN ('pending', 'retry_pending')`
+        )
+        .run(capErr, row.id, row.attempt_count);
+      if (capped.changes > 0) {
+        processed += 1;
+        failed += 1;
+      }
       continue;
     }
     const nextAttempt = row.attempt_count + 1;
@@ -1109,7 +1127,9 @@ export function createOutboundReportDeliveryTransport(): ReportDeliveryTransport
 
       if (wantEmail && smtpReady) {
         const recipients = ctx.recipients.length > 0 ? ctx.recipients : parseEmailList(s.alerts_recipients);
-        const validRecipients = recipients.filter((e) => EMAIL_REGEX.test(e));
+        const validRecipients = recipients
+          .map((e) => stripHeaderInjection(e))
+          .filter((e) => EMAIL_REGEX.test(e));
         if (validRecipients.length > 0) {
           const emailRes = await dispatchSmtpEmail(s, {
             to: validRecipients,

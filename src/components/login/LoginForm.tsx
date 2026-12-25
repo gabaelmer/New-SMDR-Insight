@@ -181,10 +181,14 @@ export function LoginForm({
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label
+                    htmlFor="smdr-bootstrap-company"
+                    className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
                     Company Name
                   </label>
                   <input
+                    id="smdr-bootstrap-company"
                     type="text"
                     required
                     value={entName}
@@ -199,10 +203,14 @@ export function LoginForm({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label
+                    htmlFor="smdr-bootstrap-location"
+                    className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
                     MiVoice Business Location
                   </label>
                   <input
+                    id="smdr-bootstrap-location"
                     type="text"
                     required
                     value={pbxLocation}
@@ -219,10 +227,14 @@ export function LoginForm({
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label
+                  htmlFor="smdr-bootstrap-area-code"
+                  className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
                   Location PH Area Code (Local vs. NDD Classification)
                 </label>
                 <select
+                  id="smdr-bootstrap-area-code"
                   value={pbxHomeAreaCode}
                   onFocus={() => onInputFocusChange(true)}
                   onBlur={() => onInputFocusChange(false)}
@@ -239,12 +251,18 @@ export function LoginForm({
 
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="col-span-2">
-                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label
+                    htmlFor="smdr-bootstrap-pbx-ip"
+                    className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
                     MiVoice Business IP Address
                   </label>
                   <input
+                    id="smdr-bootstrap-pbx-ip"
                     type="text"
                     required
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={pbxIpAddress}
                     onFocus={() => onInputFocusChange(true)}
                     onBlur={() => onInputFocusChange(false)}
@@ -257,11 +275,16 @@ export function LoginForm({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label
+                    htmlFor="smdr-bootstrap-smdr-port"
+                    className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
                     SMDR Port
                   </label>
                   <input
+                    id="smdr-bootstrap-smdr-port"
                     type="number"
+                    inputMode="numeric"
                     required
                     min={1}
                     max={65535}
@@ -297,12 +320,17 @@ export function LoginForm({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label
+                  htmlFor="smdr-bootstrap-full-name"
+                  className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
                   Full Name
                 </label>
                 <input
+                  id="smdr-bootstrap-full-name"
                   type="text"
                   required
+                  autoComplete="name"
                   value={fullName}
                   onFocus={() => onInputFocusChange(true)}
                   onBlur={() => onInputFocusChange(false)}
@@ -315,12 +343,17 @@ export function LoginForm({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label
+                  htmlFor="smdr-bootstrap-email"
+                  className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
                   Email
                 </label>
                 <input
+                  id="smdr-bootstrap-email"
                   type="email"
                   required
+                  autoComplete="email"
                   value={email}
                   onFocus={() => onInputFocusChange(true)}
                   onBlur={() => onInputFocusChange(false)}

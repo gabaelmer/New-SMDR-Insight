@@ -45,7 +45,7 @@ export function AudioEqualizer({
 
         return (
           <motion.span
-            key={`${idx}-${Math.floor(activityTick / 2)}`}
+            key={idx}
             className="w-[3.5px] rounded-full origin-center"
             style={{ height: `${height}px`, backgroundColor: barColor }}
             animate={

@@ -234,10 +234,14 @@ export function EChartPanel({
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || chart.isDisposed()) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     chart.setOption(
       {
         backgroundColor: 'transparent',
-        animationDuration: 360,
+        animation: !prefersReducedMotion,
+        animationDuration: prefersReducedMotion ? 0 : 360,
         animationEasing: 'cubicOut',
         ...option,
       },

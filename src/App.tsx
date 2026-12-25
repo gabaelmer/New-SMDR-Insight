@@ -265,6 +265,8 @@ export default function App() {
   const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
   const sitesSeqRef = useRef(0);
   const alertsCountSeqRef = useRef(0);
+  const userRef = useRef<SessionUser | null>(user);
+  userRef.current = user;
   const tariffDirtyRef = useRef(false);
   tariffDirtyRef.current = tariffDirty;
   const reducedMotion = useReducedMotion();
@@ -274,6 +276,7 @@ export default function App() {
       setAuthToken(null);
       setUser(null);
       setSites([]);
+      setSiteFilter('all');
       setOpenAlertsCount(0);
       setCallFilterPreset(null);
       setSimulatorPreset(null);
@@ -281,9 +284,11 @@ export default function App() {
       setChangePasswordOpen(false);
       setTariffDirty(false);
       setPendingLeaveAction(null);
+      setRouteNotFound(false);
       setActiveTab('dashboard');
       try {
         window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+        window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
       } catch {
         // Ignore storage access errors
       }
@@ -302,6 +307,7 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      if (!userRef.current) return;
       const next = readInitialRoute();
       if (tariffDirtyRef.current && next.tab !== 'tariffs') {
         // Restore current tariffs URL until user confirms discarding edits
@@ -670,14 +676,18 @@ export default function App() {
 
         {/* Mobile Glass Sidebar Drawer */}
         {mobileNavOpen && (
-          <div className="fixed inset-0 z-50 md:hidden flex" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <div className="fixed inset-0 z-50 md:hidden flex" role="presentation">
             <div
               className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs ui-backdrop-enter"
               onClick={() => setMobileNavOpen(false)}
             />
             <aside
               ref={mobileDrawerRef}
-              className="relative z-10 w-[272px] max-w-[85vw] glass-sidebar rounded-r-[22px] flex flex-col h-full ui-drawer-left-enter overflow-hidden"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Navigation menu"
+              tabIndex={-1}
+              className="relative z-10 w-[272px] max-w-[85vw] glass-sidebar rounded-r-[22px] flex flex-col h-full ui-drawer-left-enter overflow-hidden outline-none"
             >
               <AppSidebar
                 isMobileDrawer={true}
@@ -813,14 +823,14 @@ export default function App() {
             ref={mainRef}
             id="main-content"
             tabIndex={-1}
-            className={`flex-1 min-h-0 md:overflow-y-auto md:overscroll-contain p-4 md:px-1 ${
+            className={`flex-1 min-w-0 min-h-0 overflow-x-clip md:overflow-y-auto md:overscroll-contain p-4 md:px-1 ${
               activeTab === 'inspector' ? 'md:py-1 lg:pt-1 lg:pb-0' : 'md:py-1'
             } md:pr-1.5 w-full outline-none ${
               isEnteringDashboard && !reducedMotion ? 'dashboard-stagger-enter' : ''
             }`}
           >
             <div
-              className={`max-w-[1680px] w-full mx-auto ${
+              className={`max-w-[1680px] w-full min-w-0 mx-auto ${
                 activeTab === 'inspector' ? 'lg:h-full lg:min-h-0 lg:flex lg:flex-col' : ''
               }`}
             >

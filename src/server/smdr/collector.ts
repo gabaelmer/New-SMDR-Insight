@@ -35,6 +35,7 @@ export function appendToDiskSpool(
   const safeFile = path.join(SPOOL_DIR, `pbx_${safeId}.spool`);
   const entry = JSON.stringify({ ts: new Date().toISOString(), raw: rawLine }) + '\n';
   const entryBytes = Buffer.byteLength(entry, 'utf8');
+  fs.mkdirSync(SPOOL_DIR, { recursive: true });
   const st = fs.statSync(safeFile, { throwIfNoEntry: false });
   if (st && st.isFile() && st.size > 0 && st.size + entryBytes > maxBytes) {
     const rotated = `${safeFile}.1`;

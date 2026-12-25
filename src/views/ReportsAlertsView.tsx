@@ -9,6 +9,7 @@ import { Notice } from '../components/Notice.tsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { escapeCsvCell } from '../lib/csv.ts';
 import type { CallFilterPreset, CallRecordRow, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface ReportItem {
@@ -430,6 +431,7 @@ export function ReportsAlertsView({
   });
   const copiedCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewSeqRef = useRef(0);
+  const reportsSeqRef = useRef(0);
   const drillSeqRef = useRef(0);
   const alertsSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -442,17 +444,6 @@ export function ReportsAlertsView({
       if (copiedCsvTimerRef.current) clearTimeout(copiedCsvTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (!drillFilter) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && selectedDrillCallId === null) {
-        setDrillFilter(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drillFilter, selectedDrillCallId]);
 
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
 
@@ -506,6 +497,7 @@ export function ReportsAlertsView({
   }, [mode, notice, errorMsg]);
 
   async function loadReports() {
+    const seq = ++reportsSeqRef.current;
     try {
       const res = await apiFetch<{
         catalog: ReportItem[];
@@ -516,6 +508,7 @@ export function ReportsAlertsView({
         schedules?: ReportSchedule[];
         schedulerStatus?: SchedulerStatusInfo;
       }>('/api/v1/reports/catalog');
+      if (!mountedRef.current || seq !== reportsSeqRef.current) return;
       setCatalog(res.catalog);
       setGroupOptions(res.groupOptions ?? []);
       setReportSites(res.sites ?? []);
@@ -526,6 +519,7 @@ export function ReportsAlertsView({
         setSchedulerStatus(res.schedulerStatus);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== reportsSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load report catalog');
     }
   }
@@ -737,24 +731,23 @@ export function ReportsAlertsView({
 
   function handleCopyCsv() {
     if (!preview) return;
-    const csvEscape = (v: string | number) => {
-      let s = String(v);
-      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
     const allRows = preview.footer ? [...preview.rows, preview.footer] : preview.rows;
     const csvText = [
-      preview.columns.map(csvEscape).join(','),
-      ...allRows.map((row) => row.map(csvEscape).join(',')),
+      preview.columns.map(escapeCsvCell).join(','),
+      ...allRows.map((row) => row.map(escapeCsvCell).join(',')),
     ].join('\n');
     navigator.clipboard
       ?.writeText(csvText)
       .then(() => {
+        if (!mountedRef.current) return;
         setCopiedCsv(true);
         if (copiedCsvTimerRef.current) clearTimeout(copiedCsvTimerRef.current);
-        copiedCsvTimerRef.current = setTimeout(() => setCopiedCsv(false), 1800);
+        copiedCsvTimerRef.current = setTimeout(() => {
+          if (mountedRef.current) setCopiedCsv(false);
+        }, 1800);
       })
       .catch(() => {
+        if (!mountedRef.current) return;
         setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
       });
   }
@@ -780,9 +773,11 @@ export function ReportsAlertsView({
         method: 'PUT',
         body: JSON.stringify({ enabled: !s.enabled }),
       });
+      if (!mountedRef.current) return;
       setNotice(`Scheduled report "${s.name}" ${res.enabled ? 'activated' : 'paused'}.`);
       await loadReports();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update scheduled report');
     }
   }
@@ -797,6 +792,7 @@ export function ReportsAlertsView({
           applyCurrentFilters ? { filters: buildScheduleFilterPayload() } : { verifyFilters: true }
         ),
       });
+      if (!mountedRef.current) return;
       setNotice(
         applyCurrentFilters
           ? `Applied active report filters to schedule "${s.name}".`
@@ -804,6 +800,7 @@ export function ReportsAlertsView({
       );
       await loadReports();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update schedule filters');
     }
   }
@@ -835,6 +832,7 @@ export function ReportsAlertsView({
           enabled: true,
         }),
       });
+      if (!mountedRef.current) return;
       setSchedName('');
       setSchedRecipients('');
       setSchedChannel('email');
@@ -848,9 +846,10 @@ export function ReportsAlertsView({
       setNotice(`Scheduled report "${createdName}" saved — next run ${formatTimestamp(created.next_run_at)} (${deliveryNote}).`);
       await loadReports();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add scheduled report');
     } finally {
-      setSavingSchedule(false);
+      if (mountedRef.current) setSavingSchedule(false);
     }
   }
 
@@ -1102,14 +1101,14 @@ export function ReportsAlertsView({
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Alerts</h1>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
               {openCount} open {openCount === 1 ? 'alert needs' : 'alerts need'} attention · Call accounting rules
               evaluate completed SMDR records
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <button
               type="button"
               onClick={loadAlerts}
@@ -3317,19 +3316,24 @@ export function ReportsAlertsView({
       {drillFilter && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Reconciliation Call Drill-Down"
+          role="presentation"
           onClick={(e) => {
             if (e.target === e.currentTarget && selectedDrillCallId === null) {
               setDrillFilter(null);
             }
           }}
         >
-          <div ref={drillDialogRef} className="glass-panel rounded-[20px] w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+          <div
+            ref={drillDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="report-drill-title"
+            tabIndex={-1}
+            className="glass-panel rounded-[20px] w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl outline-none"
+          >
             <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                <h3 id="report-drill-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                   {drillTitle}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">

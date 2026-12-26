@@ -35,8 +35,8 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
   if (!res.ok) {
     handleUnauthorizedIfNeeded(res.status, url);
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody.error || `Request failed (${res.status})`);
+    const errBody = await res.json().catch(() => null);
+    throw new Error(errBody?.error || `Request failed (${res.status})`);
   }
   return res.json() as Promise<T>;
 }
@@ -50,8 +50,8 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
   const res = await fetch(url, { credentials: 'same-origin', headers });
   if (!res.ok) {
     handleUnauthorizedIfNeeded(res.status, url);
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody.error || `Download failed (${res.status})`);
+    const errBody = await res.json().catch(() => null);
+    throw new Error(errBody?.error || `Download failed (${res.status})`);
   }
   const blob = await res.blob();
   const objUrl = URL.createObjectURL(blob);

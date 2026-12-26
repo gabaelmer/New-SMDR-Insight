@@ -695,7 +695,15 @@ export function CallRecordsView({
     }
   }
 
+  const invalidDateRange = Boolean(startDate && endDate && startDate > endDate);
+
   useEffect(() => {
+    if (invalidDateRange) {
+      loadSeqRef.current += 1;
+      setLoading(false);
+      setErrorMsg('Start date cannot be after end date.');
+      return;
+    }
     if (viewMode === 'calls') {
       loadCalls(1);
     } else if (viewMode === 'unknown_extensions') {
@@ -893,7 +901,7 @@ export function CallRecordsView({
   }
 
   async function handleDownloadAllFilteredCsv() {
-    if (exportingAll || total === 0) return;
+    if (exportingAll || total === 0 || invalidDateRange) return;
     setExportingAll(true);
     setErrorMsg('');
     try {
@@ -1027,13 +1035,17 @@ export function CallRecordsView({
           <button
             type="button"
             onClick={() => {
+              if (invalidDateRange) {
+                setErrorMsg('Start date cannot be after end date.');
+                return;
+              }
               if (viewMode === 'calls') loadCalls(page);
               else if (viewMode === 'unknown_extensions') loadUnknownExtensions(unknownPage);
               else if (viewMode === 'unknown_trunks') loadUnknownTrunks(unknownTrunksPage);
               else if (viewMode === 'unknown_account_codes') loadUnknownAccountCodes(unknownAccountCodesPage);
               else loadZeroUsage(zeroPage);
             }}
-            disabled={loading}
+            disabled={loading || invalidDateRange}
             className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
             title="Refresh active view"
             aria-label="Refresh active view"
@@ -1133,7 +1145,7 @@ export function CallRecordsView({
             </button>
             <button
               type="button"
-              disabled={exportingAll || total === 0}
+              disabled={exportingAll || total === 0 || invalidDateRange}
               onClick={() => void handleDownloadAllFilteredCsv()}
               className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap disabled:opacity-60"
             >
@@ -1357,8 +1369,10 @@ export function CallRecordsView({
                       if (e.key === 'Enter') {
                         if (debouncedSearch !== search) {
                           setDebouncedSearch(search);
-                        } else {
+                        } else if (!invalidDateRange) {
                           loadCalls(1);
+                        } else {
+                          setErrorMsg('Start date cannot be after end date.');
                         }
                       }
                     }}

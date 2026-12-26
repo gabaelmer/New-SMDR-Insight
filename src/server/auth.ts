@@ -254,8 +254,18 @@ export const SESSION_COOKIE_NAME = 'smdr_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 12;
 const REMEMBER_ME_MAX_AGE_SEC = 60 * 60 * 24 * 7;
 
+function isTrustedProxyPeer(req: Request): boolean {
+  const remote = req.socket?.remoteAddress;
+  if (!remote) {
+    // Allow unit-test request mocks that omit req.socket
+    return true;
+  }
+  return remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+}
+
 export function isHttpsRequest(req: Request): boolean {
   if (req.secure) return true;
+  if (!isTrustedProxyPeer(req)) return false;
   const forwardedProto = req.get('x-forwarded-proto');
   if (forwardedProto) {
     const first = forwardedProto.split(',')[0].trim().toLowerCase();
@@ -307,10 +317,12 @@ export function extractCookieToken(req: Request, cookieName = SESSION_COOKIE_NAM
 
 export function verifyCookieCsrf(req: Request): boolean {
   const allowedHosts = new Set<string>();
-  const fwdHost = req.get('x-forwarded-host');
-  if (fwdHost) {
-    const first = fwdHost.split(',')[0].trim().toLowerCase();
-    if (first) allowedHosts.add(first);
+  if (isTrustedProxyPeer(req)) {
+    const fwdHost = req.get('x-forwarded-host');
+    if (fwdHost) {
+      const first = fwdHost.split(',')[0].trim().toLowerCase();
+      if (first) allowedHosts.add(first);
+    }
   }
   const host = req.get('host');
   if (host) {

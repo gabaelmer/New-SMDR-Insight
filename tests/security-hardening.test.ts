@@ -19,6 +19,7 @@ import {
   isHttpsRequest,
   recordLoginFailure,
   signToken,
+  verifyCookieCsrf,
   verifyPassword,
 } from '../src/server/auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR } from '../src/server/db.ts';
@@ -4452,6 +4453,26 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
       get: (name: string) => (name.toLowerCase() === 'x-forwarded-proto' ? 'https' : undefined),
     } as unknown as express.Request;
     expect(isHttpsRequest(proxiedHttps)).toBe(true);
+
+    const untrustedProtoSpoof = {
+      secure: false,
+      socket: { remoteAddress: '203.0.113.10' },
+      get: (name: string) => (name.toLowerCase() === 'x-forwarded-proto' ? 'https' : undefined),
+    } as unknown as express.Request;
+    expect(isHttpsRequest(untrustedProtoSpoof)).toBe(false);
+
+    const untrustedHostSpoof = {
+      method: 'POST',
+      socket: { remoteAddress: '203.0.113.10' },
+      get: (name: string) => {
+        const key = name.toLowerCase();
+        if (key === 'origin') return 'https://attacker.example';
+        if (key === 'x-forwarded-host') return 'attacker.example';
+        if (key === 'host') return '127.0.0.1:3000';
+        return undefined;
+      },
+    } as unknown as express.Request;
+    expect(verifyCookieCsrf(untrustedHostSpoof)).toBe(false);
   });
 
   it('restricts raw SMDR read endpoints by role and scopes report catalog in SQL beyond 60 global jobs', async () => {

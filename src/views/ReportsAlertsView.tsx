@@ -543,6 +543,11 @@ export function ReportsAlertsView({
     setRunningReport(true);
     const sDate = overrides && overrides.start !== undefined ? overrides.start : startDate;
     const eDate = overrides && overrides.end !== undefined ? overrides.end : endDate;
+    if (sDate && eDate && sDate > eDate) {
+      setErrorMsg('Start date cannot be after end date.');
+      setRunningReport(false);
+      return;
+    }
     const gBy = overrides && overrides.group !== undefined ? overrides.group : groupBy;
     const dId = overrides && overrides.departmentId !== undefined ? overrides.departmentId : departmentFilter;
     const dir = overrides && overrides.direction !== undefined ? overrides.direction : directionFilter;
@@ -690,8 +695,13 @@ export function ReportsAlertsView({
     }
   }, [mode, siteFilter]);
 
+  const invalidDateRange = Boolean(startDate && endDate && startDate > endDate);
+
   async function handleExport(format: 'csv' | 'xlsx' | 'pdf') {
-    if (exporting) return;
+    if (exporting || invalidDateRange) {
+      if (invalidDateRange) setErrorMsg('Start date cannot be after end date.');
+      return;
+    }
     setExporting(true);
     setErrorMsg('');
     setNotice('');
@@ -1838,7 +1848,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting}
+            disabled={exporting || invalidDateRange}
             onClick={() => handleExport('csv')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1847,7 +1857,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting}
+            disabled={exporting || invalidDateRange}
             onClick={() => handleExport('xlsx')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1856,7 +1866,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting}
+            disabled={exporting || invalidDateRange}
             onClick={() => handleExport('pdf')}
             className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1996,7 +2006,7 @@ export function ReportsAlertsView({
                 </div>
                 <button
                   type="button"
-                  disabled={runningReport}
+                  disabled={runningReport || invalidDateRange}
                   onClick={() => loadPreview(selectedReport)}
                   className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
@@ -2869,7 +2879,7 @@ export function ReportsAlertsView({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={!preview || preview.rows.length === 0}
+                  disabled={!preview || preview.rows.length === 0 || invalidDateRange}
                   onClick={handleCopyCsv}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2882,7 +2892,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={exporting || invalidDateRange}
                   onClick={() => handleExport('csv')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2891,7 +2901,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={exporting || invalidDateRange}
                   onClick={() => handleExport('xlsx')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2900,7 +2910,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={exporting || invalidDateRange}
                   onClick={() => handleExport('pdf')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >

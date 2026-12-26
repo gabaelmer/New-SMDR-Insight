@@ -2645,7 +2645,7 @@ export function AccountingTariffsView({
                 <button
                   type="button"
                   onClick={() => setShowNewPlanForm(false)}
-                  className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  className="p-1 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                   aria-label="Close form"
                 >
                   <X className="w-4 h-4" />
@@ -2754,7 +2754,7 @@ export function AccountingTariffsView({
                         type="button"
                         onClick={() => setShowAddIddForm(false)}
                         aria-label="Close IDD profile form"
-                        className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                        className="p-1 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -2908,7 +2908,7 @@ export function AccountingTariffsView({
                                           e.stopPropagation();
                                           handleRemoveIddProfile(r.draftKey);
                                         }}
-                                        className="p-1 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
+                                        className="p-1 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
                                       >
                                         <Trash2 className="w-3.5 h-3.5" />
                                       </button>

@@ -9,6 +9,10 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   );
 }
 
+const activeDialogStack: symbol[] = [];
+let scrollLockCount = 0;
+let savedBodyOverflow: string | null = null;
+
 export interface UseDialogFocusOptions {
   containerRef: RefObject<HTMLElement | null>;
   open: boolean;
@@ -21,10 +25,10 @@ export interface UseDialogFocusOptions {
 /**
  * Manages accessible dialog/drawer focus:
  * - Moves focus inside when opened (or to initialFocusRef if provided)
- * - Traps Tab and Shift+Tab within the container
- * - Closes on Escape unless disableEscape is true (e.g. while saving)
+ * - Traps Tab and Shift+Tab strictly within the topmost open dialog
+ * - Closes only the topmost dialog on Escape unless disableEscape is true
  * - Restores focus to the previously focused element on close
- * - Locks body scroll while open
+ * - Reference-counts body scroll locking across nested dialogs
  */
 export function useDialogFocus({
   containerRef,
@@ -47,13 +51,20 @@ export function useDialogFocus({
 
   useEffect(() => {
     if (!open) return;
+    const dialogId = Symbol('dialog');
+    activeDialogStack.push(dialogId);
     const prevFocused = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
+
     if (lockScroll) {
-      document.body.style.overflow = 'hidden';
+      if (scrollLockCount === 0) {
+        savedBodyOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+      }
+      scrollLockCount += 1;
     }
 
     const focusTimer = window.setTimeout(() => {
+      if (activeDialogStack[activeDialogStack.length - 1] !== dialogId) return;
       if (initialFocusRef?.current && !initialFocusRef.current.hasAttribute('disabled')) {
         initialFocusRef.current.focus();
         return;
@@ -69,6 +80,7 @@ export function useDialogFocus({
     }, 0);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (activeDialogStack[activeDialogStack.length - 1] !== dialogId) return;
       if (e.key === 'Escape') {
         if (!disableEscapeRef.current) {
           e.preventDefault();
@@ -104,8 +116,16 @@ export function useDialogFocus({
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', handleKeyDown);
+      const stackIdx = activeDialogStack.lastIndexOf(dialogId);
+      if (stackIdx >= 0) {
+        activeDialogStack.splice(stackIdx, 1);
+      }
       if (lockScroll) {
-        document.body.style.overflow = prevOverflow;
+        scrollLockCount = Math.max(0, scrollLockCount - 1);
+        if (scrollLockCount === 0 && savedBodyOverflow !== null) {
+          document.body.style.overflow = savedBodyOverflow;
+          savedBodyOverflow = null;
+        }
       }
       if (prevFocused && typeof prevFocused.focus === 'function' && document.body.contains(prevFocused)) {
         prevFocused.focus();

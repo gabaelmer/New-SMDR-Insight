@@ -593,7 +593,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
             <button
               type="button"
               onClick={() => setSearch('')}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[26px] min-h-[26px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
               aria-label="Clear help search"
             >
               <X className="w-3.5 h-3.5" />
@@ -990,7 +990,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                         <button
                           type="button"
                           onClick={() => setGuidelineSearch('')}
-                          className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[26px] min-h-[26px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                           aria-label="Clear MiVB option filter"
                         >
                           <X className="w-3.5 h-3.5" />

@@ -854,9 +854,27 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
         counts: { calls: number; pbxSystems: number; users: number };
       };
       expect(validRestoreJson.ok).toBe(true);
-      expect(validRestoreJson.preRestoreFileName.endsWith('.db')).toBe(true);
+      expect(validRestoreJson.preRestoreFileName).toMatch(/^smdr-insight-pre-restore-.*-[0-9a-f]{6}\.db$/);
       expect(validRestoreJson.counts.pbxSystems).toBeGreaterThanOrEqual(1);
       expect(validRestoreJson.counts.users).toBeGreaterThanOrEqual(1);
+
+      const [backupA, backupB] = await Promise.all([
+        fetch(`${baseUrl}/admin/backup`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        fetch(`${baseUrl}/admin/backup`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+      ]);
+      expect(backupA.status).toBe(200);
+      expect(backupB.status).toBe(200);
+      const backupAJson = (await backupA.json()) as { fileName: string };
+      const backupBJson = (await backupB.json()) as { fileName: string };
+      expect(backupAJson.fileName).toMatch(/^smdr-insight-backup-.*-[0-9a-f]{6}\.db$/);
+      expect(backupBJson.fileName).toMatch(/^smdr-insight-backup-.*-[0-9a-f]{6}\.db$/);
+      expect(backupAJson.fileName).not.toBe(backupBJson.fileName);
 
       // Call outcome filter supports TOLL_DENIED and DND without 400 rejection
       for (const outcome of ['TOLL_DENIED', 'DND']) {

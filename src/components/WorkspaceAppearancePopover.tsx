@@ -275,14 +275,16 @@ export function WorkspaceAppearancePopover({
                   sliderDirtyRef.current = true;
                   onThemeChange({ ...uiTheme, designStyle: 'glass', glassBlurPx: Number(e.target.value) });
                 }}
-                onPointerUp={(e) =>
-                  canPersistServer &&
-                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                }
-                onKeyUp={(e) =>
-                  canPersistServer &&
-                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                }
+                onPointerUp={(e) => {
+                  if (!canPersistServer || !sliderDirtyRef.current) return;
+                  sliderDirtyRef.current = false;
+                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false);
+                }}
+                onKeyUp={(e) => {
+                  if (!canPersistServer || !sliderDirtyRef.current) return;
+                  sliderDirtyRef.current = false;
+                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false);
+                }}
                 className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
               />
             </div>
@@ -308,14 +310,16 @@ export function WorkspaceAppearancePopover({
                   sliderDirtyRef.current = true;
                   onThemeChange({ ...uiTheme, designStyle: 'glass', glassTintPct: Number(e.target.value) });
                 }}
-                onPointerUp={(e) =>
-                  canPersistServer &&
-                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                }
-                onKeyUp={(e) =>
-                  canPersistServer &&
-                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                }
+                onPointerUp={(e) => {
+                  if (!canPersistServer || !sliderDirtyRef.current) return;
+                  sliderDirtyRef.current = false;
+                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);
+                }}
+                onKeyUp={(e) => {
+                  if (!canPersistServer || !sliderDirtyRef.current) return;
+                  sliderDirtyRef.current = false;
+                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);
+                }}
                 className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
               />
             </div>

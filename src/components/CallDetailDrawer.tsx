@@ -6,7 +6,7 @@ import type { CallRecordRow } from '../types/smdr.ts';
 
 interface CallDetailDrawerProps {
   callId: number | null;
-  initialTab?: 'overview' | 'timeline' | 'accounting' | 'raw' | 'fields';
+  initialTab?: 'overview' | 'timeline' | 'accounting' | 'raw' | 'fields' | 'diagnostics' | 'lifecycle';
   onClose: () => void;
 }
 

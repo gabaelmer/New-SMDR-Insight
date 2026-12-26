@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DEFAULT_CONTROLLER_TIMEZONE, getLocalHourFromIso, isAfterHoursIso } from './smdr/timezone.ts';
@@ -24,7 +25,8 @@ export function escapeLikePattern(value: string): string {
 
 function quarantineCorruptedDatabaseFiles(dbPath: string, backupRootDir: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const quarantineDir = path.join(backupRootDir, `corrupted-${stamp}`);
+  const uniqueSuffix = crypto.randomBytes(3).toString('hex');
+  const quarantineDir = path.join(backupRootDir, `corrupted-${stamp}-${uniqueSuffix}`);
   fs.mkdirSync(quarantineDir, { recursive: true });
 
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
@@ -1188,7 +1190,8 @@ export async function restoreDatabaseFromBackupFile(candidatePath: string): Prom
   validateBackupDatabaseFile(candidatePath);
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const preRestoreFileName = `smdr-insight-pre-restore-${stamp}.db`;
+  const suffix = crypto.randomBytes(3).toString('hex');
+  const preRestoreFileName = `smdr-insight-pre-restore-${stamp}-${suffix}.db`;
   const preRestorePath = path.resolve(BACKUPS_DIR, preRestoreFileName);
   if (!preRestorePath.startsWith(BACKUPS_DIR + path.sep)) {
     throw new Error('Invalid pre-restore backup path.');

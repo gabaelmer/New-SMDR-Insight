@@ -368,7 +368,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                   setSearch('');
                   setDebouncedSearch('');
                 }}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-[26px] h-[26px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
                 aria-label="Clear audit search"
               >
                 <X className="w-3.5 h-3.5" />

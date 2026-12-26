@@ -9503,9 +9503,14 @@ apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Supe
   res.json({ ok: true, username: target.username, token: selfToken });
 });
 
-apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+function buildBackupFileName(prefix = 'smdr-insight-backup'): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `smdr-insight-backup-${stamp}.db`;
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `${prefix}-${stamp}-${suffix}.db`;
+}
+
+apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+  const fileName = buildBackupFileName();
   const dest = path.resolve(BACKUPS_DIR, fileName);
   if (!dest.startsWith(BACKUPS_DIR + path.sep)) {
     res.status(400).json({ error: 'Invalid backup target' });
@@ -9517,8 +9522,7 @@ apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator')
 }));
 
 apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `smdr-insight-backup-${stamp}.db`;
+  const fileName = buildBackupFileName();
   const dest = path.resolve(BACKUPS_DIR, fileName);
   if (!dest.startsWith(BACKUPS_DIR + path.sep)) {
     res.status(400).json({ error: 'Invalid backup target' });

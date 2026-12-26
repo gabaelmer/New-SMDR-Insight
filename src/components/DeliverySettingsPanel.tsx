@@ -142,7 +142,7 @@ export function DeliverySettingsPanel({
     };
   }, []);
 
-  const loadSettings = useCallback(async () => {
+  const loadSettings = useCallback(async (options?: { summaryOnly?: boolean }) => {
     if (!canView) return;
     const seq = ++settingsSeqRef.current;
     try {
@@ -150,9 +150,11 @@ export function DeliverySettingsPanel({
         '/api/v1/notifications/settings'
       );
       if (!mountedRef.current || seq !== settingsSeqRef.current) return;
-      setSettings(settingsRes.settings);
-      setSmtpPortDraft(String(settingsRes.settings.smtpPort));
-      setCooldownDraft(String(settingsRes.settings.alertsCooldownSec));
+      if (!options?.summaryOnly) {
+        setSettings(settingsRes.settings);
+        setSmtpPortDraft(String(settingsRes.settings.smtpPort));
+        setCooldownDraft(String(settingsRes.settings.alertsCooldownSec));
+      }
       setSummary(settingsRes.summary);
     } catch (err) {
       if (!mountedRef.current || seq !== settingsSeqRef.current) return;
@@ -291,7 +293,7 @@ export function DeliverySettingsPanel({
       if (showHistory) {
         await loadDeliveries();
       } else {
-        await loadSettings();
+        await loadSettings({ summaryOnly: true });
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -299,7 +301,7 @@ export function DeliverySettingsPanel({
       if (showHistory) {
         await loadDeliveries();
       } else {
-        await loadSettings();
+        await loadSettings({ summaryOnly: true });
       }
     } finally {
       if (mountedRef.current) setTestingChannel(null);
@@ -317,11 +319,11 @@ export function DeliverySettingsPanel({
         { method: 'POST' }
       );
       if (!mountedRef.current) return;
-      setNotice(
-        res.ok
-          ? `Delivery #${id} sent successfully.`
-          : `Delivery #${id} retry queued or failed — check status below.`
-      );
+      if (res.ok) {
+        setNotice(`Delivery #${id} sent successfully.`);
+      } else {
+        setErrorMsg(`Delivery #${id} retry queued or failed — check status below.`);
+      }
       await loadDeliveries();
     } catch (err) {
       if (!mountedRef.current) return;

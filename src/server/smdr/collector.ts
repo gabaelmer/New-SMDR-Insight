@@ -114,9 +114,12 @@ function correlateAndMarkRawRecord(params: {
           "UPDATE raw_smdr_records SET correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"
         ).run(params.rawRecordId);
         if (params.resolveErrorId) {
-          db.prepare("UPDATE smdr_parse_errors SET resolved = 1, resolved_at = datetime('now') WHERE id = ?").run(
-            params.resolveErrorId
-          );
+          const upd = db
+            .prepare("UPDATE smdr_parse_errors SET resolved = 1, resolved_at = datetime('now') WHERE id = ? AND resolved = 0")
+            .run(params.resolveErrorId);
+          if (upd.changes > 0) {
+            db.prepare('UPDATE pbx_systems SET error_count = MAX(0, error_count - 1) WHERE id = ?').run(params.pbx.id);
+          }
         }
         return;
       }
@@ -157,12 +160,16 @@ function correlateAndMarkRawRecord(params: {
         ).run(params.rawRecordId);
 
         if (params.resolveErrorId) {
-          db.prepare("UPDATE smdr_parse_errors SET resolved = 1, resolved_at = datetime('now') WHERE id = ?").run(
-            params.resolveErrorId
-          );
-          db.prepare(
-            'UPDATE pbx_systems SET records_received = records_received + 1, error_count = MAX(0, error_count - 1) WHERE id = ?'
-          ).run(params.pbx.id);
+          const upd = db
+            .prepare("UPDATE smdr_parse_errors SET resolved = 1, resolved_at = datetime('now') WHERE id = ? AND resolved = 0")
+            .run(params.resolveErrorId);
+          if (upd.changes > 0) {
+            db.prepare(
+              'UPDATE pbx_systems SET records_received = records_received + 1, error_count = MAX(0, error_count - 1) WHERE id = ?'
+            ).run(params.pbx.id);
+          } else {
+            db.prepare('UPDATE pbx_systems SET records_received = records_received + 1 WHERE id = ?').run(params.pbx.id);
+          }
         } else {
           db.prepare(
             'UPDATE pbx_systems SET records_received = records_received + 1, last_record_at = ? WHERE id = ?'

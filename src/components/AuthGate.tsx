@@ -343,6 +343,12 @@ export function AuthGate({
         triggerError('Password must be at least 8 characters.');
         return;
       }
+      const trimmedPort = pbxSmdrPort.trim();
+      const parsedPort = Number(trimmedPort);
+      if (!trimmedPort || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        triggerError('SMDR TCP port must be a whole number between 1 and 65535.');
+        return;
+      }
     }
 
     submittingRef.current = true;
@@ -364,7 +370,7 @@ export function AuthGate({
               pbxLocation,
               pbxHomeAreaCode,
               pbxIpAddress,
-              pbxSmdrPort: Number(pbxSmdrPort) || 1752,
+              pbxSmdrPort: Number(pbxSmdrPort.trim()),
               clearSampleCalls,
             }),
           }

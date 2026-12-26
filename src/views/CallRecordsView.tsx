@@ -2148,7 +2148,12 @@ export function CallRecordsView({
                 {unknownRegistry.length} entry(ies)
               </span>
             </div>
-            <div className="overflow-x-auto max-h-72">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Detected unknown extensions registry table"
+              className="overflow-x-auto max-h-72 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0">
                   <tr>
@@ -2285,7 +2290,12 @@ export function CallRecordsView({
                   {unknownByExtension.length} extension groups · Click row to filter calls
                 </span>
               </div>
-              <div className="overflow-x-auto max-h-60">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Unattributed extensions summary table"
+                className="overflow-x-auto max-h-60 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0">
                     <tr>
@@ -2668,7 +2678,12 @@ export function CallRecordsView({
 
           {/* Assigned Inventory Zero Usage Table */}
           <div className="glass-panel overflow-hidden">
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Assigned inventory zero usage table"
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>
@@ -2887,7 +2902,12 @@ export function CallRecordsView({
                 {unknownTrunksTotal.toLocaleString()} trunk(s)
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Detected unknown trunks table"
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>
@@ -3095,7 +3115,12 @@ export function CallRecordsView({
                 {unknownAccountCodesTotal.toLocaleString()} code(s)
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Detected unknown account codes table"
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>

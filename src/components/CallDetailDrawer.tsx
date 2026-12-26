@@ -285,9 +285,11 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
             ).map(([id, label]) => (
               <button
                 key={id}
+                id={`call-detail-tab-${id}`}
                 type="button"
                 role="tab"
                 aria-selected={tab === id}
+                aria-controls={`call-detail-panel-${id}`}
                 tabIndex={tab === id ? 0 : -1}
                 onClick={() => setTab(id)}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300"
@@ -309,7 +311,13 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
           ) : loading || !data ? (
             <div className="text-sm text-slate-600 dark:text-slate-400">Loading correlated call record...</div>
           ) : (
-            <div key={tab} className="ui-view-enter">
+            <div
+              key={tab}
+              id={`call-detail-panel-${tab}`}
+              role="tabpanel"
+              aria-labelledby={`call-detail-tab-${tab}`}
+              className="ui-view-enter"
+            >
               {tab === 'overview' && (
                 <div className="space-y-5">
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-4 glass-subsurface border rounded-[14px] p-4">

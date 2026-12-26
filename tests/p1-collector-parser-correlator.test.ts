@@ -16,6 +16,7 @@ import {
   ingestRawSmdrLine,
   MAX_FRAME_BUFFER_BYTES,
   replayPendingRawRecords,
+  reprocessQuarantinedRecords,
   smdrCollector,
 } from '../src/server/smdr/collector.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
@@ -407,4 +408,62 @@ describe('Earlier P1 E1–E5 — Partial import resume, correlation replay, ID r
       db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
     }
   }, 12000);
+
+  it('F-109: decrements pbx_systems.error_count exactly once when resolving a quarantined error whose raw record already has a leg', () => {
+    initSchema();
+    seedInitialData();
+
+    const pbx = db
+      .prepare('SELECT id, error_count FROM pbx_systems ORDER BY id LIMIT 1')
+      .get() as { id: number; error_count: number };
+
+    const suf = `${Date.now()}`;
+    const line = encodeFixedWidthRecord('level2_207', {
+      date: '12/13',
+      start_time: '10:00:00',
+      duration: '00:01:00',
+      calling_party: '2001',
+      called_party: '2002',
+      completion_status: 'A',
+      call_identifier: `Q${suf.slice(-7)}`,
+    });
+
+    const ingested = ingestRawSmdrLine(pbx.id, line, 'import');
+    expect(ingested.parseStatus).toBe('parsed');
+    expect(ingested.correlationStatus).toBe('correlated');
+
+    const baselineErrors = (
+      db.prepare('SELECT error_count FROM pbx_systems WHERE id = ?').get(pbx.id) as { error_count: number }
+    ).error_count;
+
+    // Attach an unresolved parse error to the already-correlated raw record
+    db.prepare('UPDATE pbx_systems SET error_count = error_count + 1 WHERE id = ?').run(pbx.id);
+    const errId = Number(
+      db
+        .prepare(
+          `INSERT INTO smdr_parse_errors (raw_record_id, pbx_id, error_code, error_message, raw_text, record_length, resolved)
+           VALUES (?, ?, 'TRANSIENT_ERR', 'Simulated duplicate quarantine entry', ?, ?, 0)`
+        )
+        .run(ingested.rawRecordId, pbx.id, line, line.length).lastInsertRowid
+    );
+
+    const res1 = reprocessQuarantinedRecords([errId], 'level2_207');
+    expect(res1.resolved).toBe(1);
+
+    const after1 = db
+      .prepare('SELECT error_count FROM pbx_systems WHERE id = ?')
+      .get(pbx.id) as { error_count: number };
+    expect(after1.error_count).toBe(baselineErrors);
+
+    const errRow = db.prepare('SELECT resolved FROM smdr_parse_errors WHERE id = ?').get(errId) as { resolved: number };
+    expect(errRow.resolved).toBe(1);
+
+    // Re-running on the same already-resolved error must not decrement error_count again
+    const res2 = reprocessQuarantinedRecords([errId], 'level2_207');
+    expect(res2.resolved).toBe(0);
+    const after2 = db
+      .prepare('SELECT error_count FROM pbx_systems WHERE id = ?')
+      .get(pbx.id) as { error_count: number };
+    expect(after2.error_count).toBe(baselineErrors);
+  });
 });

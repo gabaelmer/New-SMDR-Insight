@@ -88,7 +88,7 @@ export function ConfirmDialog({
             disabled={busy}
             onClick={onCancel}
             aria-label="Close confirmation dialog"
-            className="p-1.5 min-w-[28px] min-h-[28px] rounded-[9px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 disabled:opacity-50"
+            className="p-1.5 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-[9px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>

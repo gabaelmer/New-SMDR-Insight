@@ -780,13 +780,13 @@ export function AdminLinuxView({
                       aria-label="New password"
                       value={resetNewPassword}
                       onChange={(e) => setResetNewPassword(e.target.value)}
-                      className="glass-input w-full pl-3 pr-8 py-1.5 rounded-[11px]"
+                      className="glass-input w-full pl-3 pr-9 py-1.5 rounded-[11px]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowResetPassword((v) => !v)}
                       aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     >
                       {showResetPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     </button>

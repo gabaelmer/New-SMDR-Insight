@@ -247,6 +247,7 @@ export function EChartPanel({
       },
       true
     );
+    prevLegendHighlightRef.current = null;
   }, [option, dark]);
 
   useEffect(() => {
@@ -260,7 +261,7 @@ export function EChartPanel({
       chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: highlightIndex });
     }
     prevLegendHighlightRef.current = typeof highlightIndex === 'number' && highlightIndex >= 0 ? highlightIndex : null;
-  }, [highlightIndex]);
+  }, [highlightIndex, option, dark]);
 
   const computedLabel = summaryText
     ? `${ariaLabel || 'Chart'}. ${summaryText}`

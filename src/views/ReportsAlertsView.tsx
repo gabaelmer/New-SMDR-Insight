@@ -2481,7 +2481,12 @@ export function ReportsAlertsView({
                           <span className="font-semibold text-slate-900 dark:text-slate-100">{dimTitle}</span>
                           <span className="text-[11px] text-slate-500 dark:text-slate-400">Click row to reconcile calls</span>
                         </div>
-                        <div className="overflow-x-auto max-h-[240px]">
+                        <div
+                          tabIndex={0}
+                          role="region"
+                          aria-label={`${dimTitle} breakdown table`}
+                          className="overflow-x-auto max-h-[240px] focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                        >
                           <table className="w-full text-xs">
                             <thead className="border-b border-[var(--glass-line)] text-slate-500 dark:text-slate-400">
                               <tr>
@@ -2581,7 +2586,12 @@ export function ReportsAlertsView({
                         Both views reconcile to the exact same call records
                       </span>
                     </div>
-                    <div className="overflow-x-auto max-h-[340px]">
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Site, trunk, and destination breakdown table"
+                      className="overflow-x-auto max-h-[340px] focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                    >
                       <table className="w-full text-xs">
                         <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
                           <tr>
@@ -3058,7 +3068,12 @@ export function ReportsAlertsView({
               );
             })()}
 
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Scheduled reports table"
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+            >
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
                   <tr>
@@ -3413,7 +3428,12 @@ export function ReportsAlertsView({
               </div>
             )}
 
-            <div className="flex-1 overflow-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Drill-down call records table"
+              className="flex-1 overflow-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+            >
               {drillError ? (
                 <div className="p-6 text-xs text-red-700 dark:text-red-300">{drillError}</div>
               ) : drillLoading && !drillData ? (

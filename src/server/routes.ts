@@ -1349,6 +1349,15 @@ function buildCallsFilterClause(req: express.Request):
     baseWhere.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?');
     baseParams.push(req.query.endDate);
   }
+  if (
+    typeof req.query.startDate === 'string' &&
+    req.query.startDate !== '' &&
+    typeof req.query.endDate === 'string' &&
+    req.query.endDate !== '' &&
+    req.query.startDate > req.query.endDate
+  ) {
+    return { ok: false, status: 400, error: 'startDate cannot be after endDate' };
+  }
   if (req.query.minDur !== undefined && req.query.minDur !== '') {
     if (typeof req.query.minDur !== 'string' || !/^\d+$/.test(req.query.minDur.trim())) {
       return { ok: false, status: 400, error: 'Invalid minDur query parameter' };
@@ -9869,6 +9878,10 @@ function parseAuditQueryFilters(req: Request, res: Response): {
   const endDate = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
   if (endDate !== '' && !isValidIsoDate(endDate)) {
     res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
+    return null;
+  }
+  if (startDate !== '' && endDate !== '' && startDate > endDate) {
+    res.status(400).json({ error: 'startDate cannot be after endDate' });
     return null;
   }
 

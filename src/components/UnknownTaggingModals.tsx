@@ -150,7 +150,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
         aria-modal="true"
         aria-labelledby="assign-ext-modal-title"
         tabIndex={-1}
-        className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
+        className="glass-panel w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
@@ -475,7 +475,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
         aria-modal="true"
         aria-labelledby="tag-trunk-modal-title"
         tabIndex={-1}
-        className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
+        className="glass-panel w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
@@ -746,7 +746,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
         aria-modal="true"
         aria-labelledby="tag-account-code-modal-title"
         tabIndex={-1}
-        className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
+        className="glass-panel w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] ui-card-enter"
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">

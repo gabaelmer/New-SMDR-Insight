@@ -1912,7 +1912,12 @@ export function AccountingTariffsView({
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Department and cost center charges table"
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -2186,7 +2191,12 @@ export function AccountingTariffsView({
                       </div>
                     </div>
 
-                    <div className="glass-subsurface border rounded-[12px] overflow-x-auto">
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Billing breakdown by call category table"
+                      className="glass-subsurface border rounded-[12px] overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                    >
                       <table className="w-full text-xs">
                         <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                           <tr>
@@ -2333,7 +2343,12 @@ export function AccountingTariffsView({
                     <p className="text-xs text-slate-600 dark:text-slate-400">Approved financial corrections</p>
                   </div>
 
-                  <div className="overflow-x-auto flex-1">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Billing adjustments table"
+                    className="overflow-x-auto flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -2813,7 +2828,12 @@ export function AccountingTariffsView({
                   </form>
                 )}
 
-                <div className="overflow-x-auto">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Tariff rate rules table"
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -3196,7 +3216,12 @@ export function AccountingTariffsView({
                       </p>
                     </div>
 
-                    <div className="overflow-x-auto flex-1">
+                    <div
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Tariff rate simulation preview table"
+                      className="overflow-x-auto flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                    >
                       <table className="w-full text-xs">
                         <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                           <tr>
@@ -3356,7 +3381,12 @@ export function AccountingTariffsView({
                   </p>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Tariff version history table"
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -3591,7 +3621,12 @@ export function AccountingTariffsView({
                     </label>
                   </div>
 
-                  <div className="overflow-auto max-h-[340px] flex-1">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Area code directory table"
+                    className="overflow-auto max-h-[340px] flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>
@@ -3998,7 +4033,7 @@ export function AccountingTariffsView({
               }
               void handleSaveNewVersion();
             }}
-            className="glass-panel w-full max-w-lg rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] space-y-4 text-xs ui-card-enter outline-none"
+            className="glass-panel w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] p-5 shadow-2xl border border-[var(--glass-line)] space-y-4 text-xs ui-card-enter outline-none"
           >
             <div className="flex items-start justify-between gap-3">
               <div>

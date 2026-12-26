@@ -38,6 +38,7 @@ export function WorkspaceAppearancePopover({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const lastSavedThemeRef = useRef<UiThemeSettings>(uiTheme);
+  const sliderDirtyRef = useRef(false);
   const mountedRef = useRef(true);
   const persistSeqRef = useRef(0);
 
@@ -49,7 +50,7 @@ export function WorkspaceAppearancePopover({
   }, []);
 
   useEffect(() => {
-    if (!saving) {
+    if (!saving && !sliderDirtyRef.current) {
       lastSavedThemeRef.current = uiTheme;
     }
   }, [uiTheme, saving]);
@@ -107,13 +108,21 @@ export function WorkspaceAppearancePopover({
         }
       );
       if (!mountedRef.current || seq !== persistSeqRef.current) return;
-      lastSavedThemeRef.current = normalized;
+      const savedTheme: UiThemeSettings =
+        res && typeof res === 'object' && 'uiTheme' in res && res.uiTheme
+          ? { ...normalized, ...res.uiTheme, designStyle: 'glass' }
+          : res && typeof res === 'object' && 'colorMode' in res
+            ? { ...normalized, ...res, designStyle: 'glass' }
+            : normalized;
+      lastSavedThemeRef.current = savedTheme;
+      sliderDirtyRef.current = false;
       onThemeChange(res);
       if (announce) {
         setStatusMsg('Saved to workspace.');
       }
     } catch (err) {
       if (!mountedRef.current || seq !== persistSeqRef.current) return;
+      sliderDirtyRef.current = false;
       saveStoredColorMode(previous.colorMode);
       onThemeChange(previous);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save appearance settings.');
@@ -150,7 +159,7 @@ export function WorkspaceAppearancePopover({
           tabIndex={-1}
           role="dialog"
           aria-label="Workspace appearance settings"
-          className="glass-panel absolute right-0 mt-2 w-[310px] sm:w-[340px] max-w-[calc(100vw-1.5rem)] rounded-[18px] p-4 z-50 space-y-3.5 shadow-2xl outline-none"
+          className="glass-panel absolute right-0 mt-2 w-[310px] sm:w-[340px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-[18px] p-4 z-50 space-y-3.5 shadow-2xl outline-none"
         >
           <div className="flex items-start justify-between gap-2 border-b border-[var(--glass-line)] pb-2.5">
             <div>
@@ -262,9 +271,10 @@ export function WorkspaceAppearancePopover({
                 step={1}
                 disabled={!canPersistServer}
                 value={uiTheme.glassBlurPx}
-                onChange={(e) =>
-                  onThemeChange({ ...uiTheme, designStyle: 'glass', glassBlurPx: Number(e.target.value) })
-                }
+                onChange={(e) => {
+                  sliderDirtyRef.current = true;
+                  onThemeChange({ ...uiTheme, designStyle: 'glass', glassBlurPx: Number(e.target.value) });
+                }}
                 onPointerUp={(e) =>
                   canPersistServer &&
                   void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
@@ -294,9 +304,10 @@ export function WorkspaceAppearancePopover({
                 step={1}
                 disabled={!canPersistServer}
                 value={uiTheme.glassTintPct}
-                onChange={(e) =>
-                  onThemeChange({ ...uiTheme, designStyle: 'glass', glassTintPct: Number(e.target.value) })
-                }
+                onChange={(e) => {
+                  sliderDirtyRef.current = true;
+                  onThemeChange({ ...uiTheme, designStyle: 'glass', glassTintPct: Number(e.target.value) });
+                }}
                 onPointerUp={(e) =>
                   canPersistServer &&
                   void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)

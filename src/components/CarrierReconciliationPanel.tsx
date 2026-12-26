@@ -331,8 +331,8 @@ export function CarrierReconciliationPanel({
       return;
     }
     const amtTolPhpNum = amountTolPhp.trim() === '' ? 0 : Number(amountTolPhp);
-    if (!Number.isFinite(amtTolPhpNum) || amtTolPhpNum < 0) {
-      setErrorMsg('Amount tolerance must be a non-negative number.');
+    if (!Number.isFinite(amtTolPhpNum) || amtTolPhpNum < 0 || amtTolPhpNum > 10000) {
+      setErrorMsg('Amount tolerance must be a number between 0 and 10,000.00.');
       return;
     }
     const dateTolRaw = dateTolDays.trim() === '' ? 0 : Number(dateTolDays);

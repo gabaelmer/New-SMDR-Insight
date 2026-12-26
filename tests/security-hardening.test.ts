@@ -330,6 +330,19 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
       });
       expect(badDate.status).toBe(400);
 
+      // Inverted date ranges return 400 on calls and audit log query/export endpoints
+      for (const path of [
+        '/calls?startDate=2026-12-31&endDate=2026-01-01',
+        '/calls/export?startDate=2026-12-31&endDate=2026-01-01',
+        '/audit-logs?startDate=2026-12-31&endDate=2026-01-01',
+        '/audit-logs/export?startDate=2026-12-31&endDate=2026-01-01',
+      ]) {
+        const res = await fetch(`${baseUrl}${path}`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        expect(res.status).toBe(400);
+      }
+
       // Unassigned Department Manager fails closed with 0 calls / 0 KPI calls and 403 on single call read
       const mgrCallsRes = await fetch(`${baseUrl}/calls`, {
         headers: { Authorization: `Bearer ${unassignedMgrToken}` },

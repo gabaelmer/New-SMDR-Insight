@@ -129,7 +129,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   }, [scope, selectedUser, category, excludeLogins, startDate, endDate, debouncedSearch, invalidDateRange]);
 
   async function handleExportCsv() {
-    if (exporting) return;
+    if (exporting || invalidDateRange) return;
     setExporting(true);
     setErrorMsg('');
     try {
@@ -179,8 +179,10 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => loadAuditLogs(page)}
-            disabled={loading}
+            onClick={() => {
+              if (!invalidDateRange) void loadAuditLogs(page);
+            }}
+            disabled={loading || invalidDateRange}
             className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
             title="Refresh audit logs"
             aria-label="Refresh audit logs"
@@ -190,7 +192,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           <button
             type="button"
             onClick={handleExportCsv}
-            disabled={exporting || total === 0}
+            disabled={exporting || total === 0 || invalidDateRange}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />

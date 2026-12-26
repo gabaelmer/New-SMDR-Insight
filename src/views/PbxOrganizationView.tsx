@@ -2701,7 +2701,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </button>
                     )}
                   </div>
-                  <div className="overflow-x-auto">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Enterprise sites table"
+                    className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -2749,7 +2754,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
                     <h2 className="text-sm font-semibold">Departments ({orgData.departments.length})</h2>
                   </div>
-                  <div className="overflow-x-auto flex-1 max-h-64">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Departments table"
+                    className="overflow-x-auto flex-1 max-h-64 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -2899,7 +2909,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </p>
                   </div>
                 </div>
-                <div className="overflow-x-auto max-h-60">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Cost centers table"
+                  className="overflow-x-auto max-h-60 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -3255,7 +3270,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 </form>
               )}
 
-              <div className="overflow-x-auto max-h-96">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Employees directory table"
+                className="overflow-x-auto max-h-96 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -3584,7 +3604,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 );
               })()}
 
-              <div className="overflow-x-auto max-h-[440px]">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Extensions inventory table"
+                className="overflow-x-auto max-h-[440px] focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+              >
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -4178,7 +4203,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   </form>
                 )}
 
-                <div className="overflow-x-auto">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Trunk groups table"
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -4349,7 +4379,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </div>
                   )}
 
-                  <div className="overflow-x-auto flex-1">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Trunk channels table"
+                    className="overflow-x-auto flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -4581,7 +4616,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </div>
                   )}
 
-                  <div className="overflow-x-auto flex-1">
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-label="Account codes table"
+                    className="overflow-x-auto flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+                  >
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>

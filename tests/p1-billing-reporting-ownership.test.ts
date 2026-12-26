@@ -435,10 +435,13 @@ describe('P1 #6, #7, #9 — Reports: uncapped full exports, unique employee/PBX-
       //   2026-12-09T15:50:00Z = 2026-12-09 23:50 Asia/Manila, 20 min (1200s) -> ends 2026-12-10 00:10 Asia/Manila
       //   PLUS another call on Dec 10 00:02..00:08 Asia/Manila (16:02..16:08Z) -> peak in 2026-12-10 00:00 = 2!
       // - Internal call at 09:01..09:04Z -> MUST BE EXCLUDED (peak stays 2, not 3)
+      // - Failed ('F') and Toll Denied ('O') legs with non-zero duration at 09:01..09:04Z -> NOT connected (peak stays 2, connectedCalls stays 2)
       // - Missing trunk leg at 11:00Z -> increments Missing Trunk Calls without inventing channel occupancy
       const legSlots = [
         { k: 'ov1', start: '2026-12-09T09:00:00Z', end: '2026-12-09T09:05:00Z', dur: 300, dir: 'OUTBOUND', dest: 'NDD', trunk: 'T077', status: 'A' },
         { k: 'ov2', start: '2026-12-09T09:02:00Z', end: '2026-12-09T09:07:00Z', dur: 300, dir: 'OUTBOUND', dest: 'NDD', trunk: 'T077', status: 'A' },
+        { k: 'failF', start: '2026-12-09T09:01:00Z', end: '2026-12-09T09:04:00Z', dur: 180, dir: 'OUTBOUND', dest: 'NDD', trunk: 'T077', status: 'F' },
+        { k: 'denyO', start: '2026-12-09T09:01:00Z', end: '2026-12-09T09:04:00Z', dur: 180, dir: 'OUTBOUND', dest: 'NDD', trunk: 'T077', status: 'O' },
         { k: 'int1', start: '2026-12-09T09:01:00Z', end: '2026-12-09T09:04:00Z', dur: 180, dir: 'INTERNAL', dest: 'PRIVATE_NETWORK', trunk: 'T077', status: 'I' },
         { k: 'sq1', start: '2026-12-09T10:00:00Z', end: '2026-12-09T10:05:00Z', dur: 300, dir: 'OUTBOUND', dest: 'NDD', trunk: 'T077', status: 'A' },
         { k: 'sq2', start: '2026-12-09T10:05:00Z', end: '2026-12-09T10:10:00Z', dur: 300, dir: 'OUTBOUND', dest: 'NDD', trunk: 'T077', status: 'A' },
@@ -462,6 +465,7 @@ describe('P1 #6, #7, #9 — Reports: uncapped full exports, unique employee/PBX-
       const hourColIdx = concDs.columns.indexOf('Date / Hour (Local)');
       const peakColIdx = concDs.columns.indexOf('Peak Concurrent Channels');
       const offeredColIdx = concDs.columns.indexOf('Offered Calls');
+      const connectedColIdx = concDs.columns.indexOf('Connected Calls');
       const missingColIdx = concDs.columns.indexOf('Missing Trunk Calls');
 
       const row17 = concDs.rows.find((r) => String(r[hourColIdx]) === '2026-12-09 17:00');
@@ -469,8 +473,9 @@ describe('P1 #6, #7, #9 — Reports: uncapped full exports, unique employee/PBX-
       const rowMidnightCarry = concDs.rows.find((r) => String(r[hourColIdx]) === '2026-12-10 00:00');
       const rowMissing = concDs.rows.find((r) => String(r[hourColIdx]) === '2026-12-09 19:00');
 
-      expect(Number(row17?.[peakColIdx])).toBe(2); // Internal excluded, 2 overlapping external = 2
-      expect(Number(row17?.[offeredColIdx])).toBe(2);
+      expect(Number(row17?.[peakColIdx])).toBe(2); // Internal, F, and O excluded from connected occupancy
+      expect(Number(row17?.[offeredColIdx])).toBe(4); // ov1 + ov2 + failF + denyO offered
+      expect(Number(row17?.[connectedColIdx])).toBe(2); // Only ov1 + ov2 connected
       expect(Number(row18?.[peakColIdx])).toBe(1); // Sequential [10:00,10:05) + [10:05,10:10) = 1
       expect(Number(rowMidnightCarry?.[peakColIdx])).toBe(2); // 23:50..00:10 carries over midnight + 00:02..00:08 = 2
       expect(Number(rowMissing?.[missingColIdx])).toBe(1); // Missing trunk leg flagged without inventing channel occupancy

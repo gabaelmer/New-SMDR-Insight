@@ -56,6 +56,19 @@ export class SavedOnlyReportTransport implements ReportDeliveryTransport {
 
 let activeDeliveryTransport: ReportDeliveryTransport = new SavedOnlyReportTransport();
 
+function resolveSafeReportPath(fileName: string): string {
+  const safeBase = path.basename(String(fileName || ''));
+  if (!safeBase || safeBase === '.' || safeBase === '..') {
+    throw new Error(`Invalid report file name: ${fileName}`);
+  }
+  const baseDir = path.resolve(REPORTS_DIR);
+  const resolved = path.resolve(baseDir, safeBase);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    throw new Error(`Report path escapes reports directory: ${fileName}`);
+  }
+  return resolved;
+}
+
 export function setReportDeliveryTransport(transport: ReportDeliveryTransport | null): void {
   activeDeliveryTransport = transport ?? new SavedOnlyReportTransport();
 }
@@ -499,8 +512,14 @@ async function executeClaimedRun(params: {
         .prepare('SELECT id, file_name, row_count FROM report_jobs WHERE id = ?')
         .get(existingReportJobId) as { id: number; file_name: string; row_count: number } | undefined;
       if (existingJob?.file_name) {
-        const existingPath = path.resolve(REPORTS_DIR, path.basename(existingJob.file_name));
-        if (existingPath.startsWith(REPORTS_DIR + path.sep) && fs.existsSync(existingPath)) {
+        const existingPath = (() => {
+          try {
+            return resolveSafeReportPath(existingJob.file_name);
+          } catch {
+            return null;
+          }
+        })();
+        if (existingPath && fs.existsSync(existingPath)) {
           exported = {
             jobId: existingJob.id,
             fileName: existingJob.file_name,
@@ -539,7 +558,7 @@ async function executeClaimedRun(params: {
       format: exportFormat,
       recipients: parseRecipients(schedule.recipients),
       fileName: exported.fileName,
-      filePath: path.join(REPORTS_DIR, exported.fileName),
+      filePath: resolveSafeReportPath(exported.fileName),
       rowCount: exported.rowCount,
       scheduledForUtc,
       deliveryKey: `${schedule.id}:${idempotencyKey}`,
@@ -1039,7 +1058,7 @@ export async function runReportScheduleNow(
       format: exportFormat,
       recipients: parseRecipients(schedule.recipients),
       fileName: exported.fileName,
-      filePath: path.join(REPORTS_DIR, exported.fileName),
+      filePath: resolveSafeReportPath(exported.fileName),
       rowCount: exported.rowCount,
       scheduledForUtc: nowIso,
       deliveryKey: `${schedule.id}:${idempotencyKey}`,

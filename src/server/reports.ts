@@ -1087,7 +1087,7 @@ function buildTrunkConcurrencyDataset(
     const durSec = Math.max(0, Number(leg.duration_sec || 0));
     const endMs = startMs + durSec * 1000;
     const upperStatus = String(leg.completion_status || '').trim().toUpperCase();
-    const isConnected = durSec > 0 && !['N', 'B', 'U', 'D', 'E'].includes(upperStatus);
+    const isConnected = durSec > 0 && !['N', 'B', 'U', 'D', 'E', 'F', 'O'].includes(upperStatus);
 
     if (startMs >= rangeStartMs && startMs < rangeEndMs) {
       const { dateHourKey } = utcIsoToLocalDateHour(new Date(startMs), tz);

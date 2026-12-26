@@ -110,7 +110,7 @@ export function ChangePasswordModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs ui-backdrop-enter flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs ui-backdrop-enter flex items-center justify-center p-4 overflow-y-auto"
       role="presentation"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
@@ -122,7 +122,7 @@ export function ChangePasswordModal({
         aria-modal="true"
         aria-labelledby="change-password-title"
         tabIndex={-1}
-        className="glass-panel rounded-[20px] w-full max-w-md p-5 space-y-4 ui-card-enter outline-none"
+        className="glass-panel rounded-[20px] w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-4 ui-card-enter outline-none"
       >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
           <div className="flex items-center gap-2.5 min-w-0">

@@ -40,7 +40,7 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto bg-slate-950/55 backdrop-blur-sm"
       role="presentation"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) {
@@ -55,7 +55,7 @@ export function ConfirmDialog({
         aria-labelledby="confirm-dialog-title"
         aria-describedby="confirm-dialog-desc"
         tabIndex={-1}
-        className="glass-panel w-full max-w-md rounded-[20px] p-5 shadow-2xl space-y-4 outline-none"
+        className="glass-panel w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[20px] p-5 shadow-2xl space-y-4 outline-none"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">

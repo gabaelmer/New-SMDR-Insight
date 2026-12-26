@@ -2393,9 +2393,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                               navigator.clipboard
                                 ?.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`)
                                 .then(() => {
+                                  if (!mountedRef.current) return;
                                   setCopiedProbe(true);
                                   if (copiedProbeTimerRef.current) clearTimeout(copiedProbeTimerRef.current);
-                                  copiedProbeTimerRef.current = setTimeout(() => setCopiedProbe(false), 1500);
+                                  copiedProbeTimerRef.current = setTimeout(() => {
+                                    if (mountedRef.current) setCopiedProbe(false);
+                                  }, 1500);
                                 })
                                 .catch(() => {});
                             }}

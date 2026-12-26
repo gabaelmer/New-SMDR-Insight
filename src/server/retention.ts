@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
@@ -142,6 +143,7 @@ export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number;
       if (!fullPath.startsWith(ARCHIVES_DIR + path.sep)) return null;
       try {
         const st = fs.statSync(fullPath);
+        if (!st.isFile()) return null;
         return {
           fileName,
           sizeBytes: st.size,
@@ -165,6 +167,7 @@ function listBackupsToPrune(retainCount: number): string[] {
       if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;
       try {
         const st = fs.statSync(fullPath);
+        if (!st.isFile()) return null;
         return { fileName, fullPath, mtimeMs: st.mtimeMs };
       } catch {
         return null;
@@ -614,7 +617,8 @@ export function runDataRetention(options?: {
     if (policy.archiveBeforePurge && totalRows > 0) {
       fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
       const stamp = executedAt.replace(/[:.]/g, '-');
-      archiveFileName = `smdr-archive-${stamp}.json.gz`;
+      const uniqueSuffix = crypto.randomBytes(3).toString('hex');
+      archiveFileName = `smdr-archive-${stamp}-${uniqueSuffix}.json.gz`;
       const destPath = path.resolve(ARCHIVES_DIR, archiveFileName);
       if (!destPath.startsWith(ARCHIVES_DIR + path.sep)) {
         throw new Error('Invalid archive destination path');
@@ -651,7 +655,7 @@ export function runDataRetention(options?: {
       };
 
       const gzBuffer = zlib.gzipSync(Buffer.from(JSON.stringify(archiveDoc), 'utf8'));
-      const tmpPath = `${destPath}.tmp`;
+      const tmpPath = `${destPath}.${crypto.randomBytes(2).toString('hex')}.tmp`;
       try {
         fs.writeFileSync(tmpPath, gzBuffer);
         // Decompress and reconcile keys BEFORE renaming and BEFORE deleting database rows
@@ -758,7 +762,7 @@ export function runDataRetention(options?: {
     for (const backupPath of eligible.backupsToPrune) {
       const resolved = path.resolve(backupPath);
       if (!resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
-      if (fs.existsSync(resolved)) {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
         fs.rmSync(resolved, { force: true });
         backupsPruned++;
       }

@@ -6702,19 +6702,19 @@ apiRouter.post('/organization/area-codes', requireAuth, requireRole('System Admi
 
 apiRouter.post('/organization/employees', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    employeeCode: z.string().trim().min(2).max(30),
-    fullName: z.string().trim().min(2).max(80),
-    email: z.string().email().optional().or(z.literal('')),
+    employeeCode: z.string().trim().min(2, 'Employee code must be at least 2 characters.').max(30, 'Employee code must be 30 characters or fewer.'),
+    fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(80, 'Full name must be 80 characters or fewer.'),
+    email: z.string().email('Please enter a valid email address.').optional().or(z.literal('')),
     departmentId: z.number().int().positive().nullable(),
     costCenterId: z.number().int().positive().nullable().optional(),
     siteId: z.number().int().positive(),
     pbxId: z.number().int().positive().optional(),
-    extensionNumber: z.string().trim().min(2).max(16).optional().or(z.literal('')),
+    extensionNumber: z.string().trim().min(2, 'Extension must be at least 2 characters.').max(16, 'Extension must be 16 characters or fewer.').optional().or(z.literal('')),
     effectiveFrom: z.string().refine(isValidCalendarIsoDate, { message: 'Invalid calendar date (expected YYYY-MM-DD).' }).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid employee payload', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid employee payload', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -7945,13 +7945,13 @@ apiRouter.post('/organization/unknown-account-codes/assign', requireAuth, requir
 
 apiRouter.post('/organization/employees/import', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    rowsText: z.string().min(1).max(200000),
-    siteId: z.number().int().positive(),
+    rowsText: z.string().min(1, 'Paste at least one CSV or TSV employee row to import.').max(200000, 'Import payload exceeds the 200 KB limit.'),
+    siteId: z.number().int().positive('Please select a valid target site.'),
     pbxId: z.number().int().positive().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid CSV/TSV import payload.' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid CSV/TSV import payload.' });
     return;
   }
   const { rowsText, siteId, pbxId } = parsed.data;
@@ -8905,8 +8905,8 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
     }
   }
   if (siteId) {
-    eventConds.push('(lc.site_id = ? OR p.site_id = ?)');
-    eventParams.push(siteId, siteId);
+    eventConds.push('COALESCE(lc.site_id, p.site_id) = ?');
+    eventParams.push(siteId);
   }
   const eventWhere = eventConds.length > 0 ? `WHERE ${eventConds.join(' AND ')}` : '';
   const joinType = deptScope.scoped ? 'JOIN logical_calls lc ON lc.id = ae.logical_call_id' : 'LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id';
@@ -8993,9 +8993,9 @@ apiRouter.post(
     }
     if (siteId) {
       conds.push(
-        '(pbx_id IN (SELECT id FROM pbx_systems WHERE site_id = ?) OR logical_call_id IN (SELECT id FROM logical_calls WHERE site_id = ?))'
+        'COALESCE((SELECT lc.site_id FROM logical_calls lc WHERE lc.id = alert_events.logical_call_id), (SELECT p.site_id FROM pbx_systems p WHERE p.id = alert_events.pbx_id)) = ?'
       );
-      params.push(siteId, siteId);
+      params.push(siteId);
     }
 
     const info = db
@@ -9362,9 +9362,9 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
 
 apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), (req, res) => {
   const schema = z.object({
-    username: z.string().trim().min(3).max(40),
-    fullName: z.string().trim().min(2).max(80),
-    email: z.string().trim().email(),
+    username: z.string().trim().min(3, 'Username must be at least 3 characters.').max(40, 'Username must be 40 characters or fewer.'),
+    fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(80, 'Full name must be 80 characters or fewer.'),
+    email: z.string().trim().email('Please enter a valid email address.'),
     role: z.enum([
       'Super Administrator',
       'System Administrator',
@@ -9376,11 +9376,11 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
       'Employee',
     ]),
     departmentId: z.number().int().positive().nullable().optional(),
-    password: z.string().min(8).max(128),
+    password: z.string().min(8, 'Password must be at least 8 characters.').max(128, 'Password must be 128 characters or fewer.'),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid user details' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid user details' });
     return;
   }
   const d = parsed.data;

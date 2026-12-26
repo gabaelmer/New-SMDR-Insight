@@ -14,6 +14,7 @@ import {
   Search,
   Upload,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
@@ -207,6 +208,7 @@ export function AdminLinuxView({
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [resetSaving, setResetSaving] = useState(false);
+  const [resetError, setResetError] = useState('');
 
   // Retention & archival state
   const [retentionPolicy, setRetentionPolicy] = useState<DataRetentionPolicy>(DEFAULT_RETENTION_POLICY);
@@ -430,12 +432,13 @@ export function AdminLinuxView({
     if (!resetTarget || resetSaving) return;
     setNotice('');
     setErrorMsg('');
+    setResetError('');
     if (resetNewPassword.length < 8) {
-      setErrorMsg('New password must be at least 8 characters.');
+      setResetError('New password must be at least 8 characters.');
       return;
     }
     if (resetNewPassword !== resetConfirmPassword) {
-      setErrorMsg('Reset password and confirmation do not match.');
+      setResetError('Reset password and confirmation do not match.');
       return;
     }
     setResetSaving(true);
@@ -456,10 +459,11 @@ export function AdminLinuxView({
       setResetNewPassword('');
       setResetConfirmPassword('');
       setShowResetPassword(false);
+      setResetError('');
       await loadOverview();
     } catch (err) {
       if (!mountedRef.current) return;
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset operator password');
+      setResetError(err instanceof Error ? err.message : 'Failed to reset operator password');
     } finally {
       if (mountedRef.current) setResetSaving(false);
     }
@@ -737,6 +741,7 @@ export function AdminLinuxView({
                               setResetNewPassword('');
                               setResetConfirmPassword('');
                               setShowResetPassword(false);
+                              setResetError('');
                               setErrorMsg('');
                               setNotice('');
                             }}
@@ -779,7 +784,10 @@ export function AdminLinuxView({
                       placeholder="New Password (8+ chars)"
                       aria-label="New password"
                       value={resetNewPassword}
-                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      onChange={(e) => {
+                        setResetNewPassword(e.target.value);
+                        if (resetError) setResetError('');
+                      }}
                       className="glass-input w-full pl-3 pr-9 py-1.5 rounded-[11px]"
                     />
                     <button
@@ -800,7 +808,10 @@ export function AdminLinuxView({
                     placeholder="Confirm New Password"
                     aria-label="Confirm new password"
                     value={resetConfirmPassword}
-                    onChange={(e) => setResetConfirmPassword(e.target.value)}
+                    onChange={(e) => {
+                      setResetConfirmPassword(e.target.value);
+                      if (resetError) setResetError('');
+                    }}
                     className="glass-input w-full px-3 py-1.5 rounded-[11px]"
                   />
                   <div className="flex items-center gap-2">
@@ -818,6 +829,8 @@ export function AdminLinuxView({
                         setResetTarget(null);
                         setResetNewPassword('');
                         setResetConfirmPassword('');
+                        setResetError('');
+                        setErrorMsg('');
                       }}
                       className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium"
                     >
@@ -825,6 +838,11 @@ export function AdminLinuxView({
                     </button>
                   </div>
                 </div>
+                {resetError && (
+                  <div role="alert" className="text-red-700 dark:text-red-300 font-medium">
+                    {resetError}
+                  </div>
+                )}
               </form>
             )}
 
@@ -836,6 +854,8 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  minLength={3}
+                  maxLength={40}
                   placeholder="Username"
                   aria-label="New user username"
                   value={username}
@@ -845,6 +865,8 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  minLength={2}
+                  maxLength={80}
                   placeholder="Full Name"
                   aria-label="New user full name"
                   value={fullName}
@@ -895,6 +917,8 @@ export function AdminLinuxView({
                   type="password"
                   required
                   minLength={8}
+                  maxLength={128}
+                  autoComplete="new-password"
                   placeholder="Password (8+ chars)"
                   aria-label="New user password"
                   value={password}
@@ -1851,8 +1875,18 @@ export function AdminLinuxView({
                       onChange={(e) => setGuidelineSearch(e.target.value)}
                       placeholder="Filter field name or note..."
                       aria-label="Filter MiVB SMDR options"
-                      className="glass-input w-full pl-8 pr-3 py-1.5 rounded-[11px] text-xs"
+                      className="glass-input w-full pl-8 pr-8 py-1.5 rounded-[11px] text-xs"
                     />
+                    {guidelineSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setGuidelineSearch('')}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        aria-label="Clear MiVB option filter"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

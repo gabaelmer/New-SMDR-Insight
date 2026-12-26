@@ -3214,7 +3214,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
         };
         archives: Array<{ fileName: string }>;
       };
-      expect(runJson.result.archiveFileName).toBeTruthy();
+      expect(runJson.result.archiveFileName).toMatch(/^smdr-archive-.*-[0-9a-f]{6}\.json\.gz$/);
       createdArchiveFileName = runJson.result.archiveFileName;
       expect(runJson.result.archiveSizeBytes).toBeGreaterThan(0);
       expect(runJson.result.purged.rawRecords).toBeGreaterThanOrEqual(1);
@@ -4827,6 +4827,123 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
       db.prepare('DELETE FROM billing_adjustments WHERE id IN (?, ?)').run(adjAId, adjBId);
       db.prepare('DELETE FROM users WHERE id IN (?, ?, ?)').run(mgrAId, unassignedId, billId);
       db.prepare('DELETE FROM departments WHERE id IN (?, ?)').run(deptAId, deptBId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('uses COALESCE(lc.site_id, p.site_id) consistently across alert endpoints and returns clear user validation errors', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const primaryPbx = db.prepare('SELECT id, site_id FROM pbx_systems ORDER BY id LIMIT 1').get() as {
+      id: number;
+      site_id: number;
+    };
+    const enterpriseId = (db.prepare('SELECT enterprise_id FROM sites WHERE id = ?').get(primaryPbx.site_id) as {
+      enterprise_id: number;
+    }).enterprise_id;
+    const otherSiteId = Number(
+      db.prepare("INSERT INTO sites (enterprise_id, name, site_code) VALUES (?, ?, ?)").run(
+        enterpriseId,
+        `AlertSite-${suffix}`,
+        `AS${String(Date.now()).slice(-6)}`
+      ).lastInsertRowid
+    );
+    const callId = Number(
+      db.prepare(
+        `INSERT INTO logical_calls (correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec, direction, destination_type, outcome, billing_status, calling_party, called_party)
+         VALUES (?, ?, ?, datetime('now'), datetime('now', '+60 seconds'), 60, 60, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '1001', '09171234567')`
+      ).run(`alert-coalesce-${suffix}`, primaryPbx.id, otherSiteId).lastInsertRowid
+    );
+    const alertId = Number(
+      db.prepare(
+        `INSERT INTO alert_events (pbx_id, logical_call_id, severity, title, details, acknowledged)
+         VALUES (?, ?, 'warning', ?, 'Reassigned site alert', 0)`
+      ).run(primaryPbx.id, callId, `Alert-${suffix}`).lastInsertRowid
+    );
+    const superUser = `super-alert-${suffix}`;
+    const superId = Number(
+      db.prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Super', ?, 'Super Administrator', ?, 1)").run(
+        superUser,
+        `${superUser}@example.test`,
+        hashPassword('StrongPass!23')
+      ).lastInsertRowid
+    );
+
+    try {
+      const superToken = signToken({
+        id: superId,
+        username: superUser,
+        fullName: 'Super',
+        email: `${superUser}@example.test`,
+        role: 'Super Administrator',
+        departmentId: null,
+      });
+
+      // Alert belongs to otherSiteId (via lc.site_id), NOT primaryPbx.site_id
+      const [oldSiteCountRes, newSiteCountRes, oldSiteListRes, newSiteListRes] = await Promise.all([
+        fetch(`${baseUrl}/alerts/open-count?siteId=${primaryPbx.site_id}`, { headers: { Authorization: `Bearer ${superToken}` } }),
+        fetch(`${baseUrl}/alerts/open-count?siteId=${otherSiteId}`, { headers: { Authorization: `Bearer ${superToken}` } }),
+        fetch(`${baseUrl}/alerts?siteId=${primaryPbx.site_id}`, { headers: { Authorization: `Bearer ${superToken}` } }),
+        fetch(`${baseUrl}/alerts?siteId=${otherSiteId}`, { headers: { Authorization: `Bearer ${superToken}` } }),
+      ]);
+      const oldSiteCount = (await oldSiteCountRes.json()) as { openAlerts: number };
+      const newSiteCount = (await newSiteCountRes.json()) as { openAlerts: number };
+      const oldSiteList = (await oldSiteListRes.json()) as { events: Array<{ id: number }> };
+      const newSiteList = (await newSiteListRes.json()) as { events: Array<{ id: number }> };
+
+      expect(newSiteCount.openAlerts).toBe(1);
+      expect(oldSiteList.events.some((e) => e.id === alertId)).toBe(false);
+      expect(newSiteList.events.some((e) => e.id === alertId)).toBe(true);
+      expect(oldSiteList.events.filter((e) => e.id === alertId).length).toBe(0);
+      expect(typeof oldSiteCount.openAlerts).toBe('number');
+
+      // Acknowledge-all on primaryPbx.site_id must NOT acknowledge the alert owned by otherSiteId
+      const ackOldRes = await fetch(`${baseUrl}/alerts/acknowledge-all`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ siteId: primaryPbx.site_id }),
+      });
+      expect(ackOldRes.status).toBe(200);
+      const stillOpen = db.prepare('SELECT acknowledged FROM alert_events WHERE id = ?').get(alertId) as { acknowledged: number };
+      expect(stillOpen.acknowledged).toBe(0);
+
+      // Acknowledge-all on otherSiteId MUST acknowledge it
+      const ackNewRes = await fetch(`${baseUrl}/alerts/acknowledge-all`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ siteId: otherSiteId }),
+      });
+      expect(ackNewRes.status).toBe(200);
+      const nowAcked = db.prepare('SELECT acknowledged FROM alert_events WHERE id = ?').get(alertId) as { acknowledged: number };
+      expect(nowAcked.acknowledged).toBe(1);
+
+      // POST /admin/users returns field-specific Zod validation message
+      const badUserRes = await fetch(`${baseUrl}/admin/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'ab',
+          fullName: 'Test User',
+          email: 'valid@example.test',
+          role: 'Auditor',
+          password: 'ValidPassword!1',
+        }),
+      });
+      expect(badUserRes.status).toBe(400);
+      const badUserJson = (await badUserRes.json()) as { error: string };
+      expect(badUserJson.error).toContain('Username');
+    } finally {
+      db.prepare('DELETE FROM alert_events WHERE id = ?').run(alertId);
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(superId);
+      db.prepare('DELETE FROM sites WHERE id = ?').run(otherSiteId);
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

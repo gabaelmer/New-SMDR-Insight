@@ -4015,7 +4015,7 @@ export function AccountingTariffsView({
 
       {showSaveTariffModal && selectedPlan && canManageTariffs && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 ui-backdrop-enter"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 overflow-y-auto ui-backdrop-enter"
           onClick={(e) => {
             if (e.target === e.currentTarget && !savingVersion) setShowSaveTariffModal(false);
           }}

@@ -1282,6 +1282,7 @@ export function AccountingTariffsView({
   }
 
   async function handleDeletePlan(plan: TariffPlan) {
+    if (deletingPlan) return;
     setNotice('');
     setErrorMsg('');
     setDeletingPlan(true);

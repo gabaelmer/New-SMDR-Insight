@@ -607,7 +607,7 @@ export function CallRecordsView({
   }, [viewMode, canManageInfra, canManageBilling]);
 
   async function handleAssignUnknownExtension(item: UnknownExtensionRegistryItem, employeeIdStr: string) {
-    if (!employeeIdStr) return;
+    if (!employeeIdStr || assigningUnknownKey !== null) return;
     const rowKey = `${item.pbxId}:${item.extensionNumber}`;
     setAssigningUnknownKey(rowKey);
     setErrorMsg('');

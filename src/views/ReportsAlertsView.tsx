@@ -1071,6 +1071,7 @@ export function ReportsAlertsView({
   }
 
   async function handleSaveRuleThreshold(rule: AlertRule) {
+    if (savingRuleId !== null) return;
     setErrorMsg('');
     setNotice('');
     const draft = ruleDrafts[rule.id] ?? ruleToDisplayThreshold(rule);

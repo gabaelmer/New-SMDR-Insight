@@ -5141,6 +5141,30 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     const blurCommitMatches = appearanceSrc.match(/onBlur=\{\(e\) => \{\s*if \(!canPersistServer \|\| !sliderDirtyRef\.current\) return;/g) ?? [];
     expect(blurCommitMatches.length).toBe(2);
   });
+
+  it('guards remaining create, delete, threshold, test-connectivity, and assignment mutations against double-submit (Pass 30)', () => {
+    const accountingSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(accountingSrc).toMatch(/async function handleDeletePlan\(plan: TariffPlan\) \{\s*if \(deletingPlan\) return;/);
+
+    const reportsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
+    expect(reportsSrc).toMatch(/async function handleSaveRuleThreshold\(rule: AlertRule\) \{\s*if \(savingRuleId !== null\) return;/);
+
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/CallRecordsView.tsx'), 'utf8');
+    expect(callsSrc).toContain('if (!employeeIdStr || assigningUnknownKey !== null) return;');
+
+    const pbxSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/PbxOrganizationView.tsx'), 'utf8');
+    const deleteGuards = pbxSrc.match(/if \(deletingKey !== null\) return;/g) ?? [];
+    expect(deleteGuards.length).toBeGreaterThanOrEqual(7);
+    expect(pbxSrc).toContain('if (creatingEmployee) return;');
+    expect(pbxSrc).toContain('if (creatingExtension) return;');
+    expect(pbxSrc).toContain('if (addingAreaCode) return;');
+    expect(pbxSrc).toContain('if (testingPbxId !== null) return;');
+    expect(pbxSrc).toMatch(/async function handleUnassignExtension\(id: number, extNumber: string\) \{\s*if \(assigningExtId !== null\) return;/);
+    expect(pbxSrc).toContain("{testingPbxId === selectedPbx.id ? 'Testing...' : 'Test connection'}");
+    expect(pbxSrc).toContain("{creatingEmployee ? 'Adding...' : 'Add Employee'}");
+    expect(pbxSrc).toContain("{creatingExtension ? 'Adding...' : 'Add Extension'}");
+    expect(pbxSrc).toContain("{addingAreaCode ? 'Adding...' : 'Add Area Code'}");
+  });
 });
 
 

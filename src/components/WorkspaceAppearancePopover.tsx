@@ -285,6 +285,11 @@ export function WorkspaceAppearancePopover({
                   sliderDirtyRef.current = false;
                   void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false);
                 }}
+                onBlur={(e) => {
+                  if (!canPersistServer || !sliderDirtyRef.current) return;
+                  sliderDirtyRef.current = false;
+                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false);
+                }}
                 className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
               />
             </div>
@@ -316,6 +321,11 @@ export function WorkspaceAppearancePopover({
                   void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);
                 }}
                 onKeyUp={(e) => {
+                  if (!canPersistServer || !sliderDirtyRef.current) return;
+                  sliderDirtyRef.current = false;
+                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);
+                }}
+                onBlur={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
                   sliderDirtyRef.current = false;
                   void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);

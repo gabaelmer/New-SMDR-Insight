@@ -2673,8 +2673,9 @@ export function AccountingTariffsView({
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan Name</label>
+                  <label htmlFor="new-tariff-plan-name" className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan Name</label>
                   <input
+                    id="new-tariff-plan-name"
                     type="text"
                     required
                     placeholder="e.g. Executive SIP Outbound Plan"
@@ -2684,8 +2685,9 @@ export function AccountingTariffsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Description</label>
+                  <label htmlFor="new-tariff-plan-desc" className="block text-slate-600 dark:text-slate-400 mb-1">Description</label>
                   <input
+                    id="new-tariff-plan-desc"
                     type="text"
                     placeholder="Outbound NDD, Mobile, IDD rate schedule"
                     value={planDesc}
@@ -2694,8 +2696,9 @@ export function AccountingTariffsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Default VAT (%)</label>
+                  <label htmlFor="new-tariff-plan-vat" className="block text-slate-600 dark:text-slate-400 mb-1">Default VAT (%)</label>
                   <input
+                    id="new-tariff-plan-vat"
                     type="number"
                     min={0}
                     max={50}

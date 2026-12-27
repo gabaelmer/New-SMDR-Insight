@@ -122,6 +122,8 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
   useEffect(() => {
     if (invalidDateRange) {
+      loadSeqRef.current += 1;
+      setLoading(false);
       setErrorMsg('Start date cannot be after end date.');
       return;
     }
@@ -359,6 +361,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                 }
               }}
               placeholder="Search action, target, username, or change details..."
+              aria-label="Search audit logs"
               className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
             />
             {search && (

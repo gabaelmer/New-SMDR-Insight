@@ -5114,6 +5114,33 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(adminSrc).toContain('Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)))');
     expect(adminSrc).toContain('Math.max(0, Math.min(365, Math.round(Number(e.target.value) || 0)))');
   });
+
+  it('invalidates stale audit requests, guards reconciliation unmounts, commits sliders on blur, and labels controls (Pass 29)', () => {
+    const auditSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AuditLogsView.tsx'), 'utf8');
+    expect(auditSrc).toMatch(/if \(invalidDateRange\) \{\s*loadSeqRef\.current \+= 1;\s*setLoading\(false\);/);
+    expect(auditSrc).toContain('aria-label="Search audit logs"');
+
+    const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
+    const mountedDetailMatches = reconSrc.match(/if \(!mountedRef\.current \|\| seq !== detailSeqRef\.current\) return;/g) ?? [];
+    const mountedPreviewMatches = reconSrc.match(/if \(!mountedRef\.current \|\| seq !== previewSeqRef\.current\) return;/g) ?? [];
+    expect(mountedDetailMatches.length).toBeGreaterThanOrEqual(2);
+    expect(mountedPreviewMatches.length).toBeGreaterThanOrEqual(2);
+    expect(reconSrc).toContain('if (mountedRef.current && seq === detailSeqRef.current)');
+    expect(reconSrc).toContain('if (mountedRef.current && seq === previewSeqRef.current)');
+
+    const accountingSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(accountingSrc).toContain('htmlFor="new-tariff-plan-name"');
+    expect(accountingSrc).toContain('htmlFor="new-tariff-plan-desc"');
+    expect(accountingSrc).toContain('htmlFor="new-tariff-plan-vat"');
+
+    const smdrSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/SmdrInspectorView.tsx'), 'utf8');
+    expect(smdrSrc).toContain("aria-label={canManageSmdr ? 'Reprocess profile' : 'Profile specification'}");
+    expect(smdrSrc).toContain('aria-label="Paste raw SMDR records"');
+
+    const appearanceSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/WorkspaceAppearancePopover.tsx'), 'utf8');
+    const blurCommitMatches = appearanceSrc.match(/onBlur=\{\(e\) => \{\s*if \(!canPersistServer \|\| !sliderDirtyRef\.current\) return;/g) ?? [];
+    expect(blurCommitMatches.length).toBe(2);
+  });
 });
 
 

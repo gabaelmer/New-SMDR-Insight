@@ -725,6 +725,7 @@ export function SmdrInspectorView({
               <select
                 value={reprocessProfile}
                 onChange={(e) => setReprocessProfile(e.target.value)}
+                aria-label={canManageSmdr ? 'Reprocess profile' : 'Profile specification'}
                 className="glass-input px-2.5 py-1 rounded-[11px]"
               >
                 <option value="auto">Auto-Detect (90–207 chars)</option>
@@ -927,6 +928,7 @@ export function SmdrInspectorView({
               value={pasteContent}
               onChange={(e) => setPasteContent(e.target.value)}
               placeholder="Paste fixed-width MiVoice Business SMDR records here..."
+              aria-label="Paste raw SMDR records"
               className="glass-input w-full px-3 py-2 text-xs font-mono rounded-[11px]"
             />
             <button

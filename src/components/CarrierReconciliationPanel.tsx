@@ -215,13 +215,13 @@ export function CarrierReconciliationPanel({
         const res = await apiFetch<BatchDetailResponse>(
           `/api/v1/accounting/reconciliation/${batchId}?${params.toString()}`
         );
-        if (seq !== detailSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setDetail(res);
       } catch (err) {
-        if (seq !== detailSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : 'Failed to load reconciliation details.');
       } finally {
-        if (seq === detailSeqRef.current) {
+        if (mountedRef.current && seq === detailSeqRef.current) {
           setLoadingDetail(false);
         }
       }
@@ -274,7 +274,7 @@ export function CarrierReconciliationPanel({
         method: 'POST',
         body: formData,
       });
-      if (seq !== previewSeqRef.current) return;
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       setPreview(res);
       setColumnMap({
         date: res.suggestedMap.date || '',
@@ -283,14 +283,14 @@ export function CarrierReconciliationPanel({
         amount: res.suggestedMap.amount || '',
       });
     } catch (err) {
-      if (seq !== previewSeqRef.current) return;
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to preview CSV file.');
       setSelectedFile(null);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
     } finally {
-      if (seq === previewSeqRef.current) {
+      if (mountedRef.current && seq === previewSeqRef.current) {
         setPreviewing(false);
       }
     }

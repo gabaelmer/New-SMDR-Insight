@@ -5041,6 +5041,36 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
       const badAreaJson = (await badAreaRes.json()) as { error: string };
       expect(badAreaJson.error).toContain('Area name');
 
+      // PUT /organization/enterprise returns field-specific Zod validation message
+      const badEntRes = await fetch(`${baseUrl}/organization/enterprise`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'A' }),
+      });
+      expect(badEntRes.status).toBe(400);
+      const badEntJson = (await badEntRes.json()) as { error: string };
+      expect(badEntJson.error).toContain('Enterprise name');
+
+      // POST /organization/account-codes returns field-specific Zod validation message
+      const badAcctRes = await fetch(`${baseUrl}/organization/account-codes`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'AC1', description: 'X' }),
+      });
+      expect(badAcctRes.status).toBe(400);
+      const badAcctJson = (await badAcctRes.json()) as { error: string };
+      expect(badAcctJson.error).toContain('Account code description');
+
+      // POST /smdr/reprocess returns actionable 400 when no target records are specified
+      const badReprocRes = await fetch(`${baseUrl}/smdr/reprocess`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(badReprocRes.status).toBe(400);
+      const badReprocJson = (await badReprocRes.json()) as { error: string };
+      expect(badReprocJson.error).toContain('quarantined record');
+
       // POST /organization/departments rejects case-insensitive cost center duplicates cleanly with 409
       const mixedCaseCode = `cc-ci-${Date.now()}`;
       const ccId = Number(

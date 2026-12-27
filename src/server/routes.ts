@@ -3411,25 +3411,25 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
 
 apiRouter.post('/pbx/sites', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    siteName: z.string().trim().min(2).max(80),
-    siteCode: z.string().trim().min(2).max(20),
-    pbxName: z.string().trim().min(2).max(80),
-    ipAddress: z.string().trim().min(3).max(120),
-    smdrPort: z.number().int().min(1).max(65535).default(1752),
-    systemId: z.string().trim().min(1).max(10),
-    softwareVersion: z.string().trim().min(1).max(20).default('10.6'),
+    siteName: z.string().trim().min(2, 'Site name must be at least 2 characters.').max(80, 'Site name must be 80 characters or fewer.'),
+    siteCode: z.string().trim().min(2, 'Site code must be at least 2 characters.').max(20, 'Site code must be 20 characters or fewer.'),
+    pbxName: z.string().trim().min(2, 'PBX controller name must be at least 2 characters.').max(80, 'PBX controller name must be 80 characters or fewer.'),
+    ipAddress: z.string().trim().min(3, 'IP address or hostname must be at least 3 characters.').max(120, 'IP address or hostname must be 120 characters or fewer.'),
+    smdrPort: z.number().int().min(1, 'SMDR port must be between 1 and 65535.').max(65535, 'SMDR port must be between 1 and 65535.').default(1752),
+    systemId: z.string().trim().min(1, 'System ID is required.').max(10, 'System ID must be 10 characters or fewer.'),
+    softwareVersion: z.string().trim().min(1, 'Software version is required.').max(20, 'Software version must be 20 characters or fewer.').default('10.6'),
     parserProfile: z.string().default(AUTO_DETECT_PROFILE_CODE),
-    timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
-    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).default('02'),
-    trunkAccessCode: z.string().trim().max(4).default('9'),
+    timezone: z.string().trim().min(2, 'Timezone must be at least 2 characters.').max(60, 'Timezone must be 60 characters or fewer.').default('Asia/Manila'),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/, 'Home area code must start with 0 followed by 1 to 3 digits.').default('02'),
+    trunkAccessCode: z.string().trim().max(4, 'Trunk access code must be 4 characters or fewer.').default('9'),
     digitInputMode: z.enum(['user', 'smdr']).default('smdr'),
-    initialReconnectSec: z.number().int().min(1).max(300).default(5),
-    maxReconnectSec: z.number().int().min(5).max(3600).default(60),
+    initialReconnectSec: z.number().int().min(1, 'Initial reconnect delay must be between 1 and 300 seconds.').max(300, 'Initial reconnect delay must be between 1 and 300 seconds.').default(5),
+    maxReconnectSec: z.number().int().min(5, 'Max reconnect delay must be between 5 and 3600 seconds.').max(3600, 'Max reconnect delay must be between 5 and 3600 seconds.').default(60),
     collectionEnabled: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid site or PBX configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid site or PBX configuration', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -3874,11 +3874,12 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
 
   try {
     if (req.file) {
-      resolvedUpload = path.resolve(req.file.path);
-      if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+      const candidatePath = path.resolve(req.file.path);
+      if (!candidatePath.startsWith(IMPORTS_DIR + path.sep)) {
         res.status(400).json({ error: 'Invalid upload path' });
         return;
       }
+      resolvedUpload = candidatePath;
       fileName = path.basename(req.file.originalname || 'smdr.log').replace(/[\r\n"]/g, '').slice(0, 120) || 'smdr.log';
       content = fs.readFileSync(resolvedUpload, 'utf8');
     }
@@ -3913,13 +3914,17 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
 
 apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    errorIds: z.array(z.number().int().positive()).min(1).optional(),
+    errorIds: z.array(z.number().int().positive('Error record ID must be a positive integer.')).min(1, 'Select at least one quarantined record to reprocess.').optional(),
     allUnresolved: z.boolean().optional(),
     overrideProfileCode: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
-  if (!parsed.success || (!parsed.data.allUnresolved && (!parsed.data.errorIds || parsed.data.errorIds.length === 0))) {
-    res.status(400).json({ error: 'Invalid reprocess payload' });
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid reprocess payload', issues: parsed.error.issues });
+    return;
+  }
+  if (!parsed.data.allUnresolved && (!parsed.data.errorIds || parsed.data.errorIds.length === 0)) {
+    res.status(400).json({ error: 'Select at least one quarantined record or set allUnresolved to true.' });
     return;
   }
   if (parsed.data.overrideProfileCode && !PROFILE_CODE_SET.has(parsed.data.overrideProfileCode)) {
@@ -3969,10 +3974,10 @@ apiRouter.get(
 });
 
 apiRouter.post('/smdr/replay', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const schema = z.object({ pbxId: z.number().int().positive().optional() });
+  const schema = z.object({ pbxId: z.number().int().positive('PBX controller ID must be a positive integer.').optional() });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid replay payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid replay payload', issues: parsed.error.issues });
     return;
   }
   const result = replayPendingRawRecords(parsed.data.pbxId);
@@ -5215,13 +5220,13 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
 
 apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   const schema = z.object({
-    periodId: z.number().int().positive().optional(),
+    periodId: z.number().int().positive('Billing period ID must be a positive integer.').optional(),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD']),
-    newMarkupPct: z.number().min(0).max(300),
+    newMarkupPct: z.number().min(0, 'Markup percentage cannot be negative.').max(300, 'Markup percentage cannot exceed 300%.'),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid markup preview request' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid markup preview request', issues: parsed.error.issues });
     return;
   }
 
@@ -5331,13 +5336,13 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
 
 apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    periodId: z.number().int().positive().optional(),
+    periodId: z.number().int().positive('Billing period ID must be a positive integer.').optional(),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD']),
-    newMarkupPct: z.number().min(0).max(300),
+    newMarkupPct: z.number().min(0, 'Markup percentage cannot be negative.').max(300, 'Markup percentage cannot exceed 300%.'),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid markup update request' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid markup update request', issues: parsed.error.issues });
     return;
   }
 
@@ -5486,8 +5491,13 @@ apiRouter.post(
       res.status(400).json({ error: 'CSV file is required.' });
       return;
     }
+    const resolvedUpload = path.resolve(file.path);
+    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path' });
+      return;
+    }
     try {
-      const rawCsv = fs.readFileSync(file.path, 'utf8');
+      const rawCsv = fs.readFileSync(resolvedUpload, 'utf8');
       const { headers, rows } = parseCsvTable(rawCsv);
       const suggestedMap = detectColumnMapping(headers);
       const safeName = path.basename(file.originalname || 'invoice.csv').replace(/[\r\n"]/g, '').slice(0, 120) || 'invoice.csv';
@@ -5502,7 +5512,7 @@ apiRouter.post(
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to parse CSV file.' });
     } finally {
       try {
-        fs.unlinkSync(file.path);
+        fs.unlinkSync(resolvedUpload);
       } catch {
         // ignore cleanup errors
       }
@@ -5521,15 +5531,20 @@ apiRouter.post(
       res.status(400).json({ error: 'CSV file is required.' });
       return;
     }
+    const resolvedUpload = path.resolve(file.path);
+    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path' });
+      return;
+    }
     try {
       const columnMapSchema = z.object({
-        date: z.string().trim().min(1),
-        number: z.string().trim().min(1),
-        duration: z.string().trim().min(1),
-        amount: z.string().trim().min(1),
+        date: z.string().trim().min(1, 'Map the invoice Date column.'),
+        number: z.string().trim().min(1, 'Map the invoice Dialed Number column.'),
+        duration: z.string().trim().min(1, 'Map the invoice Duration column.'),
+        amount: z.string().trim().min(1, 'Map the invoice Amount column.'),
       });
       const bodySchema = z.object({
-        name: z.string().trim().min(1).max(120),
+        name: z.string().trim().min(1, 'Batch name is required.').max(120, 'Batch name must be 120 characters or fewer.'),
         carrierName: z.string().trim().max(100).optional().default(''),
         billingPeriodId: z.preprocess(
           (v) => (v === '' || v === null || v === undefined ? null : Number(v)),
@@ -5561,7 +5576,7 @@ apiRouter.post(
 
       const parsed = bodySchema.safeParse(req.body ?? {});
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid reconciliation import parameters.' });
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid reconciliation import parameters.', issues: parsed.error.issues });
         return;
       }
 
@@ -5575,7 +5590,7 @@ apiRouter.post(
         }
       }
 
-      const rawCsv = fs.readFileSync(file.path, 'utf8');
+      const rawCsv = fs.readFileSync(resolvedUpload, 'utf8');
       const safeName = path.basename(file.originalname || 'invoice.csv').replace(/[\r\n"]/g, '').slice(0, 120) || 'invoice.csv';
       const result = runCarrierReconciliation({
         name: parsed.data.name,
@@ -5603,7 +5618,7 @@ apiRouter.post(
       res.status(400).json({ error: err instanceof Error ? err.message : 'Reconciliation import failed.' });
     } finally {
       try {
-        fs.unlinkSync(file.path);
+        fs.unlinkSync(resolvedUpload);
       } catch {
         // ignore cleanup errors
       }
@@ -5935,13 +5950,13 @@ apiRouter.get('/organization', requireAuth, (_req, res) => {
 
 apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    name: z.string().trim().min(2).max(120),
-    currency: z.string().trim().min(3).max(6).optional(),
-    timezone: z.string().trim().min(2).max(60).optional(),
+    name: z.string().trim().min(2, 'Enterprise name must be at least 2 characters.').max(120, 'Enterprise name must be 120 characters or fewer.'),
+    currency: z.string().trim().min(3, 'Currency code must be between 3 and 6 characters.').max(6, 'Currency code must be between 3 and 6 characters.').optional(),
+    timezone: z.string().trim().min(2, 'Timezone must be at least 2 characters.').max(60, 'Timezone must be 60 characters or fewer.').optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid enterprise profile details', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid enterprise profile details', issues: parsed.error.issues });
     return;
   }
   const existing = db.prepare('SELECT id, currency, timezone FROM enterprises ORDER BY id LIMIT 1').get() as
@@ -6530,16 +6545,16 @@ apiRouter.delete('/organization/trunks/:id', requireAuth, requireRole('System Ad
 });
 
 const accountCodeMutationSchema = z.object({
-  code: z.string().trim().min(1).max(30),
-  description: z.string().trim().min(2).max(120),
-  costCenterId: z.number().int().positive().nullable().optional(),
+  code: z.string().trim().min(1, 'Account code is required.').max(30, 'Account code must be 30 characters or fewer.'),
+  description: z.string().trim().min(2, 'Account code description must be at least 2 characters.').max(120, 'Account code description must be 120 characters or fewer.'),
+  costCenterId: z.number().int().positive('Please select a valid cost center.').nullable().optional(),
   billable: z.boolean().default(true),
 });
 
 apiRouter.post('/organization/account-codes', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {
   const parsed = accountCodeMutationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid account code configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid account code configuration', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6601,7 +6616,7 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
   }
   const parsed = accountCodeMutationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid account code configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid account code configuration', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6822,19 +6837,19 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
   }
 
   const schema = z.object({
-    employeeCode: z.string().trim().min(2).max(30),
-    fullName: z.string().trim().min(2).max(80),
-    email: z.string().email().optional().or(z.literal('')),
-    departmentId: z.number().int().positive().nullable(),
-    costCenterId: z.number().int().positive().nullable().optional(),
-    siteId: z.number().int().positive(),
-    pbxId: z.number().int().positive().nullable().optional(),
-    extensionNumber: z.string().trim().max(16).optional().nullable(),
+    employeeCode: z.string().trim().min(2, 'Employee code must be at least 2 characters.').max(30, 'Employee code must be 30 characters or fewer.'),
+    fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(80, 'Full name must be 80 characters or fewer.'),
+    email: z.string().email('Please enter a valid email address.').optional().or(z.literal('')),
+    departmentId: z.number().int().positive('Please select a valid department.').nullable(),
+    costCenterId: z.number().int().positive('Please select a valid cost center.').nullable().optional(),
+    siteId: z.number().int().positive('Please select a valid site.'),
+    pbxId: z.number().int().positive('Please select a valid PBX controller.').nullable().optional(),
+    extensionNumber: z.string().trim().max(16, 'Extension number must be 16 characters or fewer.').optional().nullable(),
     effectiveFrom: z.string().refine(isValidCalendarIsoDate, { message: 'Invalid calendar date (expected YYYY-MM-DD).' }).optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid employee update payload', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid employee update payload', issues: parsed.error.issues });
     return;
   }
 
@@ -9734,7 +9749,7 @@ apiRouter.put('/admin/commissioning', requireAuth, requireRole('System Administr
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid commissioning checklist payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid commissioning checklist payload', issues: parsed.error.issues });
     return;
   }
   const existingRow = db.prepare("SELECT value FROM system_settings WHERE key = 'commissioning_state'").get() as
@@ -9780,7 +9795,7 @@ apiRouter.get('/admin/retention', requireAuth, requireRole('System Administrator
 apiRouter.put('/admin/retention', requireAuth, requireRole('System Administrator'), (req, res) => {
   const parsed = retentionPolicySchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid retention policy configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid retention policy configuration', issues: parsed.error.issues });
     return;
   }
   const policy = saveDataRetentionPolicy(parsed.data);
@@ -9800,7 +9815,7 @@ apiRouter.put('/admin/retention', requireAuth, requireRole('System Administrator
 apiRouter.post('/admin/retention/preview', requireAuth, requireRole('System Administrator', 'Auditor'), (req, res) => {
   const parsed = retentionPolicySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid retention preview configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid retention preview configuration', issues: parsed.error.issues });
     return;
   }
   res.json(previewDataRetention(parsed.data));
@@ -9809,7 +9824,7 @@ apiRouter.post('/admin/retention/preview', requireAuth, requireRole('System Admi
 apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administrator'), (req, res) => {
   const parsed = retentionPolicySchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid retention run configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid retention run configuration', issues: parsed.error.issues });
     return;
   }
   try {

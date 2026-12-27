@@ -1833,9 +1833,10 @@ export async function writeReportExportFile(params: {
             );
         }
 
-        doc.end();
         stream.on('finish', () => resolve());
         stream.on('error', reject);
+        doc.on('error', reject);
+        doc.end();
       });
     }
 

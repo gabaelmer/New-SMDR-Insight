@@ -1430,10 +1430,11 @@ export function AdminLinuxView({
                     aria-label="Raw SMDR retention days"
                     min={0}
                     max={3650}
+                    step={1}
                     disabled={isAuditor}
                     value={retentionPolicy.rawRecordsDays}
                     onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
                       setRetentionPolicy((prev) => ({ ...prev, rawRecordsDays: next }));
                       setConfirmRetentionRun(false);
                     }}
@@ -1451,10 +1452,11 @@ export function AdminLinuxView({
                     aria-label="Call records retention days"
                     min={0}
                     max={3650}
+                    step={1}
                     disabled={isAuditor}
                     value={retentionPolicy.callRecordsDays}
                     onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
                       setRetentionPolicy((prev) => ({ ...prev, callRecordsDays: next }));
                       setConfirmRetentionRun(false);
                     }}
@@ -1472,10 +1474,11 @@ export function AdminLinuxView({
                     aria-label="Alerts and events retention days"
                     min={0}
                     max={3650}
+                    step={1}
                     disabled={isAuditor}
                     value={retentionPolicy.eventsAndAlertsDays}
                     onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
                       setRetentionPolicy((prev) => ({ ...prev, eventsAndAlertsDays: next }));
                       setConfirmRetentionRun(false);
                     }}
@@ -1493,10 +1496,11 @@ export function AdminLinuxView({
                     aria-label="Audit logs retention days"
                     min={0}
                     max={3650}
+                    step={1}
                     disabled={isAuditor}
                     value={retentionPolicy.auditLogsDays}
                     onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
                       setRetentionPolicy((prev) => ({ ...prev, auditLogsDays: next }));
                       setConfirmRetentionRun(false);
                     }}
@@ -1514,10 +1518,11 @@ export function AdminLinuxView({
                     aria-label="Database backups to keep"
                     min={0}
                     max={365}
+                    step={1}
                     disabled={isAuditor}
                     value={retentionPolicy.backupRetentionCount}
                     onChange={(e) => {
-                      const next = Math.max(0, Math.min(365, Number(e.target.value) || 0));
+                      const next = Math.max(0, Math.min(365, Math.round(Number(e.target.value) || 0)));
                       setRetentionPolicy((prev) => ({ ...prev, backupRetentionCount: next }));
                       setConfirmRetentionRun(false);
                     }}

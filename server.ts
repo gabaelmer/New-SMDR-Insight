@@ -50,7 +50,8 @@ async function bootstrapServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');
-  const port = Number(process.env.PORT || 3000);
+  const rawPort = Number(process.env.PORT);
+  const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 3000;
   const listenHost =
     process.env.SMDR_HTTP_HOST?.trim() || (process.env.NODE_ENV === 'production' ? '127.0.0.1' : '0.0.0.0');
   const isProd = process.env.NODE_ENV === 'production';

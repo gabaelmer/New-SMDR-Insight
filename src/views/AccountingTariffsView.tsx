@@ -672,6 +672,9 @@ export function AccountingTariffsView({
 
   // Billing adjustments & periods form state
   const [newPeriodCode, setNewPeriodCode] = useState(() => getLocalYearMonth());
+  const [creatingPeriod, setCreatingPeriod] = useState(false);
+  const [lockingPeriod, setLockingPeriod] = useState(false);
+  const [savingAdjustment, setSavingAdjustment] = useState(false);
   const [adjDeptId, setAdjDeptId] = useState('');
   const [adjAmountPhp, setAdjAmountPhp] = useState('');
   const [adjReason, setAdjReason] = useState('');
@@ -1105,8 +1108,10 @@ export function AccountingTariffsView({
 
   async function handleCreatePeriod(e: FormEvent) {
     e.preventDefault();
+    if (creatingPeriod) return;
     setNotice('');
     setErrorMsg('');
+    setCreatingPeriod(true);
     try {
       const res = await apiFetch<{ id: number; periodCode: string }>('/api/v1/accounting/periods', {
         method: 'POST',
@@ -1118,11 +1123,15 @@ export function AccountingTariffsView({
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to open billing period');
+    } finally {
+      setCreatingPeriod(false);
     }
   }
 
   async function handleLockPeriod(periodId: number) {
+    if (lockingPeriod) return;
     setErrorMsg('');
+    setLockingPeriod(true);
     try {
       await apiFetch(`/api/v1/accounting/periods/${periodId}/lock`, { method: 'POST' });
       setConfirmLockId(null);
@@ -1130,12 +1139,14 @@ export function AccountingTariffsView({
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
+    } finally {
+      setLockingPeriod(false);
     }
   }
 
   async function handleCreateAdjustment(e: FormEvent) {
     e.preventDefault();
-    if (!currentPeriod) return;
+    if (!currentPeriod || currentPeriod.status === 'locked' || savingAdjustment) return;
     setNotice('');
     setErrorMsg('');
     const amtNum = Number(adjAmountPhp);
@@ -1143,6 +1154,7 @@ export function AccountingTariffsView({
       setErrorMsg('Enter a valid non-zero adjustment amount in PHP.');
       return;
     }
+    setSavingAdjustment(true);
     try {
       await apiFetch('/api/v1/accounting/adjustments', {
         method: 'POST',
@@ -1160,6 +1172,8 @@ export function AccountingTariffsView({
       await loadChargeback(currentPeriod.id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to add adjustment');
+    } finally {
+      setSavingAdjustment(false);
     }
   }
 
@@ -1634,24 +1648,28 @@ export function AccountingTariffsView({
               <div className="flex items-center gap-2">
                 <input
                   type="text"
+                  aria-label="Billing period (YYYY-MM)"
                   required
+                  disabled={creatingPeriod}
                   pattern="\d{4}-(0[1-9]|1[0-2])"
                   title="Format: YYYY-MM (e.g. 2027-01)"
                   placeholder="YYYY-MM"
                   value={newPeriodCode}
                   onChange={(e) => setNewPeriodCode(e.target.value)}
-                  className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                  className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                 />
                 <button
                   type="submit"
-                  className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                  disabled={creatingPeriod}
+                  className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                 >
-                  Create Period
+                  {creatingPeriod ? 'Creating...' : 'Create Period'}
                 </button>
                 <button
                   type="button"
+                  disabled={creatingPeriod}
                   onClick={() => setShowOpenMonthForm(false)}
-                  className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                  className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-60"
                 >
                   Cancel
                 </button>
@@ -1885,15 +1903,17 @@ export function AccountingTariffsView({
                           </span>
                           <button
                             type="button"
+                            disabled={lockingPeriod}
                             onClick={() => handleLockPeriod(currentPeriod.id)}
-                            className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                            className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                           >
-                            Lock period
+                            {lockingPeriod ? 'Locking...' : 'Lock period'}
                           </button>
                           <button
                             type="button"
+                            disabled={lockingPeriod}
                             onClick={() => setConfirmLockId(null)}
-                            className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                            className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-60"
                           >
                             Cancel
                           </button>
@@ -2401,7 +2421,7 @@ export function AccountingTariffsView({
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">Department</span>
                         <select
                           value={adjDeptId}
-                          disabled={periodLocked}
+                          disabled={periodLocked || savingAdjustment}
                           onChange={(e) => setAdjDeptId(e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                         >
@@ -2421,7 +2441,7 @@ export function AccountingTariffsView({
                           type="number"
                           step="0.01"
                           required
-                          disabled={periodLocked}
+                          disabled={periodLocked || savingAdjustment}
                           placeholder="-50.00"
                           value={adjAmountPhp}
                           onChange={(e) => setAdjAmountPhp(e.target.value)}
@@ -2434,7 +2454,7 @@ export function AccountingTariffsView({
                           type="text"
                           required
                           minLength={3}
-                          disabled={periodLocked}
+                          disabled={periodLocked || savingAdjustment}
                           placeholder="Reason for the change"
                           value={adjReason}
                           onChange={(e) => setAdjReason(e.target.value)}
@@ -2443,10 +2463,10 @@ export function AccountingTariffsView({
                       </label>
                       <button
                         type="submit"
-                        disabled={periodLocked}
+                        disabled={periodLocked || savingAdjustment}
                         className="glass-btn-secondary px-3.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                       >
-                        Add
+                        {savingAdjustment ? 'Adding...' : 'Add'}
                       </button>
                     </form>
                   )}

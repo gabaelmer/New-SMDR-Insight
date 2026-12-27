@@ -5099,6 +5099,21 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('validates HTTP PORT range, guards accounting mutations, and enforces integer retention inputs (Pass 28)', () => {
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    expect(serverSrc).toContain('Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 3000');
+
+    const accountingSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(accountingSrc).toContain('if (creatingPeriod) return;');
+    expect(accountingSrc).toContain('if (lockingPeriod) return;');
+    expect(accountingSrc).toContain("if (!currentPeriod || currentPeriod.status === 'locked' || savingAdjustment) return;");
+    expect(accountingSrc).toContain('aria-label="Billing period (YYYY-MM)"');
+
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
+    expect(adminSrc).toContain('Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)))');
+    expect(adminSrc).toContain('Math.max(0, Math.min(365, Math.round(Number(e.target.value) || 0)))');
+  });
 });
 
 

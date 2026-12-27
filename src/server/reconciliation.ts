@@ -395,11 +395,12 @@ export function runCarrierReconciliation(input: ReconcileInput): {
     const period = db
       .prepare('SELECT id, start_date, end_date FROM billing_periods WHERE id = ?')
       .get(input.billingPeriodId) as { id: number; start_date: string; end_date: string } | undefined;
-    if (period) {
-      billingPeriodId = period.id;
-      periodStart = period.start_date;
-      periodEnd = period.end_date;
+    if (!period) {
+      throw new Error(`Billing period #${input.billingPeriodId} was not found.`);
     }
+    billingPeriodId = period.id;
+    periodStart = period.start_date;
+    periodEnd = period.end_date;
   }
 
   const queryStart = shiftIsoDate(periodStart, -dateTol);

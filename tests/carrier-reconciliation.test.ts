@@ -438,4 +438,17 @@ describe('Carrier Reconciliation API Endpoints, RBAC & Data Safety', () => {
     const periodRow = db.prepare('SELECT status FROM billing_periods WHERE id = ?').get(periodId) as { status: string };
     expect(periodRow.status).toBe('locked');
   });
+
+  it('F-144: throws when runCarrierReconciliation is given a nonexistent billingPeriodId', () => {
+    expect(() =>
+      runCarrierReconciliation({
+        name: 'Missing Period Batch',
+        billingPeriodId: 999_999,
+        fileName: 'missing.csv',
+        rawCsv: ['Date,Number,Duration,Amount', '2026-11-15,09175551111,00:01:00,5.00'].join('\n'),
+        columnMap: { date: 'Date', number: 'Number', duration: 'Duration', amount: 'Amount' },
+        createdBy: 'billing-admin',
+      })
+    ).toThrow('Billing period #999999 was not found.');
+  });
 });

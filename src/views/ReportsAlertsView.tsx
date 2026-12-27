@@ -746,8 +746,12 @@ export function ReportsAlertsView({
       preview.columns.map(escapeCsvCell).join(','),
       ...allRows.map((row) => row.map(escapeCsvCell).join(',')),
     ].join('\n');
+    if (!navigator.clipboard?.writeText) {
+      setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
+      return;
+    }
     navigator.clipboard
-      ?.writeText(csvText)
+      .writeText(csvText)
       .then(() => {
         if (!mountedRef.current) return;
         setCopiedCsv(true);

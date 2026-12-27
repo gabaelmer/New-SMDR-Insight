@@ -234,6 +234,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     checkedAt: string;
   } | null>(null);
   const [copiedProbe, setCopiedProbe] = useState(false);
+  const [copiedProbeFailed, setCopiedProbeFailed] = useState(false);
   const copiedProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
@@ -2389,18 +2390,37 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           </code>
                           <button
                             type="button"
+                            aria-live="polite"
                             onClick={() => {
+                              const probeCmd = `nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`;
+                              const scheduleReset = () => {
+                                if (copiedProbeTimerRef.current) clearTimeout(copiedProbeTimerRef.current);
+                                copiedProbeTimerRef.current = setTimeout(() => {
+                                  if (!mountedRef.current) return;
+                                  setCopiedProbe(false);
+                                  setCopiedProbeFailed(false);
+                                }, 1800);
+                              };
+                              if (!navigator.clipboard?.writeText) {
+                                setCopiedProbe(false);
+                                setCopiedProbeFailed(true);
+                                scheduleReset();
+                                return;
+                              }
                               navigator.clipboard
-                                ?.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`)
+                                .writeText(probeCmd)
                                 .then(() => {
                                   if (!mountedRef.current) return;
+                                  setCopiedProbeFailed(false);
                                   setCopiedProbe(true);
-                                  if (copiedProbeTimerRef.current) clearTimeout(copiedProbeTimerRef.current);
-                                  copiedProbeTimerRef.current = setTimeout(() => {
-                                    if (mountedRef.current) setCopiedProbe(false);
-                                  }, 1500);
+                                  scheduleReset();
                                 })
-                                .catch(() => {});
+                                .catch(() => {
+                                  if (!mountedRef.current) return;
+                                  setCopiedProbe(false);
+                                  setCopiedProbeFailed(true);
+                                  scheduleReset();
+                                });
                             }}
                             className="glass-btn-secondary px-2 py-1 rounded-[8px] inline-flex items-center gap-1"
                           >
@@ -2409,7 +2429,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                             ) : (
                               <Copy className="w-3 h-3" />
                             )}
-                            <span>{copiedProbe ? 'Copied' : 'Copy'}</span>
+                            <span>{copiedProbe ? 'Copied' : copiedProbeFailed ? 'Copy failed' : 'Copy'}</span>
                           </button>
                         </div>
 

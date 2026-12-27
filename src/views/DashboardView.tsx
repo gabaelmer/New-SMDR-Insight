@@ -293,7 +293,12 @@ export function DashboardView({
 
     const scheduleNext = () => {
       if (cancelled || document.hidden) return;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
       timerId = window.setTimeout(async () => {
+        timerId = null;
         if (cancelled || document.hidden) return;
         await loadDashboard(true);
         scheduleNext();
@@ -307,6 +312,10 @@ export function DashboardView({
           timerId = null;
         }
       } else {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
         void loadDashboard(true).finally(() => scheduleNext());
       }
     };
@@ -354,6 +363,7 @@ export function DashboardView({
   }, []);
 
   async function handleSimulatorBurst(fragmented: boolean) {
+    if (simRunning) return;
     setSimRunning(true);
     setSimNotice('');
     setErrorMsg('');

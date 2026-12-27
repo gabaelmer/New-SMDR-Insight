@@ -2,7 +2,11 @@ import net from 'net';
 import { encodeFixedWidthRecord } from './profiles.ts';
 import { getEnterpriseDefaultTimeZone, getZonedParts } from './timezone.ts';
 
-export const SIMULATOR_PORT = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
+const rawSimulatorPort = Number(process.env.SMDR_SIMULATOR_PORT);
+export const SIMULATOR_PORT =
+  Number.isInteger(rawSimulatorPort) && rawSimulatorPort >= 1 && rawSimulatorPort <= 65535
+    ? rawSimulatorPort
+    : 11752;
 
 const clients = new Set<net.Socket>();
 const fragmentTimers = new Set<NodeJS.Timeout>();

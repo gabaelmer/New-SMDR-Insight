@@ -466,4 +466,57 @@ describe('Earlier P1 E1–E5 — Partial import resume, correlation replay, ID r
       .get(pbx.id) as { error_count: number };
     expect(after2.error_count).toBe(baselineErrors);
   });
+
+  it('F-139: reports locked-period holds under held instead of resolved when reprocessing quarantined records', () => {
+    initSchema();
+    seedInitialData();
+
+    const pbx = db
+      .prepare('SELECT id FROM pbx_systems ORDER BY id LIMIT 1')
+      .get() as { id: number };
+
+    const periodCode = '2026-08';
+    db.prepare(
+      `INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by)
+       VALUES (?, '2026-08-01', '2026-08-31', 'locked', datetime('now'), 'test-admin')
+       ON CONFLICT(period_code) DO UPDATE SET status = 'locked'`
+    ).run(periodCode);
+
+    const lockedLine = encodeFixedWidthRecord('level2_207', {
+      date: '08/15',
+      start_time: '11:00:00',
+      duration: '00:01:00',
+      calling_party: '2001',
+      called_party: '2002',
+      completion_status: 'A',
+      call_identifier: 'LCK13901',
+    });
+
+    const rawId = Number(
+      db
+        .prepare(
+          `INSERT INTO raw_smdr_records (pbx_id, received_at, source_type, raw_text, record_length, parse_status, correlation_status)
+           VALUES (?, '2026-08-15T03:05:00.000Z', 'import', ?, ?, 'quarantined', 'pending')`
+        )
+        .run(pbx.id, lockedLine, lockedLine.length).lastInsertRowid
+    );
+    const errId = Number(
+      db
+        .prepare(
+          `INSERT INTO smdr_parse_errors (raw_record_id, pbx_id, error_code, error_message, raw_text, record_length, resolved)
+           VALUES (?, ?, 'PROFILE_ERR', 'Quarantined before profile override', ?, ?, 0)`
+        )
+        .run(rawId, pbx.id, lockedLine, lockedLine.length).lastInsertRowid
+    );
+
+    const result = reprocessQuarantinedRecords([errId], 'level2_207');
+    expect(result).toEqual({ resolved: 0, held: 1, stillFailing: 0 });
+
+    const errRow = db.prepare('SELECT resolved FROM smdr_parse_errors WHERE id = ?').get(errId) as { resolved: number };
+    expect(errRow.resolved).toBe(0);
+    const rawRow = db.prepare('SELECT correlation_status FROM raw_smdr_records WHERE id = ?').get(rawId) as {
+      correlation_status: string;
+    };
+    expect(rawRow.correlation_status).toBe('locked_period_held');
+  });
 });

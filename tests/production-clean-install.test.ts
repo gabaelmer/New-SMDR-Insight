@@ -96,6 +96,21 @@ describe('Brand-New Production Install Clean Seeding', () => {
       expect(preStatus.pbxIpAddress).toBe('192.168.10.10');
       expect(preStatus.pbxSmdrPort).toBe(1752);
 
+      // Reject invalid bootstrap details with a field-specific message
+      const badBootRes = await fetch(`${baseUrl}/auth/bootstrap`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'rootadmin',
+          fullName: 'Root Super Admin',
+          email: 'not-an-email',
+          password: 'ProductionPass!2026',
+        }),
+      });
+      expect(badBootRes.status).toBe(400);
+      const badBootJson = (await badBootRes.json()) as { error: string };
+      expect(badBootJson.error).toBe('Please enter a valid email address.');
+
       // Bootstrap first Super Administrator
       const bootRes = await fetch(`${baseUrl}/auth/bootstrap`, {
         method: 'POST',

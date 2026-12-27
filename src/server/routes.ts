@@ -309,21 +309,21 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     return;
   }
   const schema = z.object({
-    username: z.string().trim().min(3).max(40),
-    fullName: z.string().trim().min(2).max(80),
-    email: z.string().trim().email(),
-    password: z.string().min(8).max(128),
-    enterpriseName: z.string().trim().min(2).max(120).optional(),
-    pbxLocation: z.string().trim().min(2).max(120).optional(),
-    pbxHomeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).optional(),
-    pbxName: z.string().trim().min(2).max(80).optional(),
-    pbxIpAddress: z.string().trim().min(3).max(120).optional(),
-    pbxSmdrPort: z.number().int().min(1).max(65535).optional(),
+    username: z.string().trim().min(3, 'Username must be at least 3 characters.').max(40, 'Username must be 40 characters or fewer.'),
+    fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(80, 'Full name must be 80 characters or fewer.'),
+    email: z.string().trim().email('Please enter a valid email address.'),
+    password: z.string().min(8, 'Password must be at least 8 characters.').max(128, 'Password must be 128 characters or fewer.'),
+    enterpriseName: z.string().trim().min(2, 'Enterprise name must be at least 2 characters.').max(120, 'Enterprise name must be 120 characters or fewer.').optional(),
+    pbxLocation: z.string().trim().min(2, 'PBX location must be at least 2 characters.').max(120, 'PBX location must be 120 characters or fewer.').optional(),
+    pbxHomeAreaCode: z.string().trim().regex(/^0\d{1,3}$/, 'Home area code must start with 0 followed by 1 to 3 digits (e.g., 02 or 032).').optional(),
+    pbxName: z.string().trim().min(2, 'PBX name must be at least 2 characters.').max(80, 'PBX name must be 80 characters or fewer.').optional(),
+    pbxIpAddress: z.string().trim().min(3, 'PBX IP address must be at least 3 characters.').max(120, 'PBX IP address must be 120 characters or fewer.').optional(),
+    pbxSmdrPort: z.number().int().min(1, 'SMDR port must be between 1 and 65535.').max(65535, 'SMDR port must be between 1 and 65535.').optional(),
     clearSampleCalls: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid setup details', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid setup details', issues: parsed.error.issues });
     return;
   }
 
@@ -2892,14 +2892,14 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
 // Interactive Philippine Dialing Classifier
 apiRouter.post('/classification/test', requireAuth, (req, res) => {
   const schema = z.object({
-    homeAreaCode: z.string().min(2).max(5),
-    trunkAccessCode: z.string().max(4).default('9'),
+    homeAreaCode: z.string().trim().min(2, 'Home area code must be at least 2 characters.').max(5, 'Home area code must be 5 characters or fewer.'),
+    trunkAccessCode: z.string().trim().max(4, 'Trunk access code must be 4 characters or fewer.').default('9'),
     digitInputMode: z.enum(['user', 'smdr']),
     dialedNumber: z.string(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid classification test payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid classification test payload', issues: parsed.error.issues });
     return;
   }
   const areaCodes = db
@@ -2942,7 +2942,7 @@ apiRouter.post('/classification/batch-test', requireAuth, (req, res) => {
     cases: z
       .array(
         z.object({
-          homeAreaCode: z.string().min(2).max(5),
+          homeAreaCode: z.string().trim().min(2, 'Home area code must be at least 2 characters.').max(5, 'Home area code must be 5 characters or fewer.'),
           digitInputMode: z.enum(['user', 'smdr']).default('user'),
           dialedNumber: z.string(),
           expected: z.string(),
@@ -2953,7 +2953,7 @@ apiRouter.post('/classification/batch-test', requireAuth, (req, res) => {
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid batch classification test payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid batch classification test payload', issues: parsed.error.issues });
     return;
   }
 
@@ -3335,23 +3335,23 @@ apiRouter.put('/pbx/:id/tariff-plan', requireAuth, requireRole('Billing Administ
 
 apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    siteId: z.number().int().positive(),
-    name: z.string().min(2).max(80),
-    ipAddress: z.string().trim().min(3).max(120),
-    smdrPort: z.number().int().min(1).max(65535).default(1752),
-    systemId: z.string().trim().min(1).max(10),
-    softwareVersion: z.string().trim().min(1).max(20).default('10.6'),
+    siteId: z.number().int().positive('Please select a valid site.'),
+    name: z.string().trim().min(2, 'PBX controller name must be at least 2 characters.').max(80, 'PBX controller name must be 80 characters or fewer.'),
+    ipAddress: z.string().trim().min(3, 'IP address or hostname must be at least 3 characters.').max(120, 'IP address or hostname must be 120 characters or fewer.'),
+    smdrPort: z.number().int().min(1, 'SMDR port must be between 1 and 65535.').max(65535, 'SMDR port must be between 1 and 65535.').default(1752),
+    systemId: z.string().trim().min(1, 'System ID is required.').max(10, 'System ID must be 10 characters or fewer.'),
+    softwareVersion: z.string().trim().min(1, 'Software version is required.').max(20, 'Software version must be 20 characters or fewer.').default('10.6'),
     parserProfile: z.string().default(AUTO_DETECT_PROFILE_CODE),
-    timezone: z.string().trim().min(2).max(60).nullable().optional(),
-    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).optional(),
-    trunkAccessCode: z.string().trim().max(4).default('9'),
+    timezone: z.string().trim().min(2, 'Timezone must be at least 2 characters.').max(60, 'Timezone must be 60 characters or fewer.').nullable().optional(),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/, 'Home area code must start with 0 followed by 1 to 3 digits.').optional(),
+    trunkAccessCode: z.string().trim().max(4, 'Trunk access code must be 4 characters or fewer.').default('9'),
     digitInputMode: z.enum(['user', 'smdr']).default('smdr'),
-    defaultTariffPlanId: z.number().int().positive().nullable().optional(),
+    defaultTariffPlanId: z.number().int().positive('Please select a valid tariff plan.').nullable().optional(),
     collectionEnabled: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid PBX configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid PBX configuration', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -3620,14 +3620,14 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
     );
 
     if (d.siteName !== undefined || d.timezone !== undefined) {
-      const siteRow = db.prepare('SELECT name, timezone FROM sites WHERE id = ?').get(nextSiteId) as
-        | { name: string; timezone: string }
+      const siteRow = db.prepare('SELECT name, timezone, home_area_code FROM sites WHERE id = ?').get(nextSiteId) as
+        | { name: string; timezone: string; home_area_code: string }
         | undefined;
       if (siteRow) {
         db.prepare('UPDATE sites SET name = ?, timezone = ?, home_area_code = ? WHERE id = ?').run(
           d.siteName ?? siteRow.name,
           d.timezone ? d.timezone.trim() : siteRow.timezone,
-          nextHomeArea,
+          d.homeAreaCode ?? siteRow.home_area_code,
           nextSiteId
         );
       }
@@ -3935,7 +3935,14 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
           }>
         ).map((row) => row.id);
   const result = reprocessQuarantinedRecords(targetIds, parsed.data.overrideProfileCode);
-  logAudit(req.user!.username, 'REPROCESS_SMDR', 'smdr_parse_errors', null, `Reprocessed ${targetIds.length} records: ${result.resolved} resolved`);
+  const heldSummary = result.held > 0 ? `, ${result.held} held for locked period` : '';
+  logAudit(
+    req.user!.username,
+    'REPROCESS_SMDR',
+    'smdr_parse_errors',
+    null,
+    `Reprocessed ${targetIds.length} records: ${result.resolved} resolved${heldSummary}, ${result.stillFailing} still failing`
+  );
   res.json(result);
 });
 
@@ -4015,7 +4022,9 @@ apiRouter.post('/smdr/locked-held/:id/reprocess', requireAuth, requireRole('Syst
     res.status(409).json({ error: `Record #${id} is not in locked_period_held state (${row.correlation_status}).` });
     return;
   }
-  const parsed = parseSmdrRecord(row.raw_text, row.parser_profile, new Date(row.received_at), getControllerTimeZone(row.pbx_id));
+  const receivedDate = row.received_at ? new Date(row.received_at) : new Date();
+  const validReceived = Number.isNaN(receivedDate.getTime()) ? new Date() : receivedDate;
+  const parsed = parseSmdrRecord(row.raw_text, row.parser_profile, validReceived, getControllerTimeZone(row.pbx_id));
   if (!parsed.ok) {
     res.status(422).json({ error: parsed.errorMessage || 'Unable to parse held SMDR record.' });
     return;
@@ -4144,16 +4153,16 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
 
 apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    name: z.string().min(2).max(80),
-    description: z.string().max(240).default(''),
+    name: z.string().trim().min(2, 'Tariff plan name must be at least 2 characters.').max(80, 'Tariff plan name must be 80 characters or fewer.'),
+    description: z.string().trim().max(240, 'Tariff plan description must be 240 characters or fewer.').default(''),
     localCallsFree: z.boolean().default(true),
-    taxPercent: z.number().int().min(0).max(50).default(12),
+    taxPercent: z.number().int().min(0, 'VAT percent cannot be negative.').max(50, 'VAT percent cannot exceed 50%.').default(12),
     isDefault: z.boolean().default(false),
     seedDefaultRules: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid tariff plan payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tariff plan payload', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -4205,15 +4214,15 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
     return;
   }
   const schema = z.object({
-    name: z.string().min(2).max(80).optional(),
-    description: z.string().max(240).optional(),
+    name: z.string().trim().min(2, 'Tariff plan name must be at least 2 characters.').max(80, 'Tariff plan name must be 80 characters or fewer.').optional(),
+    description: z.string().trim().max(240, 'Tariff plan description must be 240 characters or fewer.').optional(),
     localCallsFree: z.boolean().optional(),
-    taxPercent: z.number().int().min(0).max(50).optional(),
+    taxPercent: z.number().int().min(0, 'VAT percent cannot be negative.').max(50, 'VAT percent cannot exceed 50%.').optional(),
     isDefault: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid tariff plan update' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tariff plan update', issues: parsed.error.issues });
     return;
   }
   const existing = db.prepare('SELECT * FROM tariff_plans WHERE id = ?').get(id) as
@@ -4241,7 +4250,7 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
        SET name = ?, description = ?, local_calls_free = ?, tax_percent = ?, is_default = ?
        WHERE id = ?`
     ).run(
-      d.name?.trim() ?? existing.name,
+      d.name?.trim() || existing.name,
       d.description !== undefined ? d.description.trim() : existing.description,
       d.localCallsFree !== undefined ? (d.localCallsFree ? 1 : 0) : existing.local_calls_free,
       d.taxPercent !== undefined ? d.taxPercent : existing.tax_percent,
@@ -4301,10 +4310,10 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
 
 apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    rateVersionId: z.number().int().positive(),
-    rateName: z.string().min(2).max(80),
+    rateVersionId: z.number().int().positive('Please select a valid rate version.'),
+    rateName: z.string().trim().min(2, 'Rate name must be at least 2 characters.').max(80, 'Rate name must be 80 characters or fewer.'),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']),
-    pattern: z.string().min(1).max(60),
+    pattern: z.string().trim().min(1, 'Digit pattern is required.').max(60, 'Digit pattern must be 60 characters or fewer.'),
     priority: z.number().int().min(1).max(999).default(25),
     initialChargePhp: z.number().min(0),
     initialIntervalSec: z.number().int().min(1),
@@ -4321,7 +4330,7 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid tariff pattern' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tariff pattern', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -4380,9 +4389,9 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
     return;
   }
   const schema = z.object({
-    rateName: z.string().min(2).max(80).optional(),
+    rateName: z.string().trim().min(2, 'Rate name must be at least 2 characters.').max(80, 'Rate name must be 80 characters or fewer.').optional(),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']).optional(),
-    pattern: z.string().min(1).max(60).optional(),
+    pattern: z.string().trim().min(1, 'Digit pattern is required.').max(60, 'Digit pattern must be 60 characters or fewer.').optional(),
     priority: z.number().int().min(1).max(999).optional(),
     initialChargePhp: z.number().min(0).optional(),
     initialIntervalSec: z.number().int().min(1).optional(),
@@ -4399,7 +4408,7 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid tariff pattern update' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tariff pattern update', issues: parsed.error.issues });
     return;
   }
   const existing = db.prepare('SELECT * FROM digit_patterns WHERE id = ?').get(id) as
@@ -4435,8 +4444,9 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
     return;
   }
   const d = parsed.data;
-  if (d.pattern !== undefined) {
-    const regexCheck = isSafeRegexPattern(d.pattern);
+  const cleanPattern = d.pattern !== undefined ? d.pattern.trim() : undefined;
+  if (cleanPattern !== undefined) {
+    const regexCheck = isSafeRegexPattern(cleanPattern);
     if (!regexCheck.ok) {
       res.status(400).json({ error: regexCheck.error || 'Invalid digit pattern syntax.' });
       return;
@@ -4451,9 +4461,9 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
          subscriber_markup_pct = ?, fixed_fee_centavos = ?, rounding_mode = ?, tax_percent = ?, enabled = ?
      WHERE id = ?`
   ).run(
-    d.rateName?.trim() ?? existing.rate_name,
+    d.rateName?.trim() || existing.rate_name,
     d.callType ?? existing.call_type,
-    d.pattern?.trim() ?? existing.pattern,
+    cleanPattern || existing.pattern,
     d.priority ?? existing.priority,
     d.initialChargePhp !== undefined ? phpToCentavos(d.initialChargePhp) : existing.initial_charge_centavos,
     d.initialIntervalSec ?? existing.initial_interval_sec,
@@ -4499,9 +4509,9 @@ apiRouter.delete('/tariffs/patterns/:id', requireAuth, requireRole('Billing Admi
 });
 
 const draftPatternInputSchema = z.object({
-  rateName: z.string().min(2).max(80),
+  rateName: z.string().trim().min(2, 'Rate name must be at least 2 characters.').max(80, 'Rate name must be 80 characters or fewer.'),
   callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']),
-  pattern: z.string().min(1).max(60),
+  pattern: z.string().trim().min(1, 'Digit pattern is required.').max(60, 'Digit pattern must be 60 characters or fewer.'),
   priority: z.number().int().min(1).max(999).default(25),
   initialChargeCentavos: z.number().int().min(0),
   initialIntervalSec: z.number().int().min(1),
@@ -4700,14 +4710,14 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, requireRole('System Admin
 
 apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    tariffPlanId: z.number().int().positive(),
+    tariffPlanId: z.number().int().positive('Please select a valid tariff plan.'),
     effectiveFrom: z.string().trim(),
-    note: z.string().trim().max(240).default(''),
-    patterns: z.array(draftPatternInputSchema).min(1).max(100),
+    note: z.string().trim().max(240, 'Version note must be 240 characters or fewer.').default(''),
+    patterns: z.array(draftPatternInputSchema).min(1, 'Include at least one tariff rule.').max(100, 'A tariff version cannot exceed 100 rules.'),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid tariff version payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tariff version payload', issues: parsed.error.issues });
     return;
   }
 
@@ -4977,14 +4987,14 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
 
 apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    billingPeriodId: z.number().int().positive(),
-    departmentId: z.number().int().positive().nullable().optional(),
-    amountPhp: z.number().finite().min(-1000000).max(1000000),
-    reason: z.string().trim().min(3).max(200),
+    billingPeriodId: z.number().int().positive('Please select a valid billing period.'),
+    departmentId: z.number().int().positive('Please select a valid department.').nullable().optional(),
+    amountPhp: z.number().finite('Adjustment amount must be a valid number.').min(-1000000, 'Adjustment amount is below the allowed minimum.').max(1000000, 'Adjustment amount exceeds the allowed maximum.'),
+    reason: z.string().trim().min(3, 'Adjustment reason must be at least 3 characters.').max(200, 'Adjustment reason must be 200 characters or fewer.'),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid adjustment payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid adjustment payload', issues: parsed.error.issues });
     return;
   }
   const period = db.prepare('SELECT status FROM billing_periods WHERE id = ?').get(parsed.data.billingPeriodId) as
@@ -5960,14 +5970,14 @@ apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Admin
 
 apiRouter.post('/organization/sites', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    name: z.string().trim().min(2).max(80),
-    siteCode: z.string().trim().min(2).max(20),
-    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).default('02'),
-    timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
+    name: z.string().trim().min(2, 'Site name must be at least 2 characters.').max(80, 'Site name must be 80 characters or fewer.'),
+    siteCode: z.string().trim().min(2, 'Site code must be at least 2 characters.').max(20, 'Site code must be 20 characters or fewer.'),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/, 'Home area code must start with 0 followed by 1 to 3 digits (e.g., 02 or 032).').default('02'),
+    timezone: z.string().trim().min(2, 'Timezone must be a valid IANA identifier.').max(60, 'Timezone must be 60 characters or fewer.').default('Asia/Manila'),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid site payload' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid site payload', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6009,15 +6019,15 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
   }
 
   const schema = z.object({
-    name: z.string().trim().min(2).max(80),
-    siteCode: z.string().trim().min(2).max(20),
-    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/),
-    timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
+    name: z.string().trim().min(2, 'Site name must be at least 2 characters.').max(80, 'Site name must be 80 characters or fewer.'),
+    siteCode: z.string().trim().min(2, 'Site code must be at least 2 characters.').max(20, 'Site code must be 20 characters or fewer.'),
+    homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/, 'Home area code must start with 0 followed by 1 to 3 digits (e.g., 02 or 032).'),
+    timezone: z.string().trim().min(2, 'Timezone must be a valid IANA identifier.').max(60, 'Timezone must be 60 characters or fewer.').default('Asia/Manila'),
     syncControllers: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid site update details', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid site update details', issues: parsed.error.issues });
     return;
   }
 
@@ -6147,22 +6157,22 @@ apiRouter.put('/organization/trunk-groups/:id/tariff-plan', requireAuth, require
 });
 
 const trunkGroupMutationSchema = z.object({
-  pbxId: z.number().int().positive(),
-  groupCode: z.string().trim().min(1).max(20),
-  name: z.string().trim().min(2).max(100),
+  pbxId: z.number().int().positive('Please select a valid PBX controller.'),
+  groupCode: z.string().trim().min(1, 'Trunk group code is required.').max(20, 'Trunk group code must be 20 characters or fewer.'),
+  name: z.string().trim().min(2, 'Trunk group name must be at least 2 characters.').max(100, 'Trunk group name must be 100 characters or fewer.'),
   trunkType: z.enum(['public', 'private']).default('public'),
-  tariffPlanId: z.number().int().positive().nullable().optional(),
-  sipHost: z.string().trim().max(120).optional().default(''),
-  pilotDid: z.string().trim().max(40).optional().default(''),
-  channelCount: z.number().int().min(0).max(5000).optional().default(30),
+  tariffPlanId: z.number().int().positive('Please select a valid tariff plan.').nullable().optional(),
+  sipHost: z.string().trim().max(120, 'SIP host must be 120 characters or fewer.').optional().default(''),
+  pilotDid: z.string().trim().max(40, 'Pilot DID must be 40 characters or fewer.').optional().default(''),
+  channelCount: z.number().int().min(0, 'Channel count cannot be negative.').max(5000, 'Channel count cannot exceed 5,000.').optional().default(30),
   transport: z.enum(['UDP', 'TCP', 'TLS', 'PRI']).optional().default('UDP'),
-  notes: z.string().trim().max(240).optional().default(''),
+  notes: z.string().trim().max(240, 'Notes must be 240 characters or fewer.').optional().default(''),
 });
 
 apiRouter.post('/organization/trunk-groups', requireAuth, requireRole('System Administrator'), (req, res) => {
   const parsed = trunkGroupMutationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid trunk group configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid trunk group configuration', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6226,7 +6236,7 @@ apiRouter.put('/organization/trunk-groups/:id', requireAuth, requireRole('System
   }
   const parsed = trunkGroupMutationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid trunk group configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid trunk group configuration', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6325,16 +6335,16 @@ apiRouter.delete('/organization/trunk-groups/:id', requireAuth, requireRole('Sys
 });
 
 const trunkMutationSchema = z.object({
-  pbxId: z.number().int().positive(),
-  trunkGroupId: z.number().int().positive().nullable(),
-  trunkIdentifier: z.string().trim().min(1).max(20),
-  description: z.string().trim().max(120).optional().default(''),
+  pbxId: z.number().int().positive('Please select a valid PBX controller.'),
+  trunkGroupId: z.number().int().positive('Please select a valid trunk group.').nullable(),
+  trunkIdentifier: z.string().trim().min(1, 'Trunk identifier is required.').max(20, 'Trunk identifier must be 20 characters or fewer.'),
+  description: z.string().trim().max(120, 'Trunk description must be 120 characters or fewer.').optional().default(''),
 });
 
 apiRouter.post('/organization/trunks', requireAuth, requireRole('System Administrator'), (req, res) => {
   const parsed = trunkMutationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid trunk channel mapping payload', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid trunk channel mapping payload', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6409,7 +6419,7 @@ apiRouter.put('/organization/trunks/:id', requireAuth, requireRole('System Admin
   }
   const parsed = trunkMutationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid trunk channel mapping payload', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid trunk channel mapping payload', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6682,14 +6692,14 @@ apiRouter.delete('/organization/account-codes/:id', requireAuth, requireRole('Sy
 
 apiRouter.post('/organization/area-codes', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {
   const schema = z.object({
-    areaCode: z.string().regex(/^0\d{1,3}$/),
-    areaName: z.string().min(2).max(80),
-    region: z.string().min(2).max(80).optional().default('Custom Regional Area'),
-    subscriberLength: z.number().int().min(5).max(9),
+    areaCode: z.string().trim().regex(/^0\d{1,3}$/, 'Area code must start with 0 followed by 1 to 3 digits.'),
+    areaName: z.string().trim().min(2, 'Area name must be at least 2 characters.').max(80, 'Area name must be 80 characters or fewer.'),
+    region: z.string().trim().min(2, 'Region must be at least 2 characters.').max(80, 'Region must be 80 characters or fewer.').optional().default('Custom Regional Area'),
+    subscriberLength: z.number().int().min(5, 'Subscriber length must be between 5 and 9 digits.').max(9, 'Subscriber length must be between 5 and 9 digits.'),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid area code definition' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid area code definition', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -6984,15 +6994,15 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
 
 apiRouter.post('/organization/departments', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    siteId: z.number().int().positive(),
-    name: z.string().trim().min(2).max(80),
-    division: z.string().trim().min(2).max(80).default('Operations'),
-    managerName: z.string().trim().max(80).optional().or(z.literal('')),
-    costCenterCode: z.string().trim().max(30).optional().or(z.literal('')),
+    siteId: z.number().int().positive('Please select a valid site.'),
+    name: z.string().trim().min(2, 'Department name must be at least 2 characters.').max(80, 'Department name must be 80 characters or fewer.'),
+    division: z.string().trim().min(2, 'Division must be at least 2 characters.').max(80, 'Division must be 80 characters or fewer.').default('Operations'),
+    managerName: z.string().trim().max(80, 'Manager name must be 80 characters or fewer.').optional().or(z.literal('')),
+    costCenterCode: z.string().trim().max(30, 'Cost center code must be 30 characters or fewer.').optional().or(z.literal('')),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid department details' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid department details', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -7001,7 +7011,7 @@ apiRouter.post('/organization/departments', requireAuth, requireRole('System Adm
     return;
   }
   const ccCode = d.costCenterCode?.trim().toUpperCase() || '';
-  if (ccCode && db.prepare('SELECT id FROM cost_centers WHERE code = ?').get(ccCode)) {
+  if (ccCode && db.prepare('SELECT id FROM cost_centers WHERE UPPER(code) = ?').get(ccCode)) {
     res.status(409).json({ error: `Cost center code "${ccCode}" already exists.` });
     return;
   }
@@ -7030,15 +7040,15 @@ apiRouter.put('/organization/departments/:id', requireAuth, requireRole('System 
     return;
   }
   const schema = z.object({
-    siteId: z.number().int().positive(),
-    name: z.string().trim().min(2).max(80),
-    division: z.string().trim().min(2).max(80).default('Operations'),
-    managerName: z.string().trim().max(80).optional().or(z.literal('')),
-    costCenterCode: z.string().trim().max(30).optional().or(z.literal('')),
+    siteId: z.number().int().positive('Please select a valid site.'),
+    name: z.string().trim().min(2, 'Department name must be at least 2 characters.').max(80, 'Department name must be 80 characters or fewer.'),
+    division: z.string().trim().min(2, 'Division must be at least 2 characters.').max(80, 'Division must be 80 characters or fewer.').default('Operations'),
+    managerName: z.string().trim().max(80, 'Manager name must be 80 characters or fewer.').optional().or(z.literal('')),
+    costCenterCode: z.string().trim().max(30, 'Cost center code must be 30 characters or fewer.').optional().or(z.literal('')),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid department details' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid department details', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -7143,13 +7153,13 @@ apiRouter.delete('/organization/departments/:id', requireAuth, requireRole('Syst
 
 apiRouter.post('/organization/cost-centers', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {
   const schema = z.object({
-    code: z.string().trim().min(2).max(30),
-    name: z.string().trim().min(2).max(100),
-    departmentId: z.number().int().positive().nullable().optional(),
+    code: z.string().trim().min(2, 'Cost center code must be at least 2 characters.').max(30, 'Cost center code must be 30 characters or fewer.'),
+    name: z.string().trim().min(2, 'Cost center name must be at least 2 characters.').max(100, 'Cost center name must be 100 characters or fewer.'),
+    departmentId: z.number().int().positive('Please select a valid department.').nullable().optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid cost center configuration.' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid cost center configuration.', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -7182,13 +7192,13 @@ apiRouter.put('/organization/cost-centers/:id', requireAuth, requireRole('System
     return;
   }
   const schema = z.object({
-    code: z.string().trim().min(2).max(30),
-    name: z.string().trim().min(2).max(100),
-    departmentId: z.number().int().positive().nullable().optional(),
+    code: z.string().trim().min(2, 'Cost center code must be at least 2 characters.').max(30, 'Cost center code must be 30 characters or fewer.'),
+    name: z.string().trim().min(2, 'Cost center name must be at least 2 characters.').max(100, 'Cost center name must be 100 characters or fewer.'),
+    departmentId: z.number().int().positive('Please select a valid department.').nullable().optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid cost center configuration.' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid cost center configuration.', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -7248,16 +7258,16 @@ apiRouter.delete('/organization/cost-centers/:id', requireAuth, requireRole('Sys
 
 apiRouter.post('/organization/extensions', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    pbxId: z.number().int().positive(),
-    extensionNumber: z.string().trim().min(2).max(16),
-    label: z.string().trim().max(80).optional().or(z.literal('')),
+    pbxId: z.number().int().positive('Please select a valid PBX controller.'),
+    extensionNumber: z.string().trim().min(2, 'Extension number must be at least 2 characters.').max(16, 'Extension number must be 16 characters or fewer.'),
+    label: z.string().trim().max(80, 'Extension label must be 80 characters or fewer.').optional().or(z.literal('')),
     extensionType: z.enum(['station', 'hunt', 'fax', 'conference', 'hotdesk']).default('station'),
-    employeeId: z.number().int().positive().nullable().optional(),
+    employeeId: z.number().int().positive('Please select a valid employee.').nullable().optional(),
     effectiveFrom: z.string().refine(isValidCalendarIsoDate, { message: 'Invalid calendar date (expected YYYY-MM-DD).' }).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid extension payload', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid extension payload', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -7330,17 +7340,17 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
   }
 
   const schema = z.object({
-    pbxId: z.number().int().positive(),
-    extensionNumber: z.string().trim().min(2).max(16),
-    label: z.string().trim().max(80).optional().or(z.literal('')),
+    pbxId: z.number().int().positive('Please select a valid PBX controller.'),
+    extensionNumber: z.string().trim().min(2, 'Extension number must be at least 2 characters.').max(16, 'Extension number must be 16 characters or fewer.'),
+    label: z.string().trim().max(80, 'Extension label must be 80 characters or fewer.').optional().or(z.literal('')),
     extensionType: z.enum(['station', 'hunt', 'fax', 'conference', 'hotdesk']).default('station'),
-    employeeId: z.number().int().positive().nullable().optional(),
+    employeeId: z.number().int().positive('Please select a valid employee.').nullable().optional(),
     effectiveFrom: z.string().refine(isValidCalendarIsoDate, { message: 'Invalid calendar date (expected YYYY-MM-DD).' }).optional(),
     applyToHistoricalUnassigned: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid extension update payload', issues: parsed.error.issues });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid extension update payload', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -8331,19 +8341,23 @@ const scheduleFilterSchema = z.object({
 
 apiRouter.post('/reports/schedules', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {
   const schema = z.object({
-    name: z.string().trim().min(2).max(100),
-    reportType: z.string().min(2),
-    frequency: z.string().trim().min(2).max(80),
+    name: z.string().trim().min(2, 'Schedule name must be at least 2 characters.').max(100, 'Schedule name must be 100 characters or fewer.'),
+    reportType: z.string().trim().min(2, 'Report type is required.'),
+    frequency: z.string().trim().min(2, 'Schedule frequency is required.').max(80, 'Schedule frequency must be 80 characters or fewer.'),
     format: z.enum(['csv', 'xlsx', 'pdf']).default('pdf'),
-    recipients: z.string().trim().max(200).default(''),
+    recipients: z.string().trim().max(200, 'Recipients list must be 200 characters or fewer.').default(''),
     deliveryChannel: z.enum(['email', 'webhook', 'both', 'archive_only']).optional().default('email'),
-    timezone: z.string().trim().min(2).max(80).optional(),
+    timezone: z.string().trim().min(2, 'Timezone must be at least 2 characters.').max(80, 'Timezone must be 80 characters or fewer.').optional(),
     filters: scheduleFilterSchema.optional(),
     enabled: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
-  if (!parsed.success || !REPORT_ID_SET.has(parsed.data.reportType)) {
-    res.status(400).json({ error: 'Invalid scheduled report configuration.' });
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid scheduled report configuration.', issues: parsed.error.issues });
+    return;
+  }
+  if (!REPORT_ID_SET.has(parsed.data.reportType)) {
+    res.status(400).json({ error: `Unknown report type "${parsed.data.reportType}".` });
     return;
   }
   const d = parsed.data;
@@ -8484,16 +8498,16 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
 
   const schema = z.object({
     enabled: z.boolean().optional(),
-    frequency: z.string().trim().min(2).max(80).optional(),
-    recipients: z.string().trim().max(200).optional(),
+    frequency: z.string().trim().min(2, 'Schedule frequency is required.').max(80, 'Schedule frequency must be 80 characters or fewer.').optional(),
+    recipients: z.string().trim().max(200, 'Recipients list must be 200 characters or fewer.').optional(),
     deliveryChannel: z.enum(['email', 'webhook', 'both', 'archive_only']).optional(),
-    timezone: z.string().trim().min(2).max(80).optional(),
+    timezone: z.string().trim().min(2, 'Timezone must be at least 2 characters.').max(80, 'Timezone must be 80 characters or fewer.').optional(),
     filters: scheduleFilterSchema.optional(),
     verifyFilters: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid report schedule update.' });
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid report schedule update.', issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -8944,11 +8958,11 @@ apiRouter.put(
     }
     const schema = z.object({
       enabled: z.boolean().optional(),
-      thresholdValue: z.number().int().min(0).max(100000000).optional(),
+      thresholdValue: z.number().int().min(0, 'Threshold value cannot be negative.').max(100000000, 'Threshold value exceeds the allowed maximum.').optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid alert rule update payload' });
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid alert rule update payload', issues: parsed.error.issues });
       return;
     }
     const nextEnabled = parsed.data.enabled !== undefined ? (parsed.data.enabled ? 1 : 0) : existing.enabled;
@@ -9088,7 +9102,7 @@ apiRouter.put(
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid outbound delivery settings payload.' });
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid outbound delivery settings payload.', issues: parsed.error.issues });
       return;
     }
     try {

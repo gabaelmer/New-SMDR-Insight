@@ -119,7 +119,11 @@ export function AppSidebar({
                     type="button"
                     onClick={() => onSelectModule(item.id)}
                     title={`${category.label} · ${item.label}`}
-                    aria-label={`${category.label}: ${item.label}`}
+                    aria-label={
+                      badgeCount > 0
+                        ? `${category.label}: ${item.label} (${badgeCount} open)`
+                        : `${category.label}: ${item.label}`
+                    }
                     aria-current={active ? 'page' : undefined}
                     className={`group w-10 h-10 mx-auto flex items-center justify-center rounded-[11px] transition-colors duration-150 relative ${
                       active
@@ -136,7 +140,10 @@ export function AppSidebar({
                       strokeWidth={active ? 2.1 : 1.75}
                     />
                     {badgeCount > 0 && (
-                      <span className="absolute -top-0.5 -right-0.5 text-[9px] px-1 min-w-[16px] leading-[15px] text-center rounded-full bg-red-600 text-white font-semibold tabular-nums shadow-xs">
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-0.5 text-[9px] px-1 min-w-[16px] leading-[15px] text-center rounded-full bg-red-600 text-white font-semibold tabular-nums shadow-xs"
+                      >
                         {badgeCount > 99 ? '99+' : badgeCount}
                       </span>
                     )}

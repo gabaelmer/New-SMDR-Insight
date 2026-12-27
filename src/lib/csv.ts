@@ -16,6 +16,22 @@ export function escapeCsvCell(val: string | number): string {
 }
 
 /**
+ * Sanitizes a TSV cell value for safe spreadsheet pasting: replaces tabs/newlines
+ * with spaces and prefixes formula-triggering non-numeric values with a quote.
+ */
+export function escapeTsvCell(val: string | number): string {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(val) : '';
+  }
+  const s = String(val).replace(/[\t\r\n]+/g, ' ');
+  const isNumericOrDash = s === '-' || /^-?\d+(\.\d+)?$/.test(s);
+  if (!isNumericOrDash && /^[=+\-@]/.test(s.trimStart())) {
+    return `'${s}`;
+  }
+  return s;
+}
+
+/**
  * Parses a single CSV or TSV row, honoring double-quoted fields and escaped "" quotes.
  */
 export function parseDelimitedRow(line: string, delimiter: ',' | '\t' = ','): string[] {

@@ -118,10 +118,13 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const [errorMsg, setErrorMsg] = useState('');
   const [highlightField, setHighlightField] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [copyFailedId, setCopyFailedId] = useState<number | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
+    setCopiedId(null);
+    setCopyFailedId(null);
     if (!callId) {
       setData(null);
       setErrorMsg('');
@@ -190,11 +193,15 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   async function handleCopyRaw(leg: CallLegItem) {
     try {
       await navigator.clipboard.writeText(leg.raw_text);
+      setCopyFailedId(null);
       setCopiedId(leg.id);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
     } catch {
-      // ignore clipboard errors
+      setCopiedId(null);
+      setCopyFailedId(leg.id);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopyFailedId(null), 2200);
     }
   }
 
@@ -587,10 +594,19 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                         <button
                           type="button"
                           onClick={() => handleCopyRaw(leg)}
-                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium"
+                          aria-live="polite"
+                          className={`glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium ${
+                            copyFailedId === leg.id ? 'text-red-700 dark:text-red-300' : ''
+                          }`}
                         >
                           <Copy className="w-3 h-3" />
-                          <span>{copiedId === leg.id ? 'Copied' : 'Copy Record'}</span>
+                          <span>
+                            {copiedId === leg.id
+                              ? 'Copied'
+                              : copyFailedId === leg.id
+                                ? 'Copy unavailable'
+                                : 'Copy Record'}
+                          </span>
                         </button>
                       </div>
                       <div tabIndex={0} role="region" aria-label="Raw SMDR record" className="raw-smdr-block text-slate-900 dark:text-slate-100 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]">

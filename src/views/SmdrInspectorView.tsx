@@ -385,12 +385,13 @@ export function SmdrInspectorView({
     setErrorMsg('');
     setReprocessingId(errId);
     try {
-      const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
+      const res = await apiFetch<{ resolved: number; held?: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
         body: JSON.stringify({ errorIds: [errId], overrideProfileCode: reprocessProfile }),
       });
       if (!mountedRef.current) return;
-      setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      const heldNote = res.held && res.held > 0 ? `, ${res.held} held for locked period` : '';
+      setNotice(`Reprocessed: ${res.resolved} resolved${heldNote}, ${res.stillFailing} still failing.`);
       loadData();
       onAlertsChanged?.();
     } catch (err) {
@@ -407,12 +408,13 @@ export function SmdrInspectorView({
     setErrorMsg('');
     setReprocessingAll(true);
     try {
-      const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
+      const res = await apiFetch<{ resolved: number; held?: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
         body: JSON.stringify({ allUnresolved: true, overrideProfileCode: reprocessProfile }),
       });
       if (!mountedRef.current) return;
-      setNotice(`Batch reprocessed ${unresolvedCount} quarantined records: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      const heldNote = res.held && res.held > 0 ? `, ${res.held} held for locked period` : '';
+      setNotice(`Batch reprocessed ${unresolvedCount} quarantined records: ${res.resolved} resolved${heldNote}, ${res.stillFailing} still failing.`);
       loadData();
       onAlertsChanged?.();
     } catch (err) {
@@ -434,7 +436,8 @@ export function SmdrInspectorView({
       }, 1800);
     } catch {
       if (!mountedRef.current) return;
-      setNotice('Copy to clipboard unavailable.');
+      setNotice('');
+      setErrorMsg('Copy to clipboard unavailable.');
     }
   }
 

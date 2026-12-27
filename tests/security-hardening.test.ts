@@ -23,6 +23,7 @@ import {
   verifyPassword,
 } from '../src/server/auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR } from '../src/server/db.ts';
+import { escapeTsvCell } from '../src/lib/csv.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
@@ -65,6 +66,19 @@ describe('CSV Formula Neutralization', () => {
     expect(escapeCsvCell('=1+1')).toBe("'=1+1");
     expect(escapeCsvCell('@cmd')).toBe("'@cmd");
     expect(escapeCsvCell('09175550199')).toBe('09175550199');
+  });
+
+  it('sanitizes TSV clipboard cells by flattening tabs/newlines and neutralizing formula triggers', () => {
+    expect(escapeTsvCell('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(escapeTsvCell('+09175556666')).toBe("'+09175556666");
+    expect(escapeTsvCell('\t=1+1')).toBe("' =1+1");
+    expect(escapeTsvCell('@cmd')).toBe("'@cmd");
+    expect(escapeTsvCell('line1\tline2\r\nline3')).toBe('line1 line2 line3');
+    expect(escapeTsvCell('-12.5')).toBe('-12.5');
+    expect(escapeTsvCell('-')).toBe('-');
+    expect(escapeTsvCell(1250)).toBe('1250');
+    expect(escapeTsvCell(Number.NaN)).toBe('');
+    expect(escapeTsvCell('09175550199')).toBe('09175550199');
   });
 });
 
@@ -638,6 +652,23 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
       expect(updatedController?.collection_enabled).toBe(0);
       expect(pbxListJson.coverage[createdPbxSite.pbxId]?.length).toBe(7);
       expect(pbxListJson.coverage[createdPbxSite.pbxId]?.[0]?.hours.length).toBe(24);
+
+      // Updating only timezone on a controller must not overwrite a different shared site home_area_code
+      db.prepare('UPDATE sites SET home_area_code = ? WHERE id = ?').run('02', createdPbxSite.siteId);
+      const tzOnlyRes = await fetch(`${baseUrl}/pbx/${createdPbxSite.pbxId}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timezone: 'Asia/Singapore' }),
+      });
+      expect(tzOnlyRes.status).toBe(200);
+      const siteAfterTz = db.prepare('SELECT home_area_code, timezone FROM sites WHERE id = ?').get(createdPbxSite.siteId) as {
+        home_area_code: string;
+        timezone: string;
+      };
+      expect(siteAfterTz.home_area_code).toBe('02');
+      expect(siteAfterTz.timezone).toBe('Asia/Singapore');
+      db.prepare('UPDATE sites SET home_area_code = ?, timezone = ? WHERE id = ?').run('032', 'Asia/Manila', createdPbxSite.siteId);
+      db.prepare('UPDATE pbx_systems SET timezone = ? WHERE id = ?').run('Asia/Manila', createdPbxSite.pbxId);
 
       // Verify auto-detection on mixed 90, 101, 169, and 207-char SMDR import lines
       const mixedLines = [
@@ -4939,6 +4970,97 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
       expect(badUserRes.status).toBe(400);
       const badUserJson = (await badUserRes.json()) as { error: string };
       expect(badUserJson.error).toContain('Username');
+
+      // POST /organization/sites returns field-specific Zod validation message
+      const badSiteRes = await fetch(`${baseUrl}/organization/sites`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'A', siteCode: 'BAD', homeAreaCode: '02', timezone: 'Asia/Manila' }),
+      });
+      expect(badSiteRes.status).toBe(400);
+      const badSiteJson = (await badSiteRes.json()) as { error: string };
+      expect(badSiteJson.error).toContain('Site name');
+
+      // POST /organization/cost-centers returns field-specific Zod validation message
+      const badCcRes = await fetch(`${baseUrl}/organization/cost-centers`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'X', name: 'Short Code CC' }),
+      });
+      expect(badCcRes.status).toBe(400);
+      const badCcJson = (await badCcRes.json()) as { error: string };
+      expect(badCcJson.error).toContain('Cost center code');
+
+      // POST /organization/extensions returns field-specific Zod validation message
+      const badExtRes = await fetch(`${baseUrl}/organization/extensions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pbxId: 1, extensionNumber: '1' }),
+      });
+      expect(badExtRes.status).toBe(400);
+      const badExtJson = (await badExtRes.json()) as { error: string };
+      expect(badExtJson.error).toContain('Extension number');
+
+      // POST /organization/trunk-groups returns field-specific Zod validation message
+      const badTgRes = await fetch(`${baseUrl}/organization/trunk-groups`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pbxId: 1, groupCode: 'T1', name: 'A' }),
+      });
+      expect(badTgRes.status).toBe(400);
+      const badTgJson = (await badTgRes.json()) as { error: string };
+      expect(badTgJson.error).toContain('Trunk group name');
+
+      // Whitespace-only tariff plan name must be rejected with 400 instead of inserting ""
+      const badPlanRes = await fetch(`${baseUrl}/tariffs/plans`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: '   ' }),
+      });
+      expect(badPlanRes.status).toBe(400);
+      const badPlanJson = (await badPlanRes.json()) as { error: string };
+      expect(badPlanJson.error).toContain('Tariff plan name');
+
+      // Whitespace-only PBX name must be rejected with 400
+      const badPbxRes = await fetch(`${baseUrl}/pbx`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ siteId: otherSiteId, name: '   ', ipAddress: '127.0.0.1', systemId: 'S1' }),
+      });
+      expect(badPbxRes.status).toBe(400);
+      const badPbxJson = (await badPbxRes.json()) as { error: string };
+      expect(badPbxJson.error).toContain('PBX controller name');
+
+      // Whitespace-only area code name must be rejected with 400
+      const badAreaRes = await fetch(`${baseUrl}/organization/area-codes`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ areaCode: '099', areaName: '   ', subscriberLength: 7 }),
+      });
+      expect(badAreaRes.status).toBe(400);
+      const badAreaJson = (await badAreaRes.json()) as { error: string };
+      expect(badAreaJson.error).toContain('Area name');
+
+      // POST /organization/departments rejects case-insensitive cost center duplicates cleanly with 409
+      const mixedCaseCode = `cc-ci-${Date.now()}`;
+      const ccId = Number(
+        db.prepare('INSERT INTO cost_centers (code, name) VALUES (?, ?)').run(mixedCaseCode, 'Legacy Mixed CC').lastInsertRowid
+      );
+      try {
+        const dupCcRes = await fetch(`${baseUrl}/organization/departments`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            siteId: otherSiteId,
+            name: 'Finance Test',
+            division: 'Finance',
+            costCenterCode: mixedCaseCode,
+          }),
+        });
+        expect(dupCcRes.status).toBe(409);
+      } finally {
+        db.prepare('DELETE FROM cost_centers WHERE id = ?').run(ccId);
+      }
     } finally {
       db.prepare('DELETE FROM alert_events WHERE id = ?').run(alertId);
       db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);

@@ -31,7 +31,7 @@ import {
 } from '../components/UnknownTaggingModals.tsx';
 import { Notice } from '../components/Notice.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp, getDefaultTimeZone, getLocalIsoDate } from '../lib/api.ts';
-import { escapeCsvCell } from '../lib/csv.ts';
+import { escapeCsvCell, escapeTsvCell } from '../lib/csv.ts';
 import { getAccentHex } from '../lib/theme.ts';
 import type {
   CallDirectionBucket,
@@ -930,12 +930,13 @@ export function CallRecordsView({
       const { header, rows } = buildExportRows();
       const sep = fmt === 'tsv' ? '\t' : ',';
       payload = [header, ...rows]
-        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : String(cell).replace(/[\t\r\n]+/g, ' '))).join(sep))
+        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : escapeTsvCell(cell))).join(sep))
         .join('\n');
     }
     try {
       await navigator.clipboard.writeText(payload);
       if (!mountedRef.current) return;
+      setErrorMsg('');
       setCopyNotice(`Copied ${calls.length} rows as ${fmt.toUpperCase()} to clipboard.`);
       if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
       copyNoticeTimerRef.current = setTimeout(() => {
@@ -943,7 +944,8 @@ export function CallRecordsView({
       }, 2500);
     } catch {
       if (!mountedRef.current) return;
-      setCopyNotice('Clipboard write unavailable in this context.');
+      setCopyNotice('');
+      setErrorMsg('Clipboard write unavailable in this context.');
     }
   }
 

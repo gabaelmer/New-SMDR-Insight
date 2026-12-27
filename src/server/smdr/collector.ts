@@ -610,8 +610,9 @@ export function importHistoricalSmdrContent(
 export function reprocessQuarantinedRecords(
   errorIds: number[],
   overrideProfileCode?: string
-): { resolved: number; stillFailing: number } {
+): { resolved: number; held: number; stillFailing: number } {
   let resolved = 0;
+  let held = 0;
   let stillFailing = 0;
 
   for (const errId of errorIds) {
@@ -664,7 +665,11 @@ export function reprocessQuarantinedRecords(
         resolveErrorId: errRow.id,
       });
       if (corr.ok) {
-        resolved++;
+        if (corr.heldForLockedPeriod) {
+          held++;
+        } else {
+          resolved++;
+        }
       } else {
         stillFailing++;
       }
@@ -673,7 +678,7 @@ export function reprocessQuarantinedRecords(
     }
   }
 
-  return { resolved, stillFailing };
+  return { resolved, held, stillFailing };
 }
 
 export async function testTcpConnectivity(

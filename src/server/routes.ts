@@ -2543,10 +2543,14 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
         } else if (!p.last_record_at) {
           pReasons.push(`${p.name}: no SMDR records ever received`);
         } else {
-          const normalizedLastIso = p.last_record_at.includes('T')
-            ? p.last_record_at
-            : `${p.last_record_at.replace(' ', 'T')}Z`;
-          const lastRecordLocalDate = utcIsoToLocalDate(normalizedLastIso, getControllerTimeZone(p.id));
+          const trimmedLast = p.last_record_at.trim();
+          const lastRecordLocalDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedLast)
+            ? trimmedLast
+            : (() => {
+                const withT = trimmedLast.includes(' ') ? trimmedLast.replace(' ', 'T') : trimmedLast;
+                const normalizedLastIso = /(Z|[+-]\d{2}:?\d{2})$/i.test(withT) ? withT : `${withT}Z`;
+                return utcIsoToLocalDate(normalizedLastIso, getControllerTimeZone(p.id));
+              })();
           if (lastRecordLocalDate < periodStart) {
             pReasons.push(`${p.name}: stale stream (last record ${lastRecordLocalDate})`);
           }

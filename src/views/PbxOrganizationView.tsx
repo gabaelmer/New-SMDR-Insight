@@ -65,7 +65,18 @@ function formatCoverageDayLabel(isoDate: string): string {
 
 function formatSinceShort(iso?: string | null): string {
   if (!iso) return '';
-  const normalized = iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z';
+  const trimmed = iso.trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const dt = new Date(`${trimmed}T00:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return '';
+    return `${dt.getUTCDate()} ${SHORT_MONTHS[dt.getUTCMonth()]}`;
+  }
+  const normalized = /(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
+    ? trimmed.includes(' ')
+      ? trimmed.replace(' ', 'T')
+      : trimmed
+    : `${trimmed.replace(' ', 'T')}Z`;
   const dt = new Date(normalized);
   if (Number.isNaN(dt.getTime())) return '';
   const hh = String(dt.getHours()).padStart(2, '0');

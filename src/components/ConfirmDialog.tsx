@@ -1,5 +1,5 @@
 import { AlertTriangle, X } from 'lucide-react';
-import { useRef } from 'react';
+import { useId, useRef } from 'react';
 import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 
 interface ConfirmDialogProps {
@@ -25,6 +25,8 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const titleId = useId();
+  const descId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -52,8 +54,8 @@ export function ConfirmDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="confirm-dialog-title"
-        aria-describedby="confirm-dialog-desc"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         tabIndex={-1}
         className="glass-panel w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[20px] p-5 shadow-2xl space-y-4 outline-none"
       >
@@ -70,13 +72,13 @@ export function ConfirmDialog({
             </div>
             <div>
               <h2
-                id="confirm-dialog-title"
+                id={titleId}
                 className="text-sm font-semibold text-slate-900 dark:text-slate-100"
               >
                 {title}
               </h2>
               <p
-                id="confirm-dialog-desc"
+                id={descId}
                 className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed"
               >
                 {description}

@@ -5288,6 +5288,36 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect((pbxSrc.match(/if \(inlineUpdatingKey !== null\) return;/g) ?? []).length).toBeGreaterThanOrEqual(4);
     expect(pbxSrc).toContain('<fieldset disabled={!canManageInfra || savingEnterprise}');
   });
+
+  it('normalizes date-only/zoned timestamps safely, uses unique ConfirmDialog IDs, guards drawer clipboard copy, and resets route on sign-out (Pass 35)', () => {
+    const accSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(accSrc).toContain('if (/^\\d{4}-\\d{2}-\\d{2}$/.test(trimmed))');
+    expect(accSrc).toContain('else if (/(Z|[+-]\\d{2}:?\\d{2})$/i.test(trimmed))');
+
+    const pbxSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/PbxOrganizationView.tsx'), 'utf8');
+    expect(pbxSrc).toContain('if (/^\\d{4}-\\d{2}-\\d{2}$/.test(trimmed))');
+    expect(pbxSrc).toContain('/(Z|[+-]\\d{2}:?\\d{2})$/i.test(trimmed)');
+
+    const schedSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/reportScheduler.ts'), 'utf8');
+    expect(schedSrc).toContain('const hasZone = /(Z|[+-]\\d{2}:?\\d{2})$/i.test(withT);');
+
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    expect(routesSrc).toContain('const normalizedLastIso = /(Z|[+-]\\d{2}:?\\d{2})$/i.test(withT) ? withT : `${withT}Z`;');
+
+    const confirmSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ConfirmDialog.tsx'), 'utf8');
+    expect(confirmSrc).toContain('useId()');
+    expect(confirmSrc).toContain('aria-labelledby={titleId}');
+    expect(confirmSrc).toContain('aria-describedby={descId}');
+    expect(confirmSrc).not.toContain('id="confirm-dialog-title"');
+
+    const drawerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallDetailDrawer.tsx'), 'utf8');
+    expect(drawerSrc).toContain('const mountedRef = useRef(true);');
+    expect((drawerSrc.match(/if \(!mountedRef\.current\) return;/g) ?? []).length).toBeGreaterThanOrEqual(2);
+
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+    expect(appSrc).toContain("if (window.location.pathname !== '/' || window.location.search)");
+    expect(appSrc).toContain("window.history.replaceState(null, '', '/');");
+  });
 });
 
 

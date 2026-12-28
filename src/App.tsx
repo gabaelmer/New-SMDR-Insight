@@ -545,6 +545,7 @@ export default function App() {
     setAuthToken(null);
     setSessionNotice('');
     setActiveTab('dashboard');
+    setRouteNotFound(false);
     setCallFilterPreset(null);
     setSimulatorPreset(null);
     setSiteFilter('all');
@@ -559,6 +560,9 @@ export default function App() {
       window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
     } catch {
       // Ignore storage access errors
+    }
+    if (window.location.pathname !== '/' || window.location.search) {
+      window.history.replaceState(null, '', '/');
     }
     setUser(null);
     setAuthTransition({

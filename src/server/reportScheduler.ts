@@ -414,9 +414,18 @@ interface PendingRunRow {
 function normalizeSqlTimestampToDate(ts: string | null | undefined, fallback: Date): Date {
   if (!ts) return fallback;
   const trimmed = ts.trim();
-  const isoCandidate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed)
-    ? `${trimmed.replace(' ', 'T')}Z`
+  if (!trimmed) return fallback;
+  const withT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed)
+    ? trimmed.replace(' ', 'T')
     : trimmed;
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/i.test(withT);
+  const isoCandidate = /^\d{4}-\d{2}-\d{2}$/.test(withT)
+    ? `${withT}T00:00:00Z`
+    : hasZone
+      ? withT
+      : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(withT)
+        ? `${withT}Z`
+        : withT;
   const parsed = new Date(isoCandidate);
   return Number.isNaN(parsed.getTime()) ? fallback : parsed;
 }

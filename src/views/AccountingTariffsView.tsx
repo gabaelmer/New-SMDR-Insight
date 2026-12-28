@@ -467,9 +467,18 @@ function formatPeriodLabel(periodCode: string): string {
 
 function formatShortDate(iso?: string | null): string {
   if (!iso) return '—';
-  const normalized = iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z';
+  const trimmed = iso.trim();
+  if (!trimmed) return '—';
+  let normalized: string;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    normalized = `${trimmed}T00:00:00Z`;
+  } else if (/(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    normalized = trimmed.includes(' ') ? trimmed.replace(' ', 'T') : trimmed;
+  } else {
+    normalized = `${trimmed.replace(' ', 'T')}Z`;
+  }
   const d = new Date(normalized);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  if (Number.isNaN(d.getTime())) return trimmed.slice(0, 10);
   return `${d.getUTCDate()} ${SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 

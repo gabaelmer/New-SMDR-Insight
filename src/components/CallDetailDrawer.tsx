@@ -161,8 +161,11 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   });
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
@@ -193,15 +196,21 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   async function handleCopyRaw(leg: CallLegItem) {
     try {
       await navigator.clipboard.writeText(leg.raw_text);
+      if (!mountedRef.current) return;
       setCopyFailedId(null);
       setCopiedId(leg.id);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopiedId(null);
+      }, 1800);
     } catch {
+      if (!mountedRef.current) return;
       setCopiedId(null);
       setCopyFailedId(leg.id);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopyFailedId(null), 2200);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopyFailedId(null);
+      }, 2200);
     }
   }
 

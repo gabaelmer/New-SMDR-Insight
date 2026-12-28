@@ -351,6 +351,10 @@ export function updateNotificationSettings(
             throw new Error('SMTP port must be a number between 1 and 65535.');
           })()
       : current.smtp_port;
+  const validSmtpSecure = new Set<SmtpSecurityMode>(['starttls', 'tls', 'none']);
+  if (input.smtpSecure !== undefined && !validSmtpSecure.has(input.smtpSecure)) {
+    throw new Error('Invalid SMTP security mode. Expected starttls, tls, or none.');
+  }
   const nextSmtpSecure = input.smtpSecure !== undefined ? input.smtpSecure : current.smtp_secure;
   const nextSmtpUsername = input.smtpUsername !== undefined ? stripHeaderInjection(input.smtpUsername) : current.smtp_username;
   const nextSmtpFrom = input.smtpFrom !== undefined ? stripHeaderInjection(input.smtpFrom) : current.smtp_from;
@@ -369,6 +373,10 @@ export function updateNotificationSettings(
   }
 
   const nextWebhookEnabled = input.webhookEnabled !== undefined ? (input.webhookEnabled ? 1 : 0) : current.webhook_enabled;
+  const validWebhookFormats = new Set<WebhookFormat>(['json', 'slack', 'teams']);
+  if (input.webhookFormat !== undefined && !validWebhookFormats.has(input.webhookFormat)) {
+    throw new Error('Invalid webhook format. Expected json, slack, or teams.');
+  }
   const nextWebhookFormat = input.webhookFormat !== undefined ? input.webhookFormat : current.webhook_format;
   const nextWebhookUrl = input.webhookUrl !== undefined ? input.webhookUrl.trim() : current.webhook_url;
   const nextWebhookAllowHttp =
@@ -385,6 +393,10 @@ export function updateNotificationSettings(
     input.alertsEmailEnabled !== undefined ? (input.alertsEmailEnabled ? 1 : 0) : current.alerts_email_enabled;
   const nextAlertsWebhookEnabled =
     input.alertsWebhookEnabled !== undefined ? (input.alertsWebhookEnabled ? 1 : 0) : current.alerts_webhook_enabled;
+  const validSeverities = new Set<AlertMinSeverity>(['info', 'warning', 'critical']);
+  if (input.alertsMinSeverity !== undefined && !validSeverities.has(input.alertsMinSeverity)) {
+    throw new Error('Invalid alert minimum severity. Expected info, warning, or critical.');
+  }
   const nextAlertsMinSeverity =
     input.alertsMinSeverity !== undefined ? input.alertsMinSeverity : current.alerts_min_severity;
   const nextAlertsRecipients =
@@ -509,9 +521,14 @@ export function setNotificationTestHooks(hooks: NotificationTestHooks | null): v
 export function normalizeIsoTimestamp(raw: string | null | undefined): string {
   if (!raw || !raw.trim()) return new Date().toISOString();
   const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return `${trimmed}T00:00:00.000Z`;
   const withT = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
   const hasZone = /Z$|[+-]\d{2}:?\d{2}$/i.test(withT);
-  const candidate = hasZone ? withT : `${withT}Z`;
+  const candidate = hasZone
+    ? withT
+    : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(withT)
+      ? `${withT}Z`
+      : withT;
   const parsed = new Date(candidate);
   return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
 }

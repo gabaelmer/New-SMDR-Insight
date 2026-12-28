@@ -498,6 +498,7 @@ export function CallRecordsView({
         employees?: Array<{ id: number; full_name: string; employee_code: string }>;
         trunkGroups?: Array<{ id: number; pbx_id: number; group_code: string; name: string; trunk_type: string }>;
       }>('/api/v1/organization');
+      if (!mountedRef.current) return;
       setUnknownEmployees(res.employees ?? []);
       setOrgRef({
         sites: res.sites ?? [],
@@ -624,6 +625,7 @@ export function CallRecordsView({
           }),
         }
       );
+      if (!mountedRef.current) return;
       const empName =
         unknownEmployees.find((e) => String(e.id) === employeeIdStr)?.full_name || 'selected employee';
       setQuickAssignSelection((prev) => {
@@ -636,9 +638,10 @@ export function CallRecordsView({
       );
       await loadUnknownExtensions(unknownPage);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign unknown extension.');
     } finally {
-      setAssigningUnknownKey(null);
+      if (mountedRef.current) setAssigningUnknownKey(null);
     }
   }
 
@@ -2255,7 +2258,7 @@ export function CallRecordsView({
                                     <select
                                       aria-label={`Assign employee to unknown extension ${item.extensionNumber}`}
                                       value={quickAssignSelection[rowKey] ?? ''}
-                                      disabled={assigningUnknownKey === rowKey}
+                                      disabled={assigningUnknownKey !== null}
                                       onChange={(e) => {
                                         const empId = e.target.value;
                                         setQuickAssignSelection((prev) => ({ ...prev, [rowKey]: empId }));
@@ -2263,7 +2266,7 @@ export function CallRecordsView({
                                           void handleAssignUnknownExtension(item, empId);
                                         }
                                       }}
-                                      className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[155px]"
+                                      className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[155px] disabled:opacity-50"
                                     >
                                       <option value="">Quick assign...</option>
                                       {unknownEmployees.map((emp) => (
@@ -2275,8 +2278,9 @@ export function CallRecordsView({
                                   )}
                                   <button
                                     type="button"
+                                    disabled={assigningUnknownKey !== null}
                                     onClick={() => setAssignExtTarget(item)}
-                                    className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium"
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                                     title="Add extension, employee, or department to organization"
                                   >
                                     <UserPlus className="w-3 h-3" />

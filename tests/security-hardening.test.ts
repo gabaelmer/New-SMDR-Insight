@@ -23,8 +23,13 @@ import {
   verifyPassword,
 } from '../src/server/auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR } from '../src/server/db.ts';
+import { formatTimestamp } from '../src/lib/api.ts';
 import { escapeTsvCell, parseDelimitedRow } from '../src/lib/csv.ts';
-import { validateWebhookUrl } from '../src/server/notifications.ts';
+import {
+  normalizeIsoTimestamp,
+  updateNotificationSettings,
+  validateWebhookUrl,
+} from '../src/server/notifications.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
@@ -5340,6 +5345,30 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
 
     const loginFormSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/login/LoginForm.tsx'), 'utf8');
     expect((loginFormSrc.match(/disabled=\{isBusy\}/g) ?? []).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('normalizes date-only notification timestamps, validates notification enum settings, parses bare ISO timestamps as UTC, and guards CallRecordsView unknown-extension controls (Pass 37)', () => {
+    expect(normalizeIsoTimestamp('2026-12-27')).toBe('2026-12-27T00:00:00.000Z');
+    expect(normalizeIsoTimestamp('2026-12-27 08:30:00')).toBe('2026-12-27T08:30:00.000Z');
+    expect(normalizeIsoTimestamp('2026-12-27T08:30:00+08:00')).toBe('2026-12-27T00:30:00.000Z');
+
+    expect(() =>
+      updateNotificationSettings({ smtpSecure: 'invalid' as 'starttls' }, 'test')
+    ).toThrow(/SMTP security mode/i);
+    expect(() =>
+      updateNotificationSettings({ webhookFormat: 'xml' as 'json' }, 'test')
+    ).toThrow(/webhook format/i);
+    expect(() =>
+      updateNotificationSettings({ alertsMinSeverity: 'urgent' as 'warning' }, 'test')
+    ).toThrow(/minimum severity/i);
+
+    expect(formatTimestamp('2026-12-04T23:05:14', 'Asia/Manila')).toBe('2026-12-05 07:05:14');
+    expect(formatTimestamp('2026-12-04 23:05:14+00:00', 'Asia/Manila')).toBe('2026-12-05 07:05:14');
+    expect(formatTimestamp('2026-12-05', 'America/New_York')).toBe('2026-12-05');
+
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/CallRecordsView.tsx'), 'utf8');
+    expect((callsSrc.match(/disabled=\{assigningUnknownKey !== null\}/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(callsSrc).toContain('if (mountedRef.current) setAssigningUnknownKey(null);');
   });
 });
 

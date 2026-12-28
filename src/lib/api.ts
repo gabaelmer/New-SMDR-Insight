@@ -140,11 +140,12 @@ export function formatTimestamp(value: string | null | undefined, timeZone?: str
   // Leave date-only values (YYYY-MM-DD) untouched so they never shift across days.
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
   // SQLite datetime('now') yields "YYYY-MM-DD HH:MM:SS" in UTC with no suffix.
-  const iso = /(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
-    ? trimmed
-    : trimmed.includes(' ')
-      ? `${trimmed.replace(' ', 'T')}Z`
-      : trimmed;
+  const withT = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
+  const iso = /(Z|[+-]\d{2}:?\d{2})$/i.test(withT)
+    ? withT
+    : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(withT)
+      ? `${withT}Z`
+      : withT;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return value;
   const tz = timeZone && timeZone.trim() ? timeZone.trim() : defaultTimeZone;

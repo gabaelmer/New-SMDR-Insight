@@ -432,6 +432,7 @@ export function AuthGate({
   }
 
   function handleSoftkeyClear() {
+    if (submittingRef.current || authPhase === 'success') return;
     setUsername('');
     setPassword('');
     setConfirmPassword('');
@@ -529,6 +530,7 @@ export function AuthGate({
           usernameInputRef={usernameInputRef}
           passwordInputRef={passwordInputRef}
           onModeChange={(nextMode) => {
+            if (submittingRef.current || authPhase === 'success') return;
             clearErrorState();
             setMode(nextMode);
           }}

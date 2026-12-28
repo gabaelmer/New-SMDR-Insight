@@ -629,15 +629,19 @@ export async function dispatchSmtpEmail(
       const resolvedReportsDir = path.resolve(REPORTS_DIR);
       const resolvedAttachment = path.resolve(mail.attachmentPath);
       if (
-        resolvedAttachment.startsWith(resolvedReportsDir + path.sep) &&
-        fs.existsSync(resolvedAttachment) &&
-        fs.statSync(resolvedAttachment).isFile()
+        !resolvedAttachment.startsWith(resolvedReportsDir + path.sep) ||
+        !fs.existsSync(resolvedAttachment) ||
+        !fs.statSync(resolvedAttachment).isFile()
       ) {
-        attachments.push({
-          filename: stripHeaderInjection(mail.attachmentName || path.basename(resolvedAttachment)),
-          path: resolvedAttachment,
-        });
+        return {
+          ok: false,
+          error: 'Scheduled report attachment is missing or unavailable.',
+        };
       }
+      attachments.push({
+        filename: stripHeaderInjection(mail.attachmentName || path.basename(resolvedAttachment)),
+        path: resolvedAttachment,
+      });
     }
 
     await transporter.sendMail({

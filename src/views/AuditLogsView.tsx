@@ -353,6 +353,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
+                  if (invalidDateRange) return;
                   if (debouncedSearch !== search) {
                     setDebouncedSearch(search);
                   } else {

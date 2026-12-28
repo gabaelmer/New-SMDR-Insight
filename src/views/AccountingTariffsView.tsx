@@ -1088,6 +1088,7 @@ export function AccountingTariffsView({
   ]);
 
   async function handleRerate(onlyUnrated: boolean) {
+    if (rerating || savingVersion) return;
     setNotice('');
     setErrorMsg('');
     setRerating(true);
@@ -1129,7 +1130,7 @@ export function AccountingTariffsView({
   }
 
   async function handleLockPeriod(periodId: number) {
-    if (lockingPeriod) return;
+    if (lockingPeriod || savingAdjustment || applyingMarkup) return;
     setErrorMsg('');
     setLockingPeriod(true);
     try {
@@ -1146,7 +1147,7 @@ export function AccountingTariffsView({
 
   async function handleCreateAdjustment(e: FormEvent) {
     e.preventDefault();
-    if (!currentPeriod || currentPeriod.status === 'locked' || savingAdjustment) return;
+    if (!currentPeriod || currentPeriod.status === 'locked' || savingAdjustment || lockingPeriod) return;
     setNotice('');
     setErrorMsg('');
     const amtNum = Number(adjAmountPhp);
@@ -1178,7 +1179,11 @@ export function AccountingTariffsView({
   }
 
   async function handleApplyMarkup() {
-    if (!currentPeriod || currentPeriod.status === 'locked') return;
+    if (!currentPeriod || currentPeriod.status === 'locked' || applyingMarkup || lockingPeriod) return;
+    if (markupPct.trim() === '') {
+      setErrorMsg('Markup percentage must be between 0 and 300.');
+      return;
+    }
     const pctNum = Number(markupPct);
     if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) {
       setErrorMsg('Markup percentage must be between 0 and 300.');
@@ -1299,7 +1304,7 @@ export function AccountingTariffsView({
   }
 
   async function handleSaveNewVersion(): Promise<boolean> {
-    if (!selectedPlan || draftPatterns.length === 0) return false;
+    if (savingVersion || rerating || !selectedPlan || draftPatterns.length === 0) return false;
     setNotice('');
     setErrorMsg('');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim())) {
@@ -2491,10 +2496,11 @@ export function AccountingTariffsView({
                           <span className="text-[11px] text-slate-600 dark:text-slate-400">Call type</span>
                           <select
                             value={markupCallType}
+                            disabled={applyingMarkup || lockingPeriod}
                             onChange={(e) =>
                               setMarkupCallType(e.target.value as 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD')
                             }
-                            className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                           >
                             <option value="LOCAL">Local</option>
                             <option value="NDD">NDD</option>
@@ -2509,9 +2515,10 @@ export function AccountingTariffsView({
                             step="0.5"
                             min={0}
                             max={300}
+                            disabled={applyingMarkup || lockingPeriod}
                             value={markupPct}
                             onChange={(e) => setMarkupPct(e.target.value)}
-                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                           />
                         </label>
                       </div>
@@ -2563,14 +2570,19 @@ export function AccountingTariffsView({
                           disabled={
                             periodLocked ||
                             applyingMarkup ||
+                            lockingPeriod ||
                             !markupPreview ||
+                            markupPct.trim() === '' ||
+                            !Number.isFinite(Number(markupPct)) ||
+                            Number(markupPct) < 0 ||
+                            Number(markupPct) > 300 ||
                             Number(markupPct) === markupPreview.currentMarkupPct
                           }
                           className="glass-btn-secondary px-3.5 py-2 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                         >
                           {applyingMarkup
                             ? 'Applying markup...'
-                            : `Apply ${Number.isFinite(Number(markupPct)) ? Number(markupPct) : 0}% to ${CALL_TYPE_LABELS[markupCallType]}`}
+                            : `Apply ${markupPct.trim() !== '' && Number.isFinite(Number(markupPct)) ? Number(markupPct) : 0}% to ${CALL_TYPE_LABELS[markupCallType]}`}
                         </button>
                       </div>
                     )}
@@ -2672,63 +2684,65 @@ export function AccountingTariffsView({
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <div>
-                  <label htmlFor="new-tariff-plan-name" className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan Name</label>
-                  <input
-                    id="new-tariff-plan-name"
-                    type="text"
-                    required
-                    placeholder="e.g. Executive SIP Outbound Plan"
-                    value={planName}
-                    onChange={(e) => setPlanName(e.target.value)}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
-                  />
+              <fieldset disabled={savingPlan} className="space-y-4 min-w-0 border-0 p-0 m-0 disabled:opacity-75">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label htmlFor="new-tariff-plan-name" className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan Name</label>
+                    <input
+                      id="new-tariff-plan-name"
+                      type="text"
+                      required
+                      placeholder="e.g. Executive SIP Outbound Plan"
+                      value={planName}
+                      onChange={(e) => setPlanName(e.target.value)}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="new-tariff-plan-desc" className="block text-slate-600 dark:text-slate-400 mb-1">Description</label>
+                    <input
+                      id="new-tariff-plan-desc"
+                      type="text"
+                      placeholder="Outbound NDD, Mobile, IDD rate schedule"
+                      value={planDesc}
+                      onChange={(e) => setPlanDesc(e.target.value)}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="new-tariff-plan-vat" className="block text-slate-600 dark:text-slate-400 mb-1">Default VAT (%)</label>
+                    <input
+                      id="new-tariff-plan-vat"
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={planTax}
+                      onChange={(e) => setPlanTax(e.target.value)}
+                      className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="new-tariff-plan-desc" className="block text-slate-600 dark:text-slate-400 mb-1">Description</label>
-                  <input
-                    id="new-tariff-plan-desc"
-                    type="text"
-                    placeholder="Outbound NDD, Mobile, IDD rate schedule"
-                    value={planDesc}
-                    onChange={(e) => setPlanDesc(e.target.value)}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
-                  />
+                <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
+                  <div className="flex flex-wrap items-center gap-5">
+                    <label className="inline-flex items-center gap-2">
+                      <input type="checkbox" checked={planLocalFree} onChange={(e) => setPlanLocalFree(e.target.checked)} />
+                      <span>Include Local Calls Free (₱0.00)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2">
+                      <input type="checkbox" checked={planDefault} onChange={(e) => setPlanDefault(e.target.checked)} />
+                      <span>Set as Enterprise Default Plan</span>
+                    </label>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingPlan}
+                    className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] font-semibold disabled:opacity-60"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{savingPlan ? 'Saving...' : 'Save Tariff Plan'}</span>
+                  </button>
                 </div>
-                <div>
-                  <label htmlFor="new-tariff-plan-vat" className="block text-slate-600 dark:text-slate-400 mb-1">Default VAT (%)</label>
-                  <input
-                    id="new-tariff-plan-vat"
-                    type="number"
-                    min={0}
-                    max={50}
-                    value={planTax}
-                    onChange={(e) => setPlanTax(e.target.value)}
-                    className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                  />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
-                <div className="flex flex-wrap items-center gap-5">
-                  <label className="inline-flex items-center gap-2">
-                    <input type="checkbox" checked={planLocalFree} onChange={(e) => setPlanLocalFree(e.target.checked)} />
-                    <span>Include Local Calls Free (₱0.00)</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2">
-                    <input type="checkbox" checked={planDefault} onChange={(e) => setPlanDefault(e.target.checked)} />
-                    <span>Set as Enterprise Default Plan</span>
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={savingPlan}
-                  className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] font-semibold disabled:opacity-60"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{savingPlan ? 'Saving...' : 'Save Tariff Plan'}</span>
-                </button>
-              </div>
+              </fieldset>
             </form>
           )}
 

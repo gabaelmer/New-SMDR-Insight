@@ -191,6 +191,7 @@ export function LoginForm({
                     id="smdr-bootstrap-company"
                     type="text"
                     required
+                    disabled={isBusy}
                     value={entName}
                     onFocus={() => onInputFocusChange(true)}
                     onBlur={() => onInputFocusChange(false)}
@@ -199,7 +200,7 @@ export function LoginForm({
                       onEntNameChange(e.target.value);
                     }}
                     placeholder="e.g. Acme Holdings Corp."
-                    className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                    className="glass-input w-full px-3 py-2 text-xs rounded-xl disabled:opacity-60"
                   />
                 </div>
                 <div>
@@ -213,6 +214,7 @@ export function LoginForm({
                     id="smdr-bootstrap-location"
                     type="text"
                     required
+                    disabled={isBusy}
                     value={pbxLocation}
                     onFocus={() => onInputFocusChange(true)}
                     onBlur={() => onInputFocusChange(false)}
@@ -221,7 +223,7 @@ export function LoginForm({
                       onPbxLocationChange(e.target.value);
                     }}
                     placeholder="e.g. Manila HQ or Cebu Branch"
-                    className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                    className="glass-input w-full px-3 py-2 text-xs rounded-xl disabled:opacity-60"
                   />
                 </div>
               </div>
@@ -235,11 +237,12 @@ export function LoginForm({
                 </label>
                 <select
                   id="smdr-bootstrap-area-code"
+                  disabled={isBusy}
                   value={pbxHomeAreaCode}
                   onFocus={() => onInputFocusChange(true)}
                   onBlur={() => onInputFocusChange(false)}
                   onChange={(e) => onPbxHomeAreaCodeChange(e.target.value)}
-                  className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                  className="glass-input w-full px-3 py-2 text-xs rounded-xl disabled:opacity-60"
                 >
                   {availableAreaCodes.map((a) => (
                     <option key={a.area_code} value={a.area_code}>
@@ -261,6 +264,7 @@ export function LoginForm({
                     id="smdr-bootstrap-pbx-ip"
                     type="text"
                     required
+                    disabled={isBusy}
                     autoCapitalize="none"
                     spellCheck={false}
                     value={pbxIpAddress}
@@ -271,7 +275,7 @@ export function LoginForm({
                       onPbxIpAddressChange(e.target.value);
                     }}
                     placeholder="e.g. 192.168.10.10"
-                    className="glass-input w-full px-3 py-2 text-xs font-mono rounded-xl"
+                    className="glass-input w-full px-3 py-2 text-xs font-mono rounded-xl disabled:opacity-60"
                   />
                 </div>
                 <div>
@@ -286,6 +290,7 @@ export function LoginForm({
                     type="number"
                     inputMode="numeric"
                     required
+                    disabled={isBusy}
                     min={1}
                     max={65535}
                     value={pbxSmdrPort}
@@ -295,7 +300,7 @@ export function LoginForm({
                       onActivity();
                       onPbxSmdrPortChange(e.target.value);
                     }}
-                    className="glass-input w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl"
+                    className="glass-input w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl disabled:opacity-60"
                   />
                 </div>
               </div>
@@ -307,9 +312,10 @@ export function LoginForm({
               <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
                 <input
                   type="checkbox"
+                  disabled={isBusy}
                   checked={clearSampleCalls}
                   onChange={(e) => onClearSampleCallsChange(e.target.checked)}
-                  className="mt-0.5 rounded accent-[var(--accent-primary)]"
+                  className="mt-0.5 rounded accent-[var(--accent-primary)] disabled:opacity-60"
                 />
                 <span>
                   Start clean for production (clear sample calls, demo departments, employees,
@@ -330,6 +336,7 @@ export function LoginForm({
                   id="smdr-bootstrap-full-name"
                   type="text"
                   required
+                  disabled={isBusy}
                   autoComplete="name"
                   value={fullName}
                   onFocus={() => onInputFocusChange(true)}
@@ -339,7 +346,7 @@ export function LoginForm({
                     onFullNameChange(e.target.value);
                   }}
                   placeholder="e.g. Juan Dela Cruz"
-                  className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                  className="glass-input w-full px-3 py-2 text-xs rounded-xl disabled:opacity-60"
                 />
               </div>
               <div>
@@ -353,6 +360,7 @@ export function LoginForm({
                   id="smdr-bootstrap-email"
                   type="email"
                   required
+                  disabled={isBusy}
                   autoComplete="email"
                   value={email}
                   onFocus={() => onInputFocusChange(true)}
@@ -362,7 +370,7 @@ export function LoginForm({
                     onEmailChange(e.target.value);
                   }}
                   placeholder="e.g. admin@company.com"
-                  className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                  className="glass-input w-full px-3 py-2 text-xs rounded-xl disabled:opacity-60"
                 />
               </div>
             </div>
@@ -511,9 +519,10 @@ export function LoginForm({
             <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer select-none">
               <input
                 type="checkbox"
+                disabled={isBusy}
                 checked={rememberMe}
                 onChange={(e) => onRememberMeChange(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer"
+                className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               />
               <span>Remember username</span>
             </label>
@@ -629,8 +638,9 @@ export function LoginForm({
         {needsBootstrap && (
           <button
             type="button"
+            disabled={isBusy}
             onClick={() => onModeChange(mode === 'bootstrap' ? 'login' : 'bootstrap')}
-            className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors"
+            className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {mode === 'bootstrap' ? 'Already have an account? Sign in' : 'Back to first-time setup'}
           </button>

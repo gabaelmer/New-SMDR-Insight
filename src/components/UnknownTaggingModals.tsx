@@ -184,6 +184,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
             </Notice>
           )}
 
+          <fieldset disabled={saving} className="space-y-3.5 min-w-0 border-0 p-0 m-0 disabled:opacity-75">
           <div className="glass-seg w-full grid grid-cols-2">
             <button
               type="button"
@@ -351,6 +352,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
               </select>
             </div>
           </div>
+          </fieldset>
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button type="button" disabled={saving} onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium disabled:opacity-50">
@@ -509,6 +511,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
             </Notice>
           )}
 
+          <fieldset disabled={saving} className="space-y-3.5 min-w-0 border-0 p-0 m-0 disabled:opacity-75">
           <div>
             <label htmlFor="tag-trunk-desc" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
             <input
@@ -609,6 +612,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
               </div>
             </div>
           )}
+          </fieldset>
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button type="button" disabled={saving} onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium disabled:opacity-50">
@@ -780,6 +784,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
             </Notice>
           )}
 
+          <fieldset disabled={saving} className="space-y-3.5 min-w-0 border-0 p-0 m-0 disabled:opacity-75">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
             <div className="sm:col-span-2">
               <label htmlFor="tag-ac-desc" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Description *</label>
@@ -927,6 +932,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
               </div>
             </div>
           )}
+          </fieldset>
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button type="button" disabled={saving} onClick={onClose} className="glass-btn-secondary px-3.5 py-2 font-medium disabled:opacity-50">

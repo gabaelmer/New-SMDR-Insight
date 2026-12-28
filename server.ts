@@ -195,7 +195,10 @@ async function bootstrapServer() {
         res.status(400).json({ error: message });
         return;
       }
-      const status = typeof errObj?.status === 'number' && errObj.status >= 400 ? errObj.status : 500;
+      const status =
+        typeof errObj?.status === 'number' && Number.isInteger(errObj.status) && errObj.status >= 400 && errObj.status <= 599
+          ? errObj.status
+          : 500;
       console.error('Unhandled server error on', req.method, req.originalUrl, err);
       res.status(status).json({
         error: status >= 500 ? 'Internal server error' : errObj?.message || 'Request failed',

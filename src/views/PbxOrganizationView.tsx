@@ -316,6 +316,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [addingAreaCode, setAddingAreaCode] = useState(false);
   const [testingPbxId, setTestingPbxId] = useState<number | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [inlineUpdatingKey, setInlineUpdatingKey] = useState<string | null>(null);
   const [editExtForm, setEditExtForm] = useState({
     pbxId: '',
     extensionNumber: '',
@@ -614,6 +615,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           digitInputMode: newSitePbxForm.digitInputMode,
         }),
       });
+      const createdSiteName = newSitePbxForm.siteName.trim();
+      const createdPbxName = newSitePbxForm.pbxName.trim();
       setShowAddPbxSite(false);
       setNewSitePbxForm({
         siteName: '',
@@ -629,7 +632,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         trunkAccessCode: '9',
         digitInputMode: 'smdr',
       });
-      setNotice(`Added site ${newSitePbxForm.siteName.trim()} and controller ${newSitePbxForm.pbxName.trim()}.`);
+      setNotice(`Added site ${createdSiteName} and controller ${createdPbxName}.`);
       onSitesChanged?.();
       await loadAll(res.pbxId);
     } catch (err) {
@@ -1107,9 +1110,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           extensionType: newExtType,
         }),
       });
+      const createdExtNumber = newExtNumber;
       setNewExtNumber('');
       setNewExtLabel('');
-      setNotice(`Added extension ${newExtNumber}.`);
+      setNotice(`Added extension ${createdExtNumber}.`);
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to create extension.');
@@ -1188,6 +1192,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleAssignControllerTariffPlan(pbxId: number, tariffPlanId: number | null) {
+    if (inlineUpdatingKey !== null) return;
+    setInlineUpdatingKey(`pbx-plan:${pbxId}`);
     setErrorMsg('');
     setNotice('');
     try {
@@ -1208,10 +1214,14 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         }));
       }
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign controller tariff plan');
+    } finally {
+      setInlineUpdatingKey(null);
     }
   }
 
   async function handleAssignTrunkPlan(trunkGroupId: number, tariffPlanId: number | null) {
+    if (inlineUpdatingKey !== null) return;
+    setInlineUpdatingKey(`tg-plan:${trunkGroupId}`);
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/organization/trunk-groups/${trunkGroupId}/tariff-plan`, {
@@ -1222,6 +1232,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group tariff plan');
+    } finally {
+      setInlineUpdatingKey(null);
     }
   }
 
@@ -1433,6 +1445,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     t: NonNullable<OrgData['trunks']>[number],
     trunkGroupIdValue: string
   ) {
+    if (inlineUpdatingKey !== null) return;
+    setInlineUpdatingKey(`trunk-tg:${t.id}`);
     setErrorMsg('');
     setNotice('');
     try {
@@ -1451,6 +1465,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group');
+    } finally {
+      setInlineUpdatingKey(null);
     }
   }
 
@@ -1490,6 +1506,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     ac: NonNullable<OrgData['accountCodes']>[number],
     costCenterIdValue: string
   ) {
+    if (inlineUpdatingKey !== null) return;
+    setInlineUpdatingKey(`ac-cc:${ac.id}`);
     setErrorMsg('');
     setNotice('');
     try {
@@ -1510,6 +1528,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign cost center to account code');
+    } finally {
+      setInlineUpdatingKey(null);
     }
   }
 
@@ -2723,14 +2743,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                <fieldset disabled={!canManageInfra || savingEnterprise} className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs min-w-0 border-0 p-0 m-0 disabled:opacity-75">
                   <div className="sm:col-span-2">
                     <label className="block text-slate-600 dark:text-slate-400 mb-1">Company Name</label>
                     <input
                       type="text"
                       aria-label="Company name"
                       required
-                      disabled={!canManageInfra}
                       value={entName}
                       onChange={(e) => setEntName(e.target.value)}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px] disabled:opacity-70"
@@ -2743,7 +2762,6 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       aria-label="Enterprise currency"
                       required
                       maxLength={6}
-                      disabled={!canManageInfra}
                       value={entCurrency}
                       onChange={(e) => setEntCurrency(e.target.value.toUpperCase())}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase disabled:opacity-70"
@@ -2755,13 +2773,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       type="text"
                       aria-label="Enterprise timezone"
                       required
-                      disabled={!canManageInfra}
                       value={entTimezone}
                       onChange={(e) => setEntTimezone(e.target.value)}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono disabled:opacity-70"
                     />
                   </div>
-                </div>
+                </fieldset>
               </form>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

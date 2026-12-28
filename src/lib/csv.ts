@@ -9,7 +9,7 @@ export function escapeCsvCell(val: string | number): string {
   }
   let s = String(val);
   const isNumericOrDash = s === '-' || /^-?\d+(\.\d+)?$/.test(s);
-  if (!isNumericOrDash && /^[=+\-@\t\r]/.test(s)) {
+  if (!isNumericOrDash && (/^[=+\-@\t\r]/.test(s) || /^[=+\-@]/.test(s.trimStart()))) {
     s = `'${s}`;
   }
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;

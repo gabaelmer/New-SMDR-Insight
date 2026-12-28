@@ -309,7 +309,7 @@ export function CarrierReconciliationPanel({
 
   async function handleRunReconciliation(e: FormEvent) {
     e.preventDefault();
-    if (importing) return;
+    if (importing || previewing) return;
     setErrorMsg('');
     setNotice('');
     if (!selectedFile || !preview) {
@@ -487,6 +487,7 @@ export function CarrierReconciliationPanel({
 
           {showImportForm && (
             <form onSubmit={handleRunReconciliation} className="space-y-4 pt-1">
+              <fieldset disabled={importing} className="space-y-4 min-w-0 border-0 p-0 m-0 disabled:opacity-75">
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="md:col-span-2">
                   <label
@@ -713,7 +714,7 @@ export function CarrierReconciliationPanel({
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <button
                       type="submit"
-                      disabled={importing || !allColumnsMapped || !batchName.trim()}
+                      disabled={importing || previewing || !allColumnsMapped || !batchName.trim()}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] sm:min-h-0 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50"
                     >
                       <Upload className="w-3.5 h-3.5" />
@@ -722,6 +723,7 @@ export function CarrierReconciliationPanel({
                   </div>
                 </div>
               )}
+              </fieldset>
             </form>
           )}
         </section>

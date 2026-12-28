@@ -395,6 +395,7 @@ export function ReportsAlertsView({
   const [schedRecipients, setSchedRecipients] = useState('');
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [runningScheduleId, setRunningScheduleId] = useState<number | null>(null);
+  const [updatingScheduleId, setUpdatingScheduleId] = useState<number | null>(null);
 
   // Alerts state
   const [alertTab, setAlertTab] = useUrlState<'feed' | 'rules' | 'delivery'>('tab', 'feed', ['feed', 'rules', 'delivery']);
@@ -780,6 +781,8 @@ export function ReportsAlertsView({
   }
 
   async function handleToggleSchedule(s: ReportSchedule) {
+    if (updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules) return;
+    setUpdatingScheduleId(s.id);
     setErrorMsg('');
     setNotice('');
     try {
@@ -793,10 +796,14 @@ export function ReportsAlertsView({
     } catch (err) {
       if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update scheduled report');
+    } finally {
+      if (mountedRef.current) setUpdatingScheduleId(null);
     }
   }
 
   async function handleVerifyScheduleFilters(s: ReportSchedule, applyCurrentFilters: boolean) {
+    if (updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules) return;
+    setUpdatingScheduleId(s.id);
     setErrorMsg('');
     setNotice('');
     try {
@@ -816,6 +823,8 @@ export function ReportsAlertsView({
     } catch (err) {
       if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update schedule filters');
+    } finally {
+      if (mountedRef.current) setUpdatingScheduleId(null);
     }
   }
 
@@ -868,7 +877,7 @@ export function ReportsAlertsView({
   }
 
   async function handleRunScheduleNow(s: ReportSchedule) {
-    if (runningScheduleId !== null) return;
+    if (runningScheduleId !== null || runningDueSchedules || updatingScheduleId !== null) return;
     setRunningScheduleId(s.id);
     setErrorMsg('');
     setNotice('');
@@ -911,7 +920,7 @@ export function ReportsAlertsView({
   }
 
   async function handleRunDueSchedules() {
-    if (runningDueSchedules) return;
+    if (runningDueSchedules || runningScheduleId !== null || updatingScheduleId !== null) return;
     setRunningDueSchedules(true);
     setErrorMsg('');
     setNotice('');
@@ -1012,7 +1021,13 @@ export function ReportsAlertsView({
   }
 
   function formatRelativeTime(value: string): string {
-    const parsed = new Date(value.includes('T') ? value : value.replace(' ', 'T'));
+    const trimmed = value.trim();
+    const iso = /(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
+      ? trimmed
+      : trimmed.includes(' ')
+        ? `${trimmed.replace(' ', 'T')}Z`
+        : trimmed;
+    const parsed = new Date(iso);
     const ms = parsed.getTime();
     if (Number.isNaN(ms)) return formatTimestamp(value);
     const diffSec = Math.floor((Date.now() - ms) / 1000);
@@ -1053,6 +1068,7 @@ export function ReportsAlertsView({
   }
 
   async function handleToggleRule(rule: AlertRule) {
+    if (savingRuleId !== null) return;
     setSavingRuleId(rule.id);
     setErrorMsg('');
     setNotice('');
@@ -1517,7 +1533,7 @@ export function ReportsAlertsView({
                           role="switch"
                           aria-checked={Boolean(r.enabled)}
                           aria-label={`Enable ${r.name}`}
-                          disabled={!canManageSchedules || savingRuleId === r.id}
+                          disabled={!canManageSchedules || savingRuleId !== null}
                           onClick={() => handleToggleRule(r)}
                           className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                             r.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
@@ -1539,7 +1555,7 @@ export function ReportsAlertsView({
                               type="number"
                               min={r.rule_type === 'repeated_destination' ? 2 : 1}
                               step={unit === 'PHP' ? '1' : '1'}
-                              disabled={!canManageSchedules}
+                              disabled={!canManageSchedules || savingRuleId !== null}
                               value={draftVal}
                               onChange={(e) =>
                                 setRuleDrafts((prev) => ({
@@ -1553,16 +1569,16 @@ export function ReportsAlertsView({
                                   handleSaveRuleThreshold(r);
                                 }
                               }}
-                              className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                               aria-label={`${r.name} (${unit})`}
                             />
                           </label>
                           {canManageSchedules && isDirty && (
                             <button
                               type="button"
-                              disabled={savingRuleId === r.id}
+                              disabled={savingRuleId !== null}
                               onClick={() => handleSaveRuleThreshold(r)}
-                              className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
+                              className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                             >
                               {savingRuleId === r.id ? 'Saving...' : 'Save'}
                             </button>
@@ -1616,7 +1632,7 @@ export function ReportsAlertsView({
                     role="switch"
                     aria-checked={Boolean(deptRule.enabled)}
                     aria-label={`Enable ${deptRule.name}`}
-                    disabled={!canManageSchedules || savingRuleId === deptRule.id}
+                    disabled={!canManageSchedules || savingRuleId !== null}
                     onClick={() => handleToggleRule(deptRule)}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                       deptRule.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
@@ -1639,7 +1655,7 @@ export function ReportsAlertsView({
                       type="number"
                       min={1}
                       step="100"
-                      disabled={!canManageSchedules}
+                      disabled={!canManageSchedules || savingRuleId !== null}
                       value={deptDraft}
                       onChange={(e) =>
                         setRuleDrafts((prev) => ({
@@ -1653,16 +1669,16 @@ export function ReportsAlertsView({
                           handleSaveRuleThreshold(deptRule);
                         }
                       }}
-                      className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                      className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                       aria-label="Department spending limit (PHP)"
                     />
                   </label>
                   {canManageSchedules && deptDirty && (
                     <button
                       type="button"
-                      disabled={savingRuleId === deptRule.id}
+                      disabled={savingRuleId !== null}
                       onClick={() => handleSaveRuleThreshold(deptRule)}
-                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
+                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
                       {savingRuleId === deptRule.id ? 'Saving...' : 'Save'}
                     </button>
@@ -2954,7 +2970,7 @@ export function ReportsAlertsView({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={runningDueSchedules}
+                    disabled={runningDueSchedules || runningScheduleId !== null || updatingScheduleId !== null}
                     onClick={handleRunDueSchedules}
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-50"
                   >
@@ -2986,7 +3002,7 @@ export function ReportsAlertsView({
                   onSubmit={handleCreateSchedule}
                   className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-2.5 text-xs ui-notice-enter"
                 >
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                  <fieldset disabled={savingSchedule} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end min-w-0 border-0 p-0 m-0 disabled:opacity-75">
                     <label className="flex flex-col gap-1">
                       <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>
                       <input
@@ -3068,7 +3084,7 @@ export function ReportsAlertsView({
                     >
                       {savingSchedule ? 'Saving...' : 'Save schedule'}
                     </button>
-                  </div>
+                  </fieldset>
                   <div className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
                     <span>
                       Captures template <strong className="text-slate-800 dark:text-slate-200">{selectedReportDef?.name || selectedReport}</strong>
@@ -3133,15 +3149,17 @@ export function ReportsAlertsView({
                                   <>
                                     <button
                                       type="button"
+                                      disabled={updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules}
                                       onClick={() => handleVerifyScheduleFilters(s, false)}
-                                      className="font-medium underline hover:opacity-80"
+                                      className="font-medium underline hover:opacity-80 disabled:opacity-50"
                                     >
                                       Confirm current
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules}
                                       onClick={() => handleVerifyScheduleFilters(s, true)}
-                                      className="font-medium underline hover:opacity-80"
+                                      className="font-medium underline hover:opacity-80 disabled:opacity-50"
                                     >
                                       Apply active filters
                                     </button>
@@ -3209,7 +3227,7 @@ export function ReportsAlertsView({
                               {canManageSchedules && (
                                 <button
                                   type="button"
-                                  disabled={runningScheduleId === s.id}
+                                  disabled={runningScheduleId !== null || runningDueSchedules || updatingScheduleId !== null}
                                   onClick={() => handleRunScheduleNow(s)}
                                   title="Generate and deliver this report now"
                                   aria-label={`Run schedule ${s.name} now`}
@@ -3222,8 +3240,9 @@ export function ReportsAlertsView({
                               {canManageSchedules ? (
                                 <button
                                   type="button"
+                                  disabled={updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules}
                                   onClick={() => handleToggleSchedule(s)}
-                                  className={`font-semibold hover:underline ${
+                                  className={`font-semibold hover:underline disabled:opacity-50 ${
                                     s.enabled
                                       ? 'text-emerald-700 dark:text-emerald-400'
                                       : 'text-slate-500 dark:text-slate-400'

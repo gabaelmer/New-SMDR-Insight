@@ -482,7 +482,7 @@ export function AdminLinuxView({
   }
 
   async function handlePreviewRetention(overridePolicy: DataRetentionPolicy = retentionPolicy): Promise<boolean> {
-    if (retentionLoading) return false;
+    if (retentionLoading || retentionSaving || retentionRunning) return false;
     setRetentionLoading(true);
     setErrorMsg('');
     try {
@@ -504,7 +504,7 @@ export function AdminLinuxView({
 
   async function handleSaveRetentionPolicy(e: FormEvent) {
     e.preventDefault();
-    if (retentionSaving) return;
+    if (retentionSaving || retentionRunning) return;
     setNotice('');
     setErrorMsg('');
     setRetentionSaving(true);
@@ -535,7 +535,7 @@ export function AdminLinuxView({
   }
 
   async function handleRunRetentionNow() {
-    if (retentionRunning) return;
+    if (retentionRunning || retentionSaving) return;
     setNotice('');
     setErrorMsg('');
     setRetentionRunning(true);
@@ -778,6 +778,7 @@ export function AdminLinuxView({
                     <input
                       type={showResetPassword ? 'text' : 'password'}
                       required
+                      disabled={resetSaving}
                       minLength={8}
                       maxLength={128}
                       autoComplete="new-password"
@@ -788,13 +789,14 @@ export function AdminLinuxView({
                         setResetNewPassword(e.target.value);
                         if (resetError) setResetError('');
                       }}
-                      className="glass-input w-full pl-3 pr-9 py-1.5 rounded-[11px]"
+                      className="glass-input w-full pl-3 pr-9 py-1.5 rounded-[11px] disabled:opacity-60"
                     />
                     <button
                       type="button"
+                      disabled={resetSaving}
                       onClick={() => setShowResetPassword((v) => !v)}
                       aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                     >
                       {showResetPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     </button>
@@ -802,6 +804,7 @@ export function AdminLinuxView({
                   <input
                     type={showResetPassword ? 'text' : 'password'}
                     required
+                    disabled={resetSaving}
                     minLength={8}
                     maxLength={128}
                     autoComplete="new-password"
@@ -812,7 +815,7 @@ export function AdminLinuxView({
                       setResetConfirmPassword(e.target.value);
                       if (resetError) setResetError('');
                     }}
-                    className="glass-input w-full px-3 py-1.5 rounded-[11px]"
+                    className="glass-input w-full px-3 py-1.5 rounded-[11px] disabled:opacity-60"
                   />
                   <div className="flex items-center gap-2">
                     <button
@@ -854,39 +857,43 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  disabled={creatingUser}
                   minLength={3}
                   maxLength={40}
                   placeholder="Username"
                   aria-label="New user username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                 />
                 <input
                   type="text"
                   required
+                  disabled={creatingUser}
                   minLength={2}
                   maxLength={80}
                   placeholder="Full Name"
                   aria-label="New user full name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                 />
                 <input
                   type="email"
                   required
+                  disabled={creatingUser}
                   placeholder="Email"
                   aria-label="New user email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                 />
                 <select
                   aria-label="New user role"
+                  disabled={creatingUser}
                   value={role}
                   onChange={(e) => setRole(e.target.value as UserRole)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                 >
                   <option value="Super Administrator">Super Administrator</option>
                   <option value="System Administrator">System Administrator</option>
@@ -900,10 +907,11 @@ export function AdminLinuxView({
                 {(role === 'Department Manager' || role === 'Supervisor' || role === 'Employee') && (
                   <select
                     required
+                    disabled={creatingUser}
                     value={departmentId}
                     onChange={(e) => setDepartmentId(e.target.value)}
                     aria-label="Assigned Department"
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                   >
                     <option value="">Select department</option>
                     {(data.departments ?? []).map((dept) => (
@@ -916,6 +924,7 @@ export function AdminLinuxView({
                 <input
                   type="password"
                   required
+                  disabled={creatingUser}
                   minLength={8}
                   maxLength={128}
                   autoComplete="new-password"
@@ -923,7 +932,7 @@ export function AdminLinuxView({
                   aria-label="New user password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                 />
                 <button
                   type="submit"
@@ -1221,12 +1230,17 @@ export function AdminLinuxView({
                 ) : (
                   <div className="space-y-3 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap focus-within:ring-2 focus-within:ring-[var(--accent-primary)]">
+                      <label
+                        className={`glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap focus-within:ring-2 focus-within:ring-[var(--accent-primary)] ${
+                          restoring ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                        }`}
+                      >
                         <Upload className="w-3.5 h-3.5" />
                         <span>Choose Backup File</span>
                         <input
                           ref={restoreInputRef}
                           type="file"
+                          disabled={restoring}
                           accept=".db,.sqlite,.sqlite3"
                           className="sr-only"
                           onChange={(e) => {
@@ -1378,11 +1392,11 @@ export function AdminLinuxView({
                 )}
               </div>
 
+              <fieldset disabled={isAuditor || retentionSaving || retentionRunning} className="space-y-4 min-w-0 border-0 p-0 m-0 disabled:opacity-75">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={isAuditor}
                     checked={retentionPolicy.enabled}
                     onChange={(e) =>
                       setRetentionPolicy((prev) => ({ ...prev, enabled: e.target.checked }))
@@ -1402,11 +1416,11 @@ export function AdminLinuxView({
                 <label className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={isAuditor}
                     checked={retentionPolicy.archiveBeforePurge}
-                    onChange={(e) =>
-                      setRetentionPolicy((prev) => ({ ...prev, archiveBeforePurge: e.target.checked }))
-                    }
+                    onChange={(e) => {
+                      setRetentionPolicy((prev) => ({ ...prev, archiveBeforePurge: e.target.checked }));
+                      setConfirmRetentionRun(false);
+                    }}
                     className="mt-0.5"
                   />
                   <div>
@@ -1431,7 +1445,6 @@ export function AdminLinuxView({
                     min={0}
                     max={3650}
                     step={1}
-                    disabled={isAuditor}
                     value={retentionPolicy.rawRecordsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
@@ -1453,7 +1466,6 @@ export function AdminLinuxView({
                     min={0}
                     max={3650}
                     step={1}
-                    disabled={isAuditor}
                     value={retentionPolicy.callRecordsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
@@ -1475,7 +1487,6 @@ export function AdminLinuxView({
                     min={0}
                     max={3650}
                     step={1}
-                    disabled={isAuditor}
                     value={retentionPolicy.eventsAndAlertsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
@@ -1497,7 +1508,6 @@ export function AdminLinuxView({
                     min={0}
                     max={3650}
                     step={1}
-                    disabled={isAuditor}
                     value={retentionPolicy.auditLogsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Math.round(Number(e.target.value) || 0)));
@@ -1519,7 +1529,6 @@ export function AdminLinuxView({
                     min={0}
                     max={365}
                     step={1}
-                    disabled={isAuditor}
                     value={retentionPolicy.backupRetentionCount}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(365, Math.round(Number(e.target.value) || 0)));
@@ -1531,6 +1540,7 @@ export function AdminLinuxView({
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Unlimited · min 3</div>
                 </div>
               </div>
+              </fieldset>
 
               {retentionPreview && (
                 <div className="glass-subsurface border rounded-[14px] p-3.5 space-y-2">
@@ -1576,7 +1586,7 @@ export function AdminLinuxView({
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={retentionLoading}
+                  disabled={retentionLoading || retentionSaving || retentionRunning}
                   onClick={() => handlePreviewRetention()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
                 >
@@ -1588,7 +1598,7 @@ export function AdminLinuxView({
                   <>
                     <button
                       type="submit"
-                      disabled={retentionSaving}
+                      disabled={retentionSaving || retentionRunning}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
                       <Check className="w-3.5 h-3.5" />
@@ -1598,7 +1608,7 @@ export function AdminLinuxView({
                     {!confirmRetentionRun ? (
                       <button
                         type="button"
-                        disabled={retentionRunning || retentionLoading}
+                        disabled={retentionRunning || retentionLoading || retentionSaving}
                         onClick={async () => {
                           const ok = await handlePreviewRetention();
                           if (ok && mountedRef.current) setConfirmRetentionRun(true);
@@ -1616,7 +1626,7 @@ export function AdminLinuxView({
                         </span>
                         <button
                           type="button"
-                          disabled={retentionRunning}
+                          disabled={retentionRunning || retentionSaving}
                           onClick={handleRunRetentionNow}
                           className="glass-btn-primary px-2.5 py-1 rounded-[9px] font-semibold disabled:opacity-60"
                         >

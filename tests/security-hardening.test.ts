@@ -5106,8 +5106,8 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
 
     const accountingSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
     expect(accountingSrc).toContain('if (creatingPeriod) return;');
-    expect(accountingSrc).toContain('if (lockingPeriod) return;');
-    expect(accountingSrc).toContain("if (!currentPeriod || currentPeriod.status === 'locked' || savingAdjustment) return;");
+    expect(accountingSrc).toMatch(/if \(lockingPeriod(\s*\|\|\s*savingAdjustment\s*\|\|\s*applyingMarkup)?\) return;/);
+    expect(accountingSrc).toMatch(/if \(!currentPeriod \|\| currentPeriod\.status === 'locked' \|\| savingAdjustment(\s*\|\|\s*lockingPeriod)?\) return;/);
     expect(accountingSrc).toContain('aria-label="Billing period (YYYY-MM)"');
 
     const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
@@ -5164,6 +5164,129 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(pbxSrc).toContain("{creatingEmployee ? 'Adding...' : 'Add Employee'}");
     expect(pbxSrc).toContain("{creatingExtension ? 'Adding...' : 'Add Extension'}");
     expect(pbxSrc).toContain("{addingAreaCode ? 'Adding...' : 'Add Area Code'}");
+  });
+
+  it('neutralizes leading-whitespace CSV formula payloads and disables login/bootstrap controls while busy (Pass 31)', () => {
+    expect(escapeCsvCell('  =1+1')).toBe("'  =1+1");
+    expect(escapeCsvCell(' +cmd|calc')).toBe("' +cmd|calc");
+    expect(escapeCsvCell(' -1+1')).toBe("' -1+1");
+    expect(escapeCsvCell('  @SUM(1,2)')).toBe('"\'  @SUM(1,2)"');
+    expect(escapeCsvCell('\n=1+1')).toBe('"\'\n=1+1"');
+    expect(escapeCsvCell('-12.5')).toBe('-12.5');
+    expect(escapeCsvCell('-')).toBe('-');
+
+    const loginFormSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/login/LoginForm.tsx'), 'utf8');
+    const disabledCount = (loginFormSrc.match(/disabled=\{isBusy\}/g) ?? []).length;
+    expect(disabledCount).toBeGreaterThanOrEqual(14);
+    expect(loginFormSrc).toMatch(/<button\s+type="button"\s+disabled=\{isBusy\}\s+onClick=\{\(\) => onModeChange/);
+
+    const authGateSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AuthGate.tsx'), 'utf8');
+    expect(authGateSrc).toMatch(/function handleSoftkeyClear\(\) \{\s*if \(submittingRef\.current \|\| authPhase === 'success'\) return;/);
+    expect(authGateSrc).toMatch(/onModeChange=\{\(nextMode\) => \{\s*if \(submittingRef\.current \|\| authPhase === 'success'\) return;/);
+  });
+
+  it('disables modal/form controls during requests, bounds HTTP error status, and fails missing report attachments (Pass 32)', async () => {
+    const cpSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ChangePasswordModal.tsx'), 'utf8');
+    expect((cpSrc.match(/disabled=\{saving\}/g) ?? []).length).toBeGreaterThanOrEqual(9);
+
+    const deliverySrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DeliverySettingsPanel.tsx'), 'utf8');
+    expect(deliverySrc).toContain('if (!canEdit || saving || testingChannel !== null) return;');
+    expect(deliverySrc).toContain('<fieldset disabled={!canEdit || saving || testingChannel !== null}');
+
+    const taggingSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/UnknownTaggingModals.tsx'), 'utf8');
+    expect((taggingSrc.match(/<fieldset disabled=\{saving\}/g) ?? []).length).toBe(3);
+
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    expect(serverSrc).toContain('errObj.status >= 400 && errObj.status <= 599');
+
+    const { dispatchSmtpEmail } = await import('../src/server/notifications.ts');
+    const missingAttachRes = await dispatchSmtpEmail(
+      {
+        id: 1,
+        smtp_enabled: 1,
+        smtp_host: '127.0.0.1',
+        smtp_port: 2525,
+        smtp_secure: 'none',
+        smtp_username: '',
+        smtp_password_enc: null,
+        smtp_from: 'alerts@example.com',
+        smtp_reject_unauthorized: 1,
+        webhook_enabled: 0,
+        webhook_format: 'json',
+        webhook_url: '',
+        webhook_secret_enc: null,
+        webhook_allow_http: 0,
+        alerts_email_enabled: 0,
+        alerts_webhook_enabled: 0,
+        alerts_min_severity: 'warning',
+        alerts_recipients: '',
+        alerts_cooldown_sec: 300,
+        updated_by: null,
+        updated_at: new Date().toISOString(),
+      },
+      {
+        to: ['ops@example.com'],
+        subject: 'Scheduled Report',
+        text: 'Attached report',
+        attachmentPath: path.join(process.cwd(), 'package.json'),
+        attachmentName: 'report.csv',
+      }
+    );
+    expect(missingAttachRes.ok).toBe(false);
+    expect(missingAttachRes.error).toMatch(/attachment is missing or unavailable/i);
+  });
+
+  it('guards in-flight admin/SMDR/reconciliation controls and audit log Enter search validation (Pass 33)', () => {
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
+    expect(adminSrc).toContain('if (retentionLoading || retentionSaving || retentionRunning) return false;');
+    expect(adminSrc).toContain('if (retentionSaving || retentionRunning) return;');
+    expect(adminSrc).toContain('if (retentionRunning || retentionSaving) return;');
+    expect((adminSrc.match(/disabled=\{resetSaving\}/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    expect((adminSrc.match(/disabled=\{creatingUser\}/g) ?? []).length).toBeGreaterThanOrEqual(7);
+    expect((adminSrc.match(/disabled=\{restoring\}/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect(adminSrc).toContain('<fieldset disabled={isAuditor || retentionSaving || retentionRunning}');
+    expect(adminSrc).toMatch(/archiveBeforePurge:\s*e\.target\.checked[\s\S]{0,80}setConfirmRetentionRun\(false\);/);
+
+    const smdrSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/SmdrInspectorView.tsx'), 'utf8');
+    expect(smdrSrc).toContain('if (burstSending) return;');
+    expect(smdrSrc).toContain('if (importingPaste || uploadingFile) return;');
+    expect(smdrSrc).toContain('if (uploadingFile || importingPaste) return;');
+    expect((smdrSrc.match(/disabled=\{reprocessingAll \|\| reprocessingId !== null\}/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect((smdrSrc.match(/disabled=\{importingPaste \|\| uploadingFile\}/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(smdrSrc).toContain('disabled={uploadingFile || importingPaste}');
+
+    const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
+    expect(reconSrc).toContain('if (importing || previewing) return;');
+    expect(reconSrc).toContain('<fieldset disabled={importing}');
+
+    const auditSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AuditLogsView.tsx'), 'utf8');
+    expect(auditSrc).toMatch(/onKeyDown=\{\(e\) => \{\s*if \(e\.key === 'Enter'\) \{\s*if \(invalidDateRange\) return;/);
+  });
+
+  it('normalizes UTC alert timestamps, guards schedule/rule/tariff/org mutations, and rejects blank markup (Pass 34)', () => {
+    const raSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
+    expect(raSrc).toContain('`${trimmed.replace(\' \', \'T\')}Z`');
+    expect(raSrc).toContain('if (updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules) return;');
+    expect(raSrc).toContain('if (runningScheduleId !== null || runningDueSchedules || updatingScheduleId !== null) return;');
+    expect(raSrc).toContain('if (runningDueSchedules || runningScheduleId !== null || updatingScheduleId !== null) return;');
+    expect(raSrc).toContain('<fieldset disabled={savingSchedule}');
+    expect((raSrc.match(/if \(savingRuleId !== null\) return;/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((raSrc.match(/disabled=\{!canManageSchedules \|\| savingRuleId !== null\}/g) ?? []).length).toBeGreaterThanOrEqual(4);
+
+    const accSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(accSrc).toContain('if (rerating || savingVersion) return;');
+    expect(accSrc).toContain('if (lockingPeriod || savingAdjustment || applyingMarkup) return;');
+    expect(accSrc).toContain('if (!currentPeriod || currentPeriod.status === \'locked\' || savingAdjustment || lockingPeriod) return;');
+    expect(accSrc).toContain('if (!currentPeriod || currentPeriod.status === \'locked\' || applyingMarkup || lockingPeriod) return;');
+    expect(accSrc).toContain('if (savingVersion || rerating || !selectedPlan || draftPatterns.length === 0) return false;');
+    expect(accSrc).toContain('markupPct.trim() === \'\' ||');
+    expect(accSrc).toContain('<fieldset disabled={savingPlan}');
+
+    const pbxSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/PbxOrganizationView.tsx'), 'utf8');
+    expect(pbxSrc).toContain('const createdSiteName = newSitePbxForm.siteName.trim();');
+    expect(pbxSrc).toContain('const createdExtNumber = newExtNumber;');
+    expect((pbxSrc.match(/if \(inlineUpdatingKey !== null\) return;/g) ?? []).length).toBeGreaterThanOrEqual(4);
+    expect(pbxSrc).toContain('<fieldset disabled={!canManageInfra || savingEnterprise}');
   });
 });
 

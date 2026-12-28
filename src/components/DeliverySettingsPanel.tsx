@@ -204,7 +204,7 @@ export function DeliverySettingsPanel({
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!canEdit || saving) return;
+    if (!canEdit || saving || testingChannel !== null) return;
     setSaving(true);
     setNotice('');
     setErrorMsg('');
@@ -272,7 +272,7 @@ export function DeliverySettingsPanel({
   }
 
   async function handleTest(channel: 'email' | 'webhook') {
-    if (!canEdit || testingChannel !== null) return;
+    if (!canEdit || saving || testingChannel !== null) return;
     setTestingChannel(channel);
     setNotice('');
     setErrorMsg('');
@@ -406,6 +406,7 @@ export function DeliverySettingsPanel({
 
       {showConfig && (
       <form onSubmit={handleSave} className="space-y-4">
+        <fieldset disabled={!canEdit || saving || testingChannel !== null} className="space-y-4 min-w-0 border-0 p-0 m-0">
         <div className={`grid grid-cols-1 gap-4 ${compact ? '' : 'xl:grid-cols-2'}`}>
           {/* SMTP Card */}
           <section className="glass-panel rounded-[18px] p-5 space-y-4">
@@ -549,11 +550,11 @@ export function DeliverySettingsPanel({
                   placeholder="Test recipient (defaults to alert list)"
                   value={testEmailTo}
                   onChange={(e) => setTestEmailTo(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px] text-xs flex-1 min-w-[200px]"
+                  className="glass-input px-2.5 py-1.5 rounded-[11px] text-xs flex-1 min-w-[200px] disabled:opacity-60"
                 />
                 <button
                   type="button"
-                  disabled={testingChannel !== null}
+                  disabled={saving || testingChannel !== null}
                   onClick={() => handleTest('email')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
                 >
@@ -674,7 +675,7 @@ export function DeliverySettingsPanel({
                 </span>
                 <button
                   type="button"
-                  disabled={testingChannel !== null}
+                  disabled={saving || testingChannel !== null}
                   onClick={() => handleTest('webhook')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
                 >
@@ -698,7 +699,7 @@ export function DeliverySettingsPanel({
             {canEdit && (
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || testingChannel !== null}
                 className="glass-btn-primary px-4 py-2 rounded-[11px] text-xs font-semibold disabled:opacity-60"
               >
                 {saving ? 'Saving...' : 'Save delivery settings'}
@@ -771,6 +772,7 @@ export function DeliverySettingsPanel({
             </label>
           </div>
         </section>
+        </fieldset>
       </form>
       )}
 

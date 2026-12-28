@@ -191,17 +191,19 @@ export function ChangePasswordModal({
                   id="cp-current-password"
                   type={showCurrent ? 'text' : 'password'}
                   required
+                  disabled={saving}
                   autoComplete="current-password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="glass-input w-full pl-3 pr-9 py-2 text-xs"
+                  className="glass-input w-full pl-3 pr-9 py-2 text-xs disabled:opacity-60"
                   placeholder="Enter current password"
                 />
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setShowCurrent((v) => !v)}
                   aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                 >
                   {showCurrent ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -220,19 +222,21 @@ export function ChangePasswordModal({
                   id="cp-new-password"
                   type={showNew ? 'text' : 'password'}
                   required
+                  disabled={saving}
                   minLength={8}
                   maxLength={128}
                   autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="glass-input w-full pl-3 pr-9 py-2 text-xs"
+                  className="glass-input w-full pl-3 pr-9 py-2 text-xs disabled:opacity-60"
                   placeholder="Enter new password"
                 />
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setShowNew((v) => !v)}
                   aria-label={showNew ? 'Hide new password' : 'Show new password'}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                 >
                   {showNew ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -251,19 +255,21 @@ export function ChangePasswordModal({
                   id="cp-confirm-password"
                   type={showConfirm ? 'text' : 'password'}
                   required
+                  disabled={saving}
                   minLength={8}
                   maxLength={128}
                   autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="glass-input w-full pl-3 pr-9 py-2 text-xs"
+                  className="glass-input w-full pl-3 pr-9 py-2 text-xs disabled:opacity-60"
                   placeholder="Re-enter new password"
                 />
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setShowConfirm((v) => !v)}
                   aria-label={showConfirm ? 'Hide confirmation password' : 'Show confirmation password'}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                 >
                   {showConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>

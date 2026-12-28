@@ -290,6 +290,7 @@ export function SmdrInspectorView({
   }, [subTab, streamRunning, streamPbxFilter]);
 
   async function handleEmitBurst() {
+    if (burstSending) return;
     setBurstSending(true);
     setNotice('');
     setErrorMsg('');
@@ -321,7 +322,7 @@ export function SmdrInspectorView({
 
   async function handleImportPaste(e: FormEvent) {
     e.preventDefault();
-    if (importingPaste) return;
+    if (importingPaste || uploadingFile) return;
     setNotice('');
     setErrorMsg('');
     setImportingPaste(true);
@@ -351,7 +352,7 @@ export function SmdrInspectorView({
   }
 
   async function handleFileUpload(file: File) {
-    if (uploadingFile) return;
+    if (uploadingFile || importingPaste) return;
     setNotice('');
     setErrorMsg('');
     setUploadingFile(true);
@@ -724,9 +725,10 @@ export function SmdrInspectorView({
               </span>
               <select
                 value={reprocessProfile}
+                disabled={reprocessingAll || reprocessingId !== null}
                 onChange={(e) => setReprocessProfile(e.target.value)}
                 aria-label={canManageSmdr ? 'Reprocess profile' : 'Profile specification'}
-                className="glass-input px-2.5 py-1 rounded-[11px]"
+                className="glass-input px-2.5 py-1 rounded-[11px] disabled:opacity-60"
               >
                 <option value="auto">Auto-Detect (90–207 chars)</option>
                 {profiles.map((p) => (
@@ -891,9 +893,10 @@ export function SmdrInspectorView({
             <div className="flex items-center gap-2 text-xs">
               <select
                 value={importPbxId}
+                disabled={importingPaste || uploadingFile}
                 aria-label="Import controller selector"
                 onChange={(e) => setImportPbxId(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
               >
                 {controllers.map((c) => (
                   <option key={c.id} value={String(c.id)}>
@@ -903,7 +906,7 @@ export function SmdrInspectorView({
               </select>
               <label
                 className={`glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap ${
-                  uploadingFile ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                  uploadingFile || importingPaste ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
                 }`}
               >
                 <Upload className="w-3.5 h-3.5" />
@@ -911,7 +914,7 @@ export function SmdrInspectorView({
                 <input
                   type="file"
                   accept=".txt,.log,.smdr"
-                  disabled={uploadingFile}
+                  disabled={uploadingFile || importingPaste}
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -925,15 +928,16 @@ export function SmdrInspectorView({
           <form onSubmit={handleImportPaste} className="space-y-3">
             <textarea
               rows={5}
+              disabled={importingPaste || uploadingFile}
               value={pasteContent}
               onChange={(e) => setPasteContent(e.target.value)}
               placeholder="Paste fixed-width MiVoice Business SMDR records here..."
               aria-label="Paste raw SMDR records"
-              className="glass-input w-full px-3 py-2 text-xs font-mono rounded-[11px]"
+              className="glass-input w-full px-3 py-2 text-xs font-mono rounded-[11px] disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={!pasteContent.trim() || importingPaste}
+              disabled={!pasteContent.trim() || importingPaste || uploadingFile}
               className="glass-btn-primary px-4 py-2 text-xs font-semibold rounded-[11px] disabled:opacity-50"
             >
               {importingPaste ? 'Importing...' : 'Parse & Import Lines'}

@@ -628,13 +628,18 @@ export function unassignExtension(params: {
     )
     .all(ext.id, pbxToday, pbxToday) as Array<{ id: number; effective_from: string }>;
 
+  if (params.effectiveTo !== undefined) {
+    for (const row of activeRows) {
+      if (params.effectiveTo < row.effective_from) {
+        throw new ExtensionAssignmentConflictError(
+          `Unassignment date ${params.effectiveTo} cannot be earlier than assignment start date (${row.effective_from}).`
+        );
+      }
+    }
+  }
+
   let closedCount = 0;
   for (const row of activeRows) {
-    if (params.effectiveTo !== undefined && params.effectiveTo < row.effective_from) {
-      throw new ExtensionAssignmentConflictError(
-        `Unassignment date ${params.effectiveTo} cannot be earlier than assignment start date (${row.effective_from}).`
-      );
-    }
     db.prepare('UPDATE extension_assignments SET effective_to = ? WHERE id = ?').run(closeDate, row.id);
     closedCount++;
   }

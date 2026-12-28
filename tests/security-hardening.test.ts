@@ -30,6 +30,8 @@ import {
   updateNotificationSettings,
   validateWebhookUrl,
 } from '../src/server/notifications.ts';
+import { hasLockedReferencesForEntity } from '../src/server/periodLocks.ts';
+import { ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
@@ -5369,6 +5371,55 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/CallRecordsView.tsx'), 'utf8');
     expect((callsSrc.match(/disabled=\{assigningUnknownKey !== null\}/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect(callsSrc).toContain('if (mountedRef.current) setAssigningUnknownKey(null);');
+  });
+
+  it('catches site-locked billing adjustments via employee department, validates all rows before unassigning, and guards/sizes CallRecordsView pagination bars (Pass 38)', () => {
+    const entId = Number(
+      db.prepare("INSERT INTO enterprises (name, currency, timezone) VALUES ('Pass38 Ent', 'PHP', 'Asia/Manila')").run().lastInsertRowid
+    );
+    const siteId = Number(
+      db.prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (?, 'Pass38 Site', 'P38-SITE', '02', 'Asia/Manila')").run(entId).lastInsertRowid
+    );
+    const deptId = Number(
+      db.prepare("INSERT INTO departments (site_id, name, division) VALUES (?, 'Pass38 Dept', 'Ops')").run(siteId).lastInsertRowid
+    );
+    const empId = Number(
+      db.prepare("INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES ('P38-EMP', 'Pass38 User', ?, NULL)").run(deptId).lastInsertRowid
+    );
+    const pbxId = Number(
+      db.prepare("INSERT INTO pbx_systems (site_id, name, ip_address, system_id, collection_enabled) VALUES (?, 'Pass38 PBX', '10.38.0.1', '380', 0)").run(siteId).lastInsertRowid
+    );
+    const periodId = Number(
+      db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by) VALUES ('P38-2026-01', '2026-01-01', '2026-01-31', 'locked', datetime('now'), 'admin')").run().lastInsertRowid
+    );
+    db.prepare(
+      "INSERT INTO billing_adjustments (billing_period_id, department_id, employee_id, amount_centavos, reason, created_by) VALUES (?, NULL, ?, 500, 'Pass38 adj', 'admin')"
+    ).run(periodId, empId);
+
+    const lockCheck = hasLockedReferencesForEntity('site_id', siteId);
+    expect(lockCheck.locked).toBe(true);
+    expect(lockCheck.periodCode).toBe('P38-2026-01');
+
+    const extId = Number(
+      db.prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, '3899', 'Pass38 Ext', 'station')").run(pbxId).lastInsertRowid
+    );
+    const row1Id = Number(
+      db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, '2025-01-01', NULL)").run(extId, empId).lastInsertRowid
+    );
+    const row2Id = Number(
+      db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, '2026-06-01', NULL)").run(extId, empId).lastInsertRowid
+    );
+    expect(() => unassignExtension({ extensionId: extId, effectiveTo: '2026-01-15' })).toThrow(
+      ExtensionAssignmentConflictError
+    );
+    const after1 = db.prepare('SELECT effective_to FROM extension_assignments WHERE id = ?').get(row1Id) as { effective_to: string | null };
+    const after2 = db.prepare('SELECT effective_to FROM extension_assignments WHERE id = ?').get(row2Id) as { effective_to: string | null };
+    expect(after1.effective_to).toBeNull();
+    expect(after2.effective_to).toBeNull();
+
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/CallRecordsView.tsx'), 'utf8');
+    expect((callsSrc.match(/disabled=\{loading \|\| invalidDateRange \|\|/g) ?? []).length).toBeGreaterThanOrEqual(10);
+    expect((callsSrc.match(/min-w-\[40px\] min-h-\[40px\] md:min-w-0 md:min-h-0/g) ?? []).length).toBeGreaterThanOrEqual(10);
   });
 });
 

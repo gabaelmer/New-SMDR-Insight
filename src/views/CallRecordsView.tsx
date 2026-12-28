@@ -1985,7 +1985,7 @@ export function CallRecordsView({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={page <= 1}
+                    disabled={loading || invalidDateRange || page <= 1}
                     onClick={() => loadCalls(page - 1)}
                     className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                     aria-label="Previous page"
@@ -1994,7 +1994,7 @@ export function CallRecordsView({
                   </button>
                   <button
                     type="button"
-                    disabled={page >= totalPages}
+                    disabled={loading || invalidDateRange || page >= totalPages}
                     onClick={() => loadCalls(page + 1)}
                     className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                     aria-label="Next page"
@@ -2492,25 +2492,25 @@ export function CallRecordsView({
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="tabular-nums">
                 Showing {unknownCalls.length} of {unknownTotal.toLocaleString()} exception calls · Page {unknownPage} of {unknownTotalPages}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={unknownPage <= 1}
+                  disabled={loading || invalidDateRange || unknownPage <= 1}
                   onClick={() => loadUnknownExtensions(unknownPage - 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous exception page"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  disabled={unknownPage >= unknownTotalPages}
+                  disabled={loading || invalidDateRange || unknownPage >= unknownTotalPages}
                   onClick={() => loadUnknownExtensions(unknownPage + 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next exception page"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -2786,25 +2786,25 @@ export function CallRecordsView({
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="tabular-nums">
                 Showing {zeroRows.length} of {zeroTotal.toLocaleString()} zero-usage extensions · Page {zeroPage} of {zeroTotalPages}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={zeroPage <= 1}
+                  disabled={loading || invalidDateRange || zeroPage <= 1}
                   onClick={() => loadZeroUsage(zeroPage - 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous zero usage page"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  disabled={zeroPage >= zeroTotalPages}
+                  disabled={loading || invalidDateRange || zeroPage >= zeroTotalPages}
                   onClick={() => loadZeroUsage(zeroPage + 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next zero usage page"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -2999,25 +2999,25 @@ export function CallRecordsView({
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="tabular-nums">
                 Showing {unknownTrunks.length} of {unknownTrunksTotal.toLocaleString()} untagged trunks · Page {unknownTrunksPage} of {unknownTrunksTotalPages}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={unknownTrunksPage <= 1}
+                  disabled={loading || invalidDateRange || unknownTrunksPage <= 1}
                   onClick={() => loadUnknownTrunks(unknownTrunksPage - 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous unknown trunks page"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  disabled={unknownTrunksPage >= unknownTrunksTotalPages}
+                  disabled={loading || invalidDateRange || unknownTrunksPage >= unknownTrunksTotalPages}
                   onClick={() => loadUnknownTrunks(unknownTrunksPage + 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next unknown trunks page"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -3211,25 +3211,25 @@ export function CallRecordsView({
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="tabular-nums">
                 Showing {unknownAccountCodes.length} of {unknownAccountCodesTotal.toLocaleString()} untagged account codes · Page {unknownAccountCodesPage} of {unknownAccountCodesTotalPages}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={unknownAccountCodesPage <= 1}
+                  disabled={loading || invalidDateRange || unknownAccountCodesPage <= 1}
                   onClick={() => loadUnknownAccountCodes(unknownAccountCodesPage - 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous unknown account codes page"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  disabled={unknownAccountCodesPage >= unknownAccountCodesTotalPages}
+                  disabled={loading || invalidDateRange || unknownAccountCodesPage >= unknownAccountCodesTotalPages}
                   onClick={() => loadUnknownAccountCodes(unknownAccountCodesPage + 1)}
-                  className="glass-btn-secondary p-1.5 disabled:opacity-40"
+                  className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next unknown account codes page"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />

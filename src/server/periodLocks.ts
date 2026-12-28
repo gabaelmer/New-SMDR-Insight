@@ -204,8 +204,11 @@ export function hasLockedReferencesForEntity(
            JOIN billing_periods bp ON bp.id = ba.billing_period_id
            WHERE bp.status = 'locked'
              AND (ba.department_id IN (SELECT id FROM departments WHERE site_id = ?)
-                  OR ba.employee_id IN (SELECT id FROM employees WHERE site_id = ?))`;
-    const adjParams = entityType === 'department_id' ? [entityId] : [entityId, entityId];
+                  OR ba.employee_id IN (
+                    SELECT id FROM employees
+                    WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?)
+                  ))`;
+    const adjParams = entityType === 'department_id' ? [entityId] : [entityId, entityId, entityId];
     const adjRow = db.prepare(adjSql).get(...adjParams) as { cnt: number; period_code: string | null } | undefined;
     if ((adjRow?.cnt ?? 0) > 0) {
       return { locked: true, count: adjRow!.cnt, periodCode: adjRow?.period_code ?? undefined };

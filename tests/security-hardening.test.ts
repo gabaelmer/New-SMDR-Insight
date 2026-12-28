@@ -23,7 +23,8 @@ import {
   verifyPassword,
 } from '../src/server/auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR } from '../src/server/db.ts';
-import { escapeTsvCell } from '../src/lib/csv.ts';
+import { escapeTsvCell, parseDelimitedRow } from '../src/lib/csv.ts';
+import { validateWebhookUrl } from '../src/server/notifications.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
@@ -5317,6 +5318,28 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
     expect(appSrc).toContain("if (window.location.pathname !== '/' || window.location.search)");
     expect(appSrc).toContain("window.history.replaceState(null, '', '/');");
+  });
+
+  it('blocks trailing-dot metadata hosts, parses whitespace-prefixed quoted CSV cells, rotates spool atomically on POSIX, normalizes collector received_at, and guards AuthGate/LoginForm async states (Pass 36)', () => {
+    expect(validateWebhookUrl('https://metadata.google.internal./computeMetadata/v1/').ok).toBe(false);
+    expect(validateWebhookUrl('https://metadata.goog./').ok).toBe(false);
+    expect(validateWebhookUrl('https://hooks.example.com/alerts').ok).toBe(true);
+
+    expect(parseDelimitedRow('a, "Smith, John", b')).toEqual(['a', 'Smith, John', 'b']);
+    expect(parseDelimitedRow('1, "Quoted ""val""", 2')).toEqual(['1', 'Quoted "val"', '2']);
+
+    const collectorSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/smdr/collector.ts'), 'utf8');
+    expect(collectorSrc).toContain("if (process.platform === 'win32' && fs.existsSync(rotated)) fs.unlinkSync(rotated);");
+    expect(collectorSrc).toContain('function parseReceivedDate(raw: string | null | undefined): Date');
+    expect((collectorSrc.match(/parseReceivedDate\(/g) ?? []).length).toBeGreaterThanOrEqual(3);
+
+    const authGateSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AuthGate.tsx'), 'utf8');
+    expect(authGateSrc).toContain('const mountedRef = useRef(true);');
+    expect((authGateSrc.match(/if \(!mountedRef\.current\) return;/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(authGateSrc).toMatch(/if \(mountedRef\.current\) \{\s*setSubmitting\(false\);\s*\}/);
+
+    const loginFormSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/login/LoginForm.tsx'), 'utf8');
+    expect((loginFormSrc.match(/disabled=\{isBusy\}/g) ?? []).length).toBeGreaterThanOrEqual(3);
   });
 });
 

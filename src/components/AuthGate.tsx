@@ -241,6 +241,7 @@ export function AuthGate({
   const usernameInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const errorResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reducedMotion = useReducedMotion();
@@ -276,7 +277,9 @@ export function AuthGate({
   }, [offHook]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (errorResetTimerRef.current) clearTimeout(errorResetTimerRef.current);
     };
   }, []);
@@ -377,6 +380,7 @@ export function AuthGate({
         );
         const screenRect = measureScreenRect(touchscreenRef.current);
         setAuthToken(res.token);
+        if (!mountedRef.current) return;
         setAuthPhase('success');
         audio.playAuthSuccess();
         onAuthenticated(res.user, res.enterpriseName ?? entName, screenRect);
@@ -388,12 +392,14 @@ export function AuthGate({
         saveRememberedUsername(username, rememberMe);
         const screenRect = measureScreenRect(touchscreenRef.current);
         setAuthToken(res.token);
+        if (!mountedRef.current) return;
         setAuthPhase('success');
         audio.playAuthSuccess();
         onAuthenticated(res.user, undefined, screenRect);
       }
     } catch (err) {
       submittingRef.current = false;
+      if (!mountedRef.current) return;
       if (isNetworkFailure(err)) {
         triggerError('Unable to connect to the server. Please try again.', true);
       } else {
@@ -403,7 +409,9 @@ export function AuthGate({
       }
     } finally {
       submittingRef.current = false;
-      setSubmitting(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   }, [
     authPhase,

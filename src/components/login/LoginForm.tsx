@@ -445,9 +445,10 @@ export function LoginForm({
               />
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={onToggleShowPassword}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute z-10 right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
+                className="absolute z-10 right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {showPassword ? (
                   <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -497,11 +498,12 @@ export function LoginForm({
                 />
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={onToggleShowConfirmPassword}
                   aria-label={
                     showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
                   }
-                  className="absolute z-10 right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
+                  className="absolute z-10 right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {showConfirmPassword ? (
                     <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -585,8 +587,9 @@ export function LoginForm({
               {connectionFailed && (
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={onRetry}
-                  className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <RefreshCw className="w-3 h-3" aria-hidden="true" />
                   <span>Retry</span>

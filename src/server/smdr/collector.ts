@@ -40,13 +40,26 @@ export function appendToDiskSpool(
   if (st && st.isFile() && st.size > 0 && st.size + entryBytes > maxBytes) {
     const rotated = `${safeFile}.1`;
     try {
-      if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
+      if (process.platform === 'win32' && fs.existsSync(rotated)) fs.unlinkSync(rotated);
       fs.renameSync(safeFile, rotated);
     } catch {
       // Fallback: continue appending if rotation fails under contention
     }
   }
   fs.appendFileSync(safeFile, entry, 'utf8');
+}
+
+function parseReceivedDate(raw: string | null | undefined): Date {
+  if (!raw || !raw.trim()) return new Date();
+  const trimmed = raw.trim();
+  const withT = trimmed.includes(' ') ? trimmed.replace(' ', 'T') : trimmed;
+  const iso = /(Z|[+-]\d{2}:?\d{2})$/i.test(withT)
+    ? withT
+    : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(withT)
+      ? `${withT}Z`
+      : withT;
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
 function quarantineRawRecord(params: {
@@ -343,8 +356,7 @@ export function replayPendingRawRecordById(rawRecordId: number): {
     return { status: 'skipped', logicalCallId: null };
   }
 
-  const receivedDate = row.received_at ? new Date(row.received_at) : new Date();
-  const validReceived = Number.isNaN(receivedDate.getTime()) ? new Date() : receivedDate;
+  const validReceived = parseReceivedDate(row.received_at);
   const receivedIso = validReceived.toISOString();
   const tz = getControllerTimeZone(row.pbx_id);
   const parsed = parseSmdrRecord(row.raw_text, row.parser_profile, validReceived, tz);
@@ -643,8 +655,7 @@ export function reprocessQuarantinedRecords(
     if (!errRow) continue;
     const profileToUse = overrideProfileCode || errRow.parser_profile;
     const tz = getControllerTimeZone(errRow.pbx_id);
-    const receivedDate = errRow.received_at ? new Date(errRow.received_at) : new Date();
-    const validReceived = Number.isNaN(receivedDate.getTime()) ? new Date() : receivedDate;
+    const validReceived = parseReceivedDate(errRow.received_at);
     const parsed = parseSmdrRecord(errRow.raw_text, profileToUse, validReceived, tz);
     if (parsed.ok) {
       db.prepare("UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ? WHERE id = ?").run(

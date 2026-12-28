@@ -55,7 +55,8 @@ export function parseDelimitedRow(line: string, delimiter: ',' | '\t' = ','): st
       continue;
     }
 
-    if (ch === '"' && field.length === 0) {
+    if (ch === '"' && field.trim().length === 0) {
+      field = '';
       inQuotes = true;
     } else if (ch === delimiter) {
       fields.push(field.trim());

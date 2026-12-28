@@ -254,7 +254,7 @@ export function validateWebhookUrl(
   if (proto === 'http:' && !options?.allowHttp) {
     return { ok: false, error: 'HTTP webhook URLs are blocked by default. Use HTTPS or enable "Allow internal HTTP".' };
   }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   let normalizedV4 = host.startsWith('::ffff:') ? host.slice(7) : host;
   const mappedHex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalizedV4);
   if (mappedHex && host.startsWith('::ffff:')) {

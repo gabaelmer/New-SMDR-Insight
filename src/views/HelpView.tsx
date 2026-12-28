@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
+import { isNavModuleAllowedForRole } from '../lib/navigation.ts';
 import type { UserRole } from '../types/smdr.ts';
 
 export type HelpTargetModule =
@@ -483,9 +484,6 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
   const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
   const [guidelineSearch, setGuidelineSearch] = useState('');
 
-  const canAccessAdminAudit =
-    userRole === 'Super Administrator' || userRole === 'System Administrator' || userRole === 'Auditor';
-
   const normalizedQuery = search.trim().toLowerCase();
 
   const matchingSections = useMemo(() => {
@@ -543,8 +541,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
   const optionalGuidelineCount = MIVB_SMDR_GOLDEN_RULES.filter((r) => r.requiredVal === '').length;
 
   function canOpenModule(tab: HelpTargetModule): boolean {
-    if (tab === 'admin' || tab === 'audit') return canAccessAdminAudit;
-    return true;
+    return isNavModuleAllowedForRole(tab, userRole);
   }
 
   return (
@@ -821,7 +818,9 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                             </button>
                           ) : (
                             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Restricted to System Admin / Auditor
+                              {mod.tab === 'inspector'
+                                ? 'Restricted to Admin / Billing / Auditor'
+                                : 'Restricted to System Admin / Auditor'}
                             </span>
                           )}
                         </div>
@@ -846,14 +845,16 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       Supports Auto-Detect across all 8 fixed-width MiVoice Business layouts, including records trimmed of trailing spaces during TCP transmission or text file export.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('inspector')}
-                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
-                  >
-                    <span>Open SMDR Inspector</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                  {canOpenModule('inspector') && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('inspector')}
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                    >
+                      <span>Open SMDR Inspector</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 <div
@@ -1240,7 +1241,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     Permissions are enforced server-side on every API route. Your signed-in role is <span className="font-semibold text-slate-900 dark:text-slate-100">{userRole}</span>.
                   </p>
                 </div>
-                {canAccessAdminAudit && (
+                {canOpenModule('admin') && (
                   <button
                     type="button"
                     onClick={() => onNavigate('admin')}
@@ -1321,7 +1322,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       07. Audit Trails, Backups &amp; System Health
                     </h2>
                   </div>
-                  {canAccessAdminAudit && (
+                  {(canOpenModule('audit') || canOpenModule('admin')) && (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"

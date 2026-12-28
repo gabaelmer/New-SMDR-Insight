@@ -29,6 +29,14 @@ export function ChangePasswordModal({
   const [successMsg, setSuccessMsg] = useState('');
   const [envNotice, setEnvNotice] = useState('');
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -93,6 +101,7 @@ export function ChangePasswordModal({
         body: JSON.stringify({ currentPassword, newPassword }),
       });
       setAuthToken(res.token);
+      if (!mountedRef.current) return;
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -102,9 +111,11 @@ export function ChangePasswordModal({
       }
       onPasswordChanged?.(res.user, res.envPasscodeNotice);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update password');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to update password');
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 

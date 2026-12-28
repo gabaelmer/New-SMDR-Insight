@@ -775,7 +775,19 @@ export async function processDueReportSchedules(options?: {
         return;
       }
 
-      // Final attempt crashed: finalize failure and advance matching schedule cadence
+      // Final attempt crashed: finalize failure. Only advance next_run_at for scheduled runs, never manual ones.
+      if (stale.idempotency_key.startsWith('manual:')) {
+        db.prepare(
+          `UPDATE report_schedules
+           SET last_run_at = COALESCE(last_run_at, ?),
+               last_run_status = 'failed',
+               delivery_status = 'failed',
+               last_error = COALESCE(last_error, ?)
+           WHERE id = ?`
+        ).run(nowIso, errMsg, stale.schedule_id);
+        return;
+      }
+
       let parsedFreq: ParsedFrequency;
       try {
         parsedFreq = parseScheduleFrequency(stale.frequency);

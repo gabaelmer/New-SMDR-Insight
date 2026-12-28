@@ -162,7 +162,7 @@ export function DeliverySettingsPanel({
     }
   }, [canView]);
 
-  const loadDeliveries = useCallback(async () => {
+  const loadDeliveries = useCallback(async (options?: { preserveError?: boolean }) => {
     if (!canView) return;
     const seq = ++deliveriesSeqRef.current;
     setLoading(true);
@@ -182,7 +182,9 @@ export function DeliverySettingsPanel({
       if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Unable to load delivery history.';
       setHistoryError(msg);
-      setErrorMsg(msg);
+      if (!options?.preserveError) {
+        setErrorMsg(msg);
+      }
     } finally {
       if (mountedRef.current && seq === deliveriesSeqRef.current) {
         setLoading(false);
@@ -291,7 +293,7 @@ export function DeliverySettingsPanel({
         setErrorMsg(res.message);
       }
       if (showHistory) {
-        await loadDeliveries();
+        await loadDeliveries({ preserveError: !res.ok });
       } else {
         await loadSettings({ summaryOnly: true });
       }
@@ -299,7 +301,7 @@ export function DeliverySettingsPanel({
       if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : `Test ${channel} failed.`);
       if (showHistory) {
-        await loadDeliveries();
+        await loadDeliveries({ preserveError: true });
       } else {
         await loadSettings({ summaryOnly: true });
       }
@@ -811,7 +813,7 @@ export function DeliverySettingsPanel({
             </select>
             <button
               type="button"
-              onClick={loadDeliveries}
+              onClick={() => void loadDeliveries()}
               disabled={loading}
               aria-label="Refresh delivery history"
               className="glass-btn-secondary p-2 rounded-[10px] disabled:opacity-50"

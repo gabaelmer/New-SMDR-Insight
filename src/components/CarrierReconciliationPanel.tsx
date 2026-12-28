@@ -1053,9 +1053,9 @@ export function CarrierReconciliationPanel({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={offset === 0}
+                    disabled={loadingDetail || offset === 0}
                     onClick={() => setOffset((p) => Math.max(0, p - PAGE_SIZE))}
-                    className="glass-btn-secondary px-3 py-1.5 min-h-[36px] sm:min-h-0 rounded-[10px] disabled:opacity-50"
+                    className="glass-btn-secondary px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-[10px] disabled:opacity-50"
                   >
                     Previous
                   </button>
@@ -1064,9 +1064,9 @@ export function CarrierReconciliationPanel({
                   </span>
                   <button
                     type="button"
-                    disabled={offset + PAGE_SIZE >= detail.totalItems}
+                    disabled={loadingDetail || offset + PAGE_SIZE >= detail.totalItems}
                     onClick={() => setOffset((p) => p + PAGE_SIZE)}
-                    className="glass-btn-secondary px-3 py-1.5 min-h-[36px] sm:min-h-0 rounded-[10px] disabled:opacity-50"
+                    className="glass-btn-secondary px-3 py-1.5 min-h-[40px] md:min-h-0 rounded-[10px] disabled:opacity-50"
                   >
                     Next
                   </button>

@@ -39,6 +39,14 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const lastItemKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!item) {
@@ -126,14 +134,17 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (!mountedRef.current) return;
       onSuccess(
         `Added extension ${res.extensionNumber} (${item.pbxName}) to ${res.employeeName}${res.createdEmployee ? ' (new employee created)' : ''} and resolved ${res.resolvedCallCount} call(s).`
       );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to add/assign extension.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to add/assign extension.');
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 
@@ -386,6 +397,14 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const lastItemKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!item) {
@@ -453,14 +472,17 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (!mountedRef.current) return;
       onSuccess(
         `Tagged trunk ${item.trunkIdentifier} (${item.pbxName}) to organization${res.createdTrunkGroup ? ' (new trunk group created)' : ''} and synced ${res.syncedCalls} open call(s).`
       );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to tag trunk.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to tag trunk.');
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 
@@ -648,6 +670,14 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const lastItemKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!item) {
@@ -726,14 +756,17 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (!mountedRef.current) return;
       onSuccess(
         `Tagged account code ${item.accountCode}${res.createdCostCenter ? ' (new cost center created)' : ''} and synced ${res.syncedCalls} open call(s).`
       );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to tag account code.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to tag account code.');
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 

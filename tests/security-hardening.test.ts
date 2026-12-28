@@ -33,6 +33,7 @@ import {
 import { hasLockedReferencesForEntity } from '../src/server/periodLocks.ts';
 import { ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
+import { processDueReportSchedules } from '../src/server/reportScheduler.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
@@ -5420,6 +5421,72 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/CallRecordsView.tsx'), 'utf8');
     expect((callsSrc.match(/disabled=\{loading \|\| invalidDateRange \|\|/g) ?? []).length).toBeGreaterThanOrEqual(10);
     expect((callsSrc.match(/min-w-\[40px\] min-h-\[40px\] md:min-w-0 md:min-h-0/g) ?? []).length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('keeps next_run_at intact for stale manual report runs and enforces Pass 39 UI safety guards', async () => {
+    const futureNextRun = '2099-01-15T06:00:00.000Z';
+    const schedId = Number(
+      db
+        .prepare(
+          `INSERT INTO report_schedules (
+             name, report_type, frequency, format, recipients, timezone, enabled, next_run_at
+           ) VALUES ('Pass39 Manual Guard', 'department_summary', 'daily 06:00', 'csv', 'ops@example.com', 'Asia/Manila', 1, ?)`
+        )
+        .run(futureNextRun).lastInsertRowid
+    );
+    const runId = Number(
+      db
+        .prepare(
+          `INSERT INTO report_schedule_runs (
+             schedule_id, idempotency_key, scheduled_for_utc, started_at, status, attempt_count, delivery_status
+           ) VALUES (?, 'manual:1700000000000:deadbeef', '2026-12-20T05:00:00.000Z', '2026-12-20T05:00:00.000Z', 'running', 3, 'pending')`
+        )
+        .run(schedId).lastInsertRowid
+    );
+
+    await processDueReportSchedules({
+      now: new Date('2026-12-20T06:00:00.000Z'),
+      staleLockMs: 5 * 60_000,
+      maxAttempts: 3,
+    });
+
+    const runRow = db
+      .prepare('SELECT status FROM report_schedule_runs WHERE id = ?')
+      .get(runId) as { status: string };
+    const schedRow = db
+      .prepare('SELECT next_run_at, last_run_status FROM report_schedules WHERE id = ?')
+      .get(schedId) as { next_run_at: string; last_run_status: string };
+
+    expect(runRow.status).toBe('failed');
+    expect(schedRow.last_run_status).toBe('failed');
+    expect(schedRow.next_run_at).toBe(futureNextRun);
+
+    const modalsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/UnknownTaggingModals.tsx'), 'utf8');
+    expect((modalsSrc.match(/if \(!mountedRef\.current\) return;/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect((modalsSrc.match(/if \(mountedRef\.current\) setSaving\(false\);/g) ?? []).length).toBeGreaterThanOrEqual(3);
+
+    const pwModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ChangePasswordModal.tsx'), 'utf8');
+    expect(pwModalSrc).toContain('if (!mountedRef.current) return;');
+    expect(pwModalSrc).toContain('if (mountedRef.current) setSaving(false);');
+
+    const deliverySrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DeliverySettingsPanel.tsx'), 'utf8');
+    expect(deliverySrc).toContain('if (!options?.preserveError)');
+    expect(deliverySrc).toContain('await loadDeliveries({ preserveError: !res.ok });');
+    expect(deliverySrc).toContain('await loadDeliveries({ preserveError: true });');
+
+    const helpSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/HelpView.tsx'), 'utf8');
+    expect(helpSrc).toContain('return isNavModuleAllowedForRole(tab, userRole);');
+    expect(helpSrc).toContain("{canOpenModule('inspector') && (");
+
+    const auditSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AuditLogsView.tsx'), 'utf8');
+    expect(auditSrc).toContain('disabled={loading || invalidDateRange || page <= 1}');
+    expect(auditSrc).toContain('disabled={loading || invalidDateRange || page >= totalPages}');
+    expect((auditSrc.match(/min-w-\[40px\] min-h-\[40px\] md:min-w-\[28px\] md:min-h-\[28px\]/g) ?? []).length).toBe(2);
+
+    const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
+    expect(reconSrc).toContain('disabled={loadingDetail || offset === 0}');
+    expect(reconSrc).toContain('disabled={loadingDetail || offset + PAGE_SIZE >= detail.totalItems}');
+    expect((reconSrc.match(/min-h-\[40px\] md:min-h-0/g) ?? []).length).toBe(2);
   });
 });
 

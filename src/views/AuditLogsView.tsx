@@ -550,18 +550,18 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={loading || page <= 1}
+              disabled={loading || invalidDateRange || page <= 1}
               onClick={() => loadAuditLogs(page - 1)}
-              className="glass-btn-secondary min-w-[28px] min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
+              className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-[28px] md:min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
               aria-label="Previous audit page"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
-              disabled={loading || page >= totalPages}
+              disabled={loading || invalidDateRange || page >= totalPages}
               onClick={() => loadAuditLogs(page + 1)}
-              className="glass-btn-secondary min-w-[28px] min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
+              className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-[28px] md:min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
               aria-label="Next audit page"
             >
               <ChevronRight className="w-3.5 h-3.5" />

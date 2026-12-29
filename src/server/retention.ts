@@ -4,6 +4,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { logAudit } from './auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db } from './db.ts';
+import { deriveCallLocalBusinessDate } from './periodLocks.ts';
 
 export interface DataRetentionPolicy {
   enabled: boolean;
@@ -235,81 +236,79 @@ interface EligibleRetentionIds {
   backupsToPrune: string[];
 }
 
+function getEffectiveLocalDate(pbxId: number, startedAt: string, storedLocalDate: string | null): string {
+  return deriveCallLocalBusinessDate(pbxId, startedAt, storedLocalDate?.trim() || null);
+}
+
+function isDateInPeriods(localDate: string, periods: Array<{ start_date: string; end_date: string }>): boolean {
+  for (const period of periods) {
+    if (localDate >= period.start_date && localDate <= period.end_date) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): EligibleRetentionIds {
   let logicalCallIds: number[] = [];
   let callChargeCount = 0;
   let skippedOpenPeriodCalls = 0;
   let protectedUnperiodizedCalls = 0;
 
+  const openPeriods =
+    policy.callRecordsDays > 0 || policy.rawRecordsDays > 0
+      ? (db
+          .prepare("SELECT id, start_date, end_date FROM billing_periods WHERE status = 'open'")
+          .all() as Array<{ id: number; start_date: string; end_date: string }>)
+      : [];
+  const openPeriodIds = new Set(openPeriods.map((p) => p.id));
+
   if (policy.callRecordsDays > 0) {
     const cutoff = cutoffSqlTimestamp(policy.callRecordsDays, now);
     // Positive closed-period eligibility: call MUST belong to a closed/locked billing period
-    // and MUST NOT belong to or overlap any open billing period.
-    logicalCallIds = (
-      db
-        .prepare(
-          `SELECT lc.id
-           FROM logical_calls lc
-           WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?
-             AND EXISTS (
-               SELECT 1 FROM billing_periods bp
-               WHERE bp.id = lc.billing_period_id
-                 AND bp.status IN ('closed', 'locked')
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM billing_periods bp_open
-               WHERE bp_open.status = 'open'
-                 AND (
-                   bp_open.id = lc.billing_period_id
-                   OR (
-                     COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_open.start_date
-                     AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_open.end_date
-                   )
-                 )
-             )`
-        )
-        .all(cutoff) as Array<{ id: number }>
-    ).map((r) => r.id);
+    // and MUST NOT belong to or overlap any open billing period in the controller's local timezone.
+    const agedCallStmt = db.prepare(
+      `SELECT lc.id,
+              lc.pbx_id,
+              lc.started_at,
+              lc.local_business_date,
+              lc.billing_period_id,
+              bp.status as period_status
+       FROM logical_calls lc
+       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+       WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?`
+    );
+
+    for (const row of agedCallStmt.iterate(cutoff) as IterableIterator<{
+      id: number;
+      pbx_id: number;
+      started_at: string;
+      local_business_date: string | null;
+      billing_period_id: number | null;
+      period_status: string | null;
+    }>) {
+      const linkedOpen = row.billing_period_id !== null && openPeriodIds.has(row.billing_period_id);
+      const overlapsOpenByDate =
+        !linkedOpen &&
+        openPeriods.length > 0 &&
+        isDateInPeriods(getEffectiveLocalDate(row.pbx_id, row.started_at, row.local_business_date), openPeriods);
+
+      if (linkedOpen || overlapsOpenByDate) {
+        skippedOpenPeriodCalls++;
+        continue;
+      }
+
+      if (row.billing_period_id === null) {
+        protectedUnperiodizedCalls++;
+        continue;
+      }
+
+      if (row.period_status === 'closed' || row.period_status === 'locked') {
+        logicalCallIds.push(row.id);
+      }
+    }
 
     callChargeCount = countByForeignColumn('call_charges', 'logical_call_id', logicalCallIds);
-
-    skippedOpenPeriodCalls = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as c
-           FROM logical_calls lc
-           WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?
-             AND EXISTS (
-               SELECT 1 FROM billing_periods bp
-               WHERE bp.status = 'open'
-                 AND (
-                   bp.id = lc.billing_period_id
-                   OR (
-                     COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp.start_date
-                     AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp.end_date
-                   )
-                 )
-             )`
-        )
-        .get(cutoff) as { c: number }
-    ).c;
-
-    protectedUnperiodizedCalls = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as c
-           FROM logical_calls lc
-           WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?
-             AND lc.billing_period_id IS NULL
-             AND NOT EXISTS (
-               SELECT 1 FROM billing_periods bp
-               WHERE bp.status = 'open'
-                 AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp.start_date
-                 AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp.end_date
-             )`
-        )
-        .get(cutoff) as { c: number }
-    ).c;
   }
 
   const eligibleCallIdSet = new Set(logicalCallIds);
@@ -354,14 +353,11 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
         .prepare(
           `SELECT cl.raw_record_id,
                   cl.logical_call_id,
+                  lc.pbx_id,
+                  lc.started_at,
+                  lc.local_business_date,
                   lc.billing_period_id,
-                  bp.status as period_status,
-                  EXISTS (
-                    SELECT 1 FROM billing_periods bp_open
-                    WHERE bp_open.status = 'open'
-                      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_open.start_date
-                      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_open.end_date
-                  ) as overlaps_open
+                  bp.status as period_status
            FROM call_legs cl
            LEFT JOIN logical_calls lc ON lc.id = cl.logical_call_id
            LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -370,13 +366,28 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
         .all(...chunk) as Array<{
         raw_record_id: number;
         logical_call_id: number | null;
+        pbx_id: number | null;
+        started_at: string | null;
+        local_business_date: string | null;
         billing_period_id: number | null;
         period_status: string | null;
-        overlaps_open: number;
       }>;
       for (const leg of legRows) {
+        const overlapsOpen =
+          leg.logical_call_id !== null &&
+          leg.pbx_id !== null &&
+          leg.started_at !== null &&
+          openPeriods.length > 0 &&
+          isDateInPeriods(getEffectiveLocalDate(leg.pbx_id, leg.started_at, leg.local_business_date), openPeriods)
+            ? 1
+            : 0;
         const list = legsByRawId.get(leg.raw_record_id) ?? [];
-        list.push(leg);
+        list.push({
+          logical_call_id: leg.logical_call_id,
+          billing_period_id: leg.billing_period_id,
+          period_status: leg.period_status,
+          overlaps_open: overlapsOpen,
+        });
         legsByRawId.set(leg.raw_record_id, list);
       }
     }

@@ -1962,7 +1962,7 @@ export function AccountingTariffsView({
                           <button
                             type="button"
                             disabled={lockingPeriod}
-                            onClick={() => handleLockPeriod(currentPeriod.id)}
+                            onClick={() => void handleLockPeriod(currentPeriod.id)}
                             className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                           >
                             {lockingPeriod ? 'Locking...' : 'Lock period'}

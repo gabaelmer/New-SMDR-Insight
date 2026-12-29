@@ -35,6 +35,7 @@ import { assignExtensionToEmployee, ExtensionAssignmentConflictError, unassignEx
 import { parseCsvTable, runCarrierReconciliation } from '../src/server/reconciliation.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { processDueReportSchedules } from '../src/server/reportScheduler.ts';
+import { previewDataRetention } from '../src/server/retention.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
@@ -5924,6 +5925,126 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
 
     const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
     expect(reconSrc).toContain('onClick={() => void handleExportCsv()}');
+  });
+
+  it('protects UTC-boundary legacy NULL/blank local_business_date rows during retention preview and resets closed AudioContext (Pass 46)', () => {
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, timezone)
+           VALUES (?, ?, '10.99.0.4', 1752, ?, 0, 'Asia/Manila')`
+        )
+        .run(siteRow.id, `Pass46 PBX ${suffix}`, `P46-${suffix.slice(-8)}`).lastInsertRowid
+    );
+    const closedPeriodId = Number(
+      db
+        .prepare(
+          "INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by) VALUES (?, '2026-11-01', '2026-11-30', 'closed', '2026-12-01 00:00:00', 'test')"
+        )
+        .run(`2026-11-P46-${suffix}`).lastInsertRowid
+    );
+    const openPeriodId = Number(
+      db
+        .prepare(
+          "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, '2026-12-01', '2026-12-31', 'open')"
+        )
+        .run(`2026-12-P46-${suffix}`).lastInsertRowid
+    );
+
+    const evalNow = Date.parse('2027-02-01T00:00:00Z');
+    const beforeBoth = previewDataRetention(
+      { callRecordsDays: 30, rawRecordsDays: 30, eventsAndAlertsDays: 0, auditLogsDays: 0, backupRetentionCount: 0 },
+      evalNow
+    );
+    const beforeRawOnly = previewDataRetention(
+      { callRecordsDays: 0, rawRecordsDays: 30, eventsAndAlertsDays: 0, auditLogsDays: 0, backupRetentionCount: 0 },
+      evalNow
+    );
+
+    const rawAId = Number(
+      db
+        .prepare(
+          `INSERT INTO raw_smdr_records (
+             pbx_id, source_type, source_checksum, raw_text, record_length, detected_profile, received_at, parse_status, correlation_status
+           ) VALUES (?, 'import', ?, 'P46-RAW-LINE', 12, 'standard_90', '2026-11-30 17:31:00', 'parsed', 'correlated')`
+        )
+        .run(pbxId, `p46-raw-${suffix}`).lastInsertRowid
+    );
+    // 2026-11-30T17:30:00Z is 2026-12-01 01:30:00 in Asia/Manila (+08:00), overlapping open period 2026-12
+    const callAId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, billing_period_id, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2026-11-30T17:30:00Z', '2026-11-30T17:31:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', ?, '4601', '982441111', NULL)`
+        )
+        .run(`p46-call-a-${suffix}`, pbxId, siteRow.id, closedPeriodId).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO call_legs (
+         raw_record_id, logical_call_id, pbx_id, parser_profile, started_at, calling_party, called_party, completion_status, parsed_fields_json
+       ) VALUES (?, ?, ?, 'standard_90', '2026-11-30T17:30:00Z', '4601', '982441111', 'A', '{}')`
+    ).run(rawAId, callAId, pbxId);
+
+    // Unperiodized legacy call with blank string local_business_date crossing into open 2026-12
+    const callBId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, billing_period_id, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2026-11-30T17:45:00Z', '2026-11-30T17:46:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', NULL, '4602', '982442222', '')`
+        )
+        .run(`p46-call-b-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+
+    // Truly closed call strictly inside 2026-11
+    const callCId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, billing_period_id, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2026-11-15T10:00:00Z', '2026-11-15T10:01:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', ?, '4603', '982443333', '2026-11-15')`
+        )
+        .run(`p46-call-c-${suffix}`, pbxId, siteRow.id, closedPeriodId).lastInsertRowid
+    );
+
+    try {
+      const afterBoth = previewDataRetention(
+        { callRecordsDays: 30, rawRecordsDays: 30, eventsAndAlertsDays: 0, auditLogsDays: 0, backupRetentionCount: 0 },
+        evalNow
+      );
+      expect(afterBoth.counts.callRecords - beforeBoth.counts.callRecords).toBe(1);
+      expect(afterBoth.counts.skippedOpenPeriodCalls - beforeBoth.counts.skippedOpenPeriodCalls).toBe(2);
+      expect(afterBoth.counts.protectedUnperiodizedCalls - beforeBoth.counts.protectedUnperiodizedCalls).toBe(0);
+      expect(afterBoth.counts.protectedOpenOrUnperiodizedRaw - beforeBoth.counts.protectedOpenOrUnperiodizedRaw).toBe(1);
+      expect(afterBoth.counts.rawRecords - beforeBoth.counts.rawRecords).toBe(0);
+
+      const afterRawOnly = previewDataRetention(
+        { callRecordsDays: 0, rawRecordsDays: 30, eventsAndAlertsDays: 0, auditLogsDays: 0, backupRetentionCount: 0 },
+        evalNow
+      );
+      expect(afterRawOnly.counts.protectedOpenOrUnperiodizedRaw - beforeRawOnly.counts.protectedOpenOrUnperiodizedRaw).toBe(1);
+      expect(afterRawOnly.counts.rawRecords - beforeRawOnly.counts.rawRecords).toBe(0);
+    } finally {
+      db.prepare('DELETE FROM call_legs WHERE raw_record_id = ?').run(rawAId);
+      db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(rawAId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?, ?)').run(callAId, callBId, callCId);
+      db.prepare('DELETE FROM billing_periods WHERE id IN (?, ?)').run(closedPeriodId, openPeriodId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+
+    const audioSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/phoneAudio.ts'), 'utf8');
+    expect(audioSrc).toContain("if (this.ctx && this.ctx.state === 'closed') {");
+    const accountingSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(accountingSrc).toContain('onClick={() => void handleLockPeriod(currentPeriod.id)}');
   });
 });
 

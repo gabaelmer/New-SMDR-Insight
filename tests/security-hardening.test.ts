@@ -38,8 +38,9 @@ import { parseCsvTable, runCarrierReconciliation } from '../src/server/reconcili
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { processDueReportSchedules } from '../src/server/reportScheduler.ts';
 import { previewDataRetention } from '../src/server/retention.ts';
-import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
+import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt, resolveExistingContainedFile } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
+import { classifyCallLeg } from '../src/server/smdr/classifier.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
 import { appendToDiskSpool, smdrCollector } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
@@ -6189,6 +6190,59 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(panelSrc).toContain("onClick={() => void handleTest('webhook')}");
     expect(panelSrc).toContain('onClick={() => void handleRetry(row.id)}');
     expect(panelSrc).toMatch(/aria-label="Test email recipient"\s*disabled=\{saving \|\| testingChannel !== null\}/);
+  });
+
+  it('contains download paths via realpathSync, trims internal extensions, and voids schedule click handlers (Pass 48)', () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const validFile = path.join(REPORTS_DIR, `valid-${suffix}.csv`);
+    const outsideFile = path.join(testDataDir, `outside-${suffix}.csv`);
+    const symlinkFile = path.join(REPORTS_DIR, `link-${suffix}.csv`);
+    const subDir = path.join(REPORTS_DIR, `dir-${suffix}`);
+    fs.mkdirSync(REPORTS_DIR, { recursive: true });
+    fs.writeFileSync(validFile, 'a,b\n1,2\n', 'utf8');
+    fs.writeFileSync(outsideFile, 'secret', 'utf8');
+    fs.symlinkSync(outsideFile, symlinkFile);
+    fs.mkdirSync(subDir, { recursive: true });
+
+    try {
+      expect(resolveExistingContainedFile(REPORTS_DIR, `valid-${suffix}.csv`)).toBe(fs.realpathSync(validFile));
+      expect(resolveExistingContainedFile(REPORTS_DIR, `../outside-${suffix}.csv`)).toBeNull();
+      expect(resolveExistingContainedFile(REPORTS_DIR, `link-${suffix}.csv`)).toBeNull();
+      expect(resolveExistingContainedFile(REPORTS_DIR, `dir-${suffix}`)).toBeNull();
+      expect(resolveExistingContainedFile(REPORTS_DIR, '..')).toBeNull();
+    } finally {
+      fs.rmSync(symlinkFile, { force: true });
+      fs.rmSync(validFile, { force: true });
+      fs.rmSync(outsideFile, { force: true });
+      fs.rmSync(subDir, { recursive: true, force: true });
+    }
+
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    expect(routesSrc).toContain('resolveExistingContainedFile(REPORTS_DIR, cleanName)');
+    expect(routesSrc).toContain('resolveExistingContainedFile(BACKUPS_DIR, cleanName)');
+    expect(routesSrc).toContain('resolveExistingContainedFile(ARCHIVES_DIR, cleanName)');
+
+    const cls = classifyCallLeg({
+      callingParty: ' 2001 ',
+      calledParty: ' 2002 ',
+      dialedDigits: null,
+      ani: null,
+      completionStatus: 'A',
+      durationSec: 45,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: [],
+    });
+    expect(cls.direction).toBe('INTERNAL');
+    expect(cls.destinationType).toBe('PRIVATE_NETWORK');
+
+    const reportsViewSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
+    expect(reportsViewSrc).toContain('onClick={() => void handleVerifyScheduleFilters(s, false)}');
+    expect(reportsViewSrc).toContain('onClick={() => void handleVerifyScheduleFilters(s, true)}');
+    expect(reportsViewSrc).toContain('onClick={() => void handleLoadScheduleRuns(s)}');
+    expect(reportsViewSrc).toContain('onClick={() => void handleRunScheduleNow(s)}');
+    expect(reportsViewSrc).toContain('onClick={() => void handleToggleSchedule(s)}');
   });
 });
 

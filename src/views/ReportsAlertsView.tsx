@@ -3150,7 +3150,7 @@ export function ReportsAlertsView({
                                     <button
                                       type="button"
                                       disabled={updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules}
-                                      onClick={() => handleVerifyScheduleFilters(s, false)}
+                                      onClick={() => void handleVerifyScheduleFilters(s, false)}
                                       className="font-medium underline hover:opacity-80 disabled:opacity-50"
                                     >
                                       Confirm current
@@ -3158,7 +3158,7 @@ export function ReportsAlertsView({
                                     <button
                                       type="button"
                                       disabled={updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules}
-                                      onClick={() => handleVerifyScheduleFilters(s, true)}
+                                      onClick={() => void handleVerifyScheduleFilters(s, true)}
                                       className="font-medium underline hover:opacity-80 disabled:opacity-50"
                                     >
                                       Apply active filters
@@ -3210,7 +3210,7 @@ export function ReportsAlertsView({
                               </span>
                               <button
                                 type="button"
-                                onClick={() => handleLoadScheduleRuns(s)}
+                                onClick={() => void handleLoadScheduleRuns(s)}
                                 className="text-[11px] font-medium text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] hover:underline"
                               >
                                 History
@@ -3228,7 +3228,7 @@ export function ReportsAlertsView({
                                 <button
                                   type="button"
                                   disabled={runningScheduleId !== null || runningDueSchedules || updatingScheduleId !== null}
-                                  onClick={() => handleRunScheduleNow(s)}
+                                  onClick={() => void handleRunScheduleNow(s)}
                                   title="Generate and deliver this report now"
                                   aria-label={`Run schedule ${s.name} now`}
                                   className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-1 rounded-[8px] text-[11px] font-medium disabled:opacity-60"
@@ -3241,7 +3241,7 @@ export function ReportsAlertsView({
                                 <button
                                   type="button"
                                   disabled={updatingScheduleId !== null || runningScheduleId !== null || runningDueSchedules}
-                                  onClick={() => handleToggleSchedule(s)}
+                                  onClick={() => void handleToggleSchedule(s)}
                                   className={`font-semibold hover:underline disabled:opacity-50 ${
                                     s.enabled
                                       ? 'text-emerald-700 dark:text-emerald-400'

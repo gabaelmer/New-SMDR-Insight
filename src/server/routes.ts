@@ -155,6 +155,27 @@ export function parsePositiveInt(val: unknown): number | null {
   return null;
 }
 
+export function resolveExistingContainedFile(baseDir: string, fileName: string): string | null {
+  const cleanName = path.basename(String(fileName || ''));
+  if (!cleanName || cleanName === '.' || cleanName === '..') {
+    return null;
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, cleanName);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    return null;
+  }
+  try {
+    if (!fs.existsSync(resolvedTarget)) return null;
+    const realBase = fs.realpathSync(resolvedBase);
+    const realTarget = fs.realpathSync(resolvedTarget);
+    if (!realTarget.startsWith(realBase + path.sep)) return null;
+    return fs.statSync(realTarget).isFile() ? realTarget : null;
+  } catch {
+    return null;
+  }
+}
+
 export function parseNonNegativeInt(val: unknown): number | null {
   if (typeof val === 'number') {
     return Number.isSafeInteger(val) && val >= 0 ? val : null;
@@ -8755,12 +8776,13 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
       return;
     }
   }
-  const safePath = path.resolve(REPORTS_DIR, path.basename(job.file_name));
-  if (!safePath.startsWith(REPORTS_DIR + path.sep) || !fs.existsSync(safePath) || !fs.statSync(safePath).isFile()) {
+  const cleanName = path.basename(job.file_name);
+  const safePath = resolveExistingContainedFile(REPORTS_DIR, cleanName);
+  if (!safePath) {
     res.status(404).json({ error: 'Report file missing' });
     return;
   }
-  res.download(safePath, path.basename(job.file_name));
+  res.download(safePath, cleanName);
 });
 
 // Alerts
@@ -9586,8 +9608,8 @@ apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Admin
     res.status(400).json({ error: 'Only .db backup files can be downloaded' });
     return;
   }
-  const target = path.resolve(BACKUPS_DIR, cleanName);
-  if (!target.startsWith(BACKUPS_DIR + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+  const target = resolveExistingContainedFile(BACKUPS_DIR, cleanName);
+  if (!target) {
     res.status(404).json({ error: 'Backup not found' });
     return;
   }
@@ -9875,8 +9897,8 @@ apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Admi
     res.status(400).json({ error: 'Invalid archive filename' });
     return;
   }
-  const target = path.resolve(ARCHIVES_DIR, cleanName);
-  if (!target.startsWith(ARCHIVES_DIR + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+  const target = resolveExistingContainedFile(ARCHIVES_DIR, cleanName);
+  if (!target) {
     res.status(404).json({ error: 'Archive file not found' });
     return;
   }

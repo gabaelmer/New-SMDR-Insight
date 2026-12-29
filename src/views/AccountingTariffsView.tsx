@@ -678,6 +678,10 @@ export function AccountingTariffsView({
   const [planLocalFree, setPlanLocalFree] = useState(true);
   const [planDefault, setPlanDefault] = useState(false);
   const [savingPlan, setSavingPlan] = useState(false);
+  const [updatingPlanId, setUpdatingPlanId] = useState<number | null>(null);
+  const mountedRef = useRef(true);
+  const loadDataSeqRef = useRef(0);
+  const chargebackSeqRef = useRef(0);
 
   // Billing adjustments & periods form state
   const [newPeriodCode, setNewPeriodCode] = useState(() => getLocalYearMonth());
@@ -839,24 +843,27 @@ export function AccountingTariffsView({
   }
 
   async function loadChargeback(periodId: number | null, signal?: { cancelled: boolean }) {
+    const seq = ++chargebackSeqRef.current;
     try {
       const q = periodId ? `?periodId=${periodId}` : '';
       const res = await apiFetch<ChargebackResponse>(`/api/v1/accounting/chargeback${q}`);
-      if (!signal?.cancelled) {
-        setChargeback(res);
-      }
+      if (!mountedRef.current || signal?.cancelled || seq !== chargebackSeqRef.current) return;
+      setChargeback(res);
     } catch {
       // Leave chargeback silent if transient
     }
   }
 
   async function loadData(preferredPlanId?: number | null) {
+    const seq = ++loadDataSeqRef.current;
     try {
       const [res, orgRes] = await Promise.all([
         apiFetch<TariffData>('/api/v1/tariffs'),
         apiFetch<{ departments: DepartmentOption[] }>('/api/v1/organization').catch(() => ({ departments: [] })),
       ]);
+      if (!mountedRef.current || seq !== loadDataSeqRef.current) return;
       setData(res);
+      setErrorMsg('');
       setDepartments(orgRes.departments ?? []);
       const resolvedPlanId =
         (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId) ? preferredPlanId : null) ??
@@ -875,12 +882,19 @@ export function AccountingTariffsView({
         return defaultPeriod?.id ?? null;
       });
     } catch (err) {
+      if (!mountedRef.current || seq !== loadDataSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load tariff and billing configuration');
     }
   }
 
   useEffect(() => {
-    loadData();
+    mountedRef.current = true;
+    void loadData();
+    return () => {
+      mountedRef.current = false;
+      loadDataSeqRef.current += 1;
+      chargebackSeqRef.current += 1;
+    };
   }, []);
 
   useEffect(() => {
@@ -1106,13 +1120,15 @@ export function AccountingTariffsView({
         method: 'POST',
         body: JSON.stringify({ scope: onlyUnrated ? 'unrated' : 'all_open' }),
       });
+      if (!mountedRef.current) return;
       setNotice(`Controlled re-rating completed: ${res.rerated} open-period call(s) evaluated under active Tariff Plans.`);
       setConfirmRerateOpen(false);
       await loadData();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');
     } finally {
-      setRerating(false);
+      if (mountedRef.current) setRerating(false);
     }
   }
 
@@ -1127,30 +1143,35 @@ export function AccountingTariffsView({
         method: 'POST',
         body: JSON.stringify({ periodCode: newPeriodCode.trim() }),
       });
+      if (!mountedRef.current) return;
       setSelectedPeriodId(res.id);
       setShowOpenMonthForm(false);
       setNotice(`Opened new monthly billing period ${formatPeriodLabel(res.periodCode)}.`);
       await loadData();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to open billing period');
     } finally {
-      setCreatingPeriod(false);
+      if (mountedRef.current) setCreatingPeriod(false);
     }
   }
 
   async function handleLockPeriod(periodId: number) {
     if (lockingPeriod || savingAdjustment || applyingMarkup) return;
+    setNotice('');
     setErrorMsg('');
     setLockingPeriod(true);
     try {
       await apiFetch(`/api/v1/accounting/periods/${periodId}/lock`, { method: 'POST' });
+      if (!mountedRef.current) return;
       setConfirmLockId(null);
       setNotice('Billing period locked. Historical rates and finalized charges are now read-only.');
       await loadData();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
     } finally {
-      setLockingPeriod(false);
+      if (mountedRef.current) setLockingPeriod(false);
     }
   }
 
@@ -1175,15 +1196,16 @@ export function AccountingTariffsView({
           reason: adjReason,
         }),
       });
+      if (!mountedRef.current) return;
       setAdjAmountPhp('');
       setAdjReason('');
       setNotice('Billing adjustment added to period.');
       await loadData();
-      await loadChargeback(currentPeriod.id);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to add adjustment');
     } finally {
-      setSavingAdjustment(false);
+      if (mountedRef.current) setSavingAdjustment(false);
     }
   }
 
@@ -1216,15 +1238,16 @@ export function AccountingTariffsView({
           newMarkupPct: pctNum,
         }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         `Applied ${res.newMarkupPct}% markup to ${CALL_TYPE_LABELS[res.callType] || res.callType}: updated ${res.patternsUpdated} tariff rule(s) and re-rated ${res.rerated} open-period call(s).`
       );
       await loadData();
-      await loadChargeback(currentPeriod.id);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to apply markup');
     } finally {
-      setApplyingMarkup(false);
+      if (mountedRef.current) setApplyingMarkup(false);
     }
   }
 
@@ -1246,6 +1269,7 @@ export function AccountingTariffsView({
           seedDefaultRules: true,
         }),
       });
+      if (!mountedRef.current) return;
       setPlanName('');
       setPlanDesc('');
       setPlanTax('12');
@@ -1255,20 +1279,24 @@ export function AccountingTariffsView({
       setNotice('New carrier-neutral Tariff Plan created with starter NDD, Mobile, IDD, and Local rules.');
       await loadData(res.id);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create tariff plan');
     } finally {
-      setSavingPlan(false);
+      if (mountedRef.current) setSavingPlan(false);
     }
   }
 
   async function handleTogglePlanLocalFree(plan: TariffPlan, nextFree: boolean) {
+    if (updatingPlanId !== null || deletingPlan) return;
     setNotice('');
     setErrorMsg('');
+    setUpdatingPlanId(plan.id);
     try {
       await apiFetch(`/api/v1/tariffs/plans/${plan.id}`, {
         method: 'PUT',
         body: JSON.stringify({ localCallsFree: nextFree }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         nextFree
           ? `"${plan.name}" now includes Local calls free (₱0.00).`
@@ -1276,39 +1304,50 @@ export function AccountingTariffsView({
       );
       await loadData(plan.id);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update local billing policy');
+    } finally {
+      if (mountedRef.current) setUpdatingPlanId(null);
     }
   }
 
   async function handleSetDefaultPlan(planId: number) {
+    if (updatingPlanId !== null || deletingPlan) return;
     setNotice('');
     setErrorMsg('');
+    setUpdatingPlanId(planId);
     try {
       await apiFetch(`/api/v1/tariffs/plans/${planId}`, {
         method: 'PUT',
         body: JSON.stringify({ isDefault: true }),
       });
+      if (!mountedRef.current) return;
       setNotice('Default enterprise Tariff Plan updated.');
       await loadData(planId);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update default tariff plan');
+    } finally {
+      if (mountedRef.current) setUpdatingPlanId(null);
     }
   }
 
   async function handleDeletePlan(plan: TariffPlan) {
-    if (deletingPlan) return;
+    if (deletingPlan || updatingPlanId !== null) return;
     setNotice('');
     setErrorMsg('');
     setDeletingPlan(true);
     try {
       await apiFetch(`/api/v1/tariffs/plans/${plan.id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setNotice(`Deleted Tariff Plan "${plan.name}".`);
       setConfirmDeletePlan(null);
       await loadData(null);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete plan');
     } finally {
-      setDeletingPlan(false);
+      if (mountedRef.current) setDeletingPlan(false);
     }
   }
 
@@ -1351,6 +1390,7 @@ export function AccountingTariffsView({
           }),
         }
       );
+      if (!mountedRef.current) return false;
       setVersionNote('');
       setNotice(
         `${res.versionName} ${res.replaced ? 'updated' : 'saved'}, effective ${versionEffectiveFrom.trim()}. ${res.rerated} open-period call(s) re-rated.`
@@ -1359,10 +1399,11 @@ export function AccountingTariffsView({
       await loadData(selectedPlan.id);
       return true;
     } catch (err) {
+      if (!mountedRef.current) return false;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save tariff version');
       return false;
     } finally {
-      setSavingVersion(false);
+      if (mountedRef.current) setSavingVersion(false);
     }
   }
 
@@ -1389,15 +1430,17 @@ export function AccountingTariffsView({
           subscriberLength: dg,
         }),
       });
+      if (!mountedRef.current) return;
       setNewAreaCode('');
       setNewAreaName('');
       setAreaSearch('');
       setNotice(`Added Philippine area code ${code} (${name}) to database.`);
       await loadData(selectedPlanId);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save area code');
     } finally {
-      setAddingAreaCode(false);
+      if (mountedRef.current) setAddingAreaCode(false);
     }
   }
 
@@ -2575,7 +2618,7 @@ export function AccountingTariffsView({
                       <div className="pt-1">
                         <button
                           type="button"
-                          onClick={handleApplyMarkup}
+                          onClick={() => void handleApplyMarkup()}
                           disabled={
                             periodLocked ||
                             applyingMarkup ||
@@ -2633,17 +2676,19 @@ export function AccountingTariffsView({
                   <div className="glass-seg" role="group" aria-label="Local billing policy">
                     <button
                       type="button"
+                      disabled={updatingPlanId !== null || deletingPlan}
                       aria-pressed={Boolean(selectedPlan.local_calls_free)}
-                      onClick={() => handleTogglePlanLocalFree(selectedPlan, true)}
-                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                      onClick={() => void handleTogglePlanLocalFree(selectedPlan, true)}
+                      className="glass-seg-btn text-slate-700 dark:text-slate-300 disabled:opacity-50"
                     >
                       Local: Free in Plan
                     </button>
                     <button
                       type="button"
+                      disabled={updatingPlanId !== null || deletingPlan}
                       aria-pressed={!selectedPlan.local_calls_free}
-                      onClick={() => handleTogglePlanLocalFree(selectedPlan, false)}
-                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                      onClick={() => void handleTogglePlanLocalFree(selectedPlan, false)}
+                      className="glass-seg-btn text-slate-700 dark:text-slate-300 disabled:opacity-50"
                     >
                       Local: Bill by Rules
                     </button>
@@ -2657,15 +2702,17 @@ export function AccountingTariffsView({
                   <>
                     <button
                       type="button"
-                      onClick={() => handleSetDefaultPlan(selectedPlan.id)}
-                      className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                      disabled={updatingPlanId !== null || deletingPlan}
+                      onClick={() => void handleSetDefaultPlan(selectedPlan.id)}
+                      className="glass-btn-secondary px-2.5 py-1.5 min-h-[40px] md:min-h-0 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                     >
                       Set Default
                     </button>
                     <button
                       type="button"
+                      disabled={updatingPlanId !== null || deletingPlan}
                       onClick={() => setConfirmDeletePlan(selectedPlan)}
-                      className="glass-btn-secondary min-w-[28px] min-h-[28px] inline-flex items-center justify-center p-1.5 text-slate-500 hover:text-red-600 rounded-[11px]"
+                      className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-[28px] md:min-h-[28px] inline-flex items-center justify-center p-1.5 text-slate-500 hover:text-red-600 rounded-[11px] disabled:opacity-50"
                       aria-label={`Delete tariff plan ${selectedPlan.name}`}
                       title="Delete tariff plan"
                     >
@@ -4063,7 +4110,7 @@ export function AccountingTariffsView({
       {showSaveTariffModal && selectedPlan && canManageTariffs && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 overflow-y-auto ui-backdrop-enter"
-          onClick={(e) => {
+          onMouseDown={(e) => {
             if (e.target === e.currentTarget && !savingVersion) setShowSaveTariffModal(false);
           }}
         >

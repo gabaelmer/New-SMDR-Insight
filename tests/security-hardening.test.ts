@@ -30,8 +30,9 @@ import {
   updateNotificationSettings,
   validateWebhookUrl,
 } from '../src/server/notifications.ts';
-import { hasLockedReferencesForEntity } from '../src/server/periodLocks.ts';
-import { ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
+import { hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked } from '../src/server/periodLocks.ts';
+import { assignExtensionToEmployee, ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
+import { parseCsvTable, runCarrierReconciliation } from '../src/server/reconciliation.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
 import { processDueReportSchedules } from '../src/server/reportScheduler.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
@@ -5153,7 +5154,7 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
 
   it('guards remaining create, delete, threshold, test-connectivity, and assignment mutations against double-submit (Pass 30)', () => {
     const accountingSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
-    expect(accountingSrc).toMatch(/async function handleDeletePlan\(plan: TariffPlan\) \{\s*if \(deletingPlan\) return;/);
+    expect(accountingSrc).toMatch(/async function handleDeletePlan\(plan: TariffPlan\) \{\s*if \(deletingPlan \|\| updatingPlanId !== null\) return;/);
 
     const reportsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
     expect(reportsSrc).toMatch(/async function handleSaveRuleThreshold\(rule: AlertRule\) \{\s*if \(savingRuleId !== null\) return;/);
@@ -5487,6 +5488,442 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(reconSrc).toContain('disabled={loadingDetail || offset === 0}');
     expect(reconSrc).toContain('disabled={loadingDetail || offset + PAGE_SIZE >= detail.totalItems}');
     expect((reconSrc.match(/min-h-\[40px\] md:min-h-0/g) ?? []).length).toBe(2);
+  });
+
+  it('Pass 40: rejects nested brace quantifiers in tariff regex patterns and enforces inspector/dashboard/button safety guards', () => {
+    expect(isSafeRegexPattern('(\\d{1,5})+').ok).toBe(false);
+    expect(isSafeRegexPattern('(?:[0-9]{2,4})+').ok).toBe(false);
+    expect(isSafeRegexPattern('(\\d{1,3}){2,5}').ok).toBe(false);
+    expect(isSafeRegexPattern('^09').ok).toBe(true);
+    expect(isSafeRegexPattern('^0[2-8]').ok).toBe(true);
+    expect(isSafeRegexPattern('^00').ok).toBe(true);
+    expect(isSafeRegexPattern('*').ok).toBe(true);
+    expect(isSafeRegexPattern('^09\\d{9}$').ok).toBe(true);
+
+    const inspectorSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/SmdrInspectorView.tsx'), 'utf8');
+    expect(inspectorSrc).toContain("if (!canManageSmdr && subTab === 'import')");
+    expect(inspectorSrc).toContain("setSubTab('raw');");
+    expect(inspectorSrc).toContain("if (streamPbxFilter !== 'all' && !pbxRes.controllers.some((c) => String(c.id) === streamPbxFilter))");
+    expect(inspectorSrc).toContain("setStreamPbxFilter('all');");
+    expect(inspectorSrc).toContain('const streamErrorRef = useRef<boolean>(false);');
+    expect(inspectorSrc).toContain('if (streamErrorRef.current) {');
+    expect(inspectorSrc).toContain('onClick={() => void loadData()}');
+    expect(inspectorSrc).toContain('aria-pressed={selected}');
+    expect((inspectorSrc.match(/min-h-\[40px\] sm:min-h-0/g) ?? []).length).toBe(2);
+
+    const dashboardSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/DashboardView.tsx'), 'utf8');
+    expect((dashboardSrc.match(/if \(!dashboardMountedRef\.current \|\| seq !== loadSeqRef\.current\) return;/g) ?? []).length).toBe(2);
+    expect(dashboardSrc).toContain('if (dashboardMountedRef.current && seq === loadSeqRef.current) {');
+
+    const reportsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
+    expect(reportsSrc).toContain('onClick={() => void loadAlerts()}');
+
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
+    expect(adminSrc).toContain('onClick={() => void loadOverview()}');
+  });
+
+  it('Pass 41: protects default tariff plan from unsetting, enforces positive tariffPlanId, and hardens AccountingTariffsView & CallDetailDrawer', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const adminId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Pass41 Admin', ?, 'Super Administrator', NULL, ?, 1)")
+        .run(`p41_admin_${suffix}`, `p41_admin_${suffix}@example.com`, hashPassword('Pass41Secret!')).lastInsertRowid
+    );
+    const token = signToken({
+      id: adminId,
+      username: `p41_admin_${suffix}`,
+      fullName: 'Pass41 Admin',
+      email: `p41_admin_${suffix}@example.com`,
+      role: 'Super Administrator',
+      departmentId: null,
+    });
+
+    try {
+      const defaultPlan = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1').get() as { id: number };
+      const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+      const tg = db.prepare('SELECT id FROM trunk_groups ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
+
+      const unsetDefaultRes = await fetch(`${baseUrl}/tariffs/plans/${defaultPlan.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ isDefault: false }),
+      });
+      expect(unsetDefaultRes.status).toBe(409);
+
+      const zeroPbxPlanRes = await fetch(`${baseUrl}/pbx/${pbx.id}/tariff-plan`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ tariffPlanId: 0 }),
+      });
+      expect(zeroPbxPlanRes.status).toBe(400);
+
+      const negPbxPlanRes = await fetch(`${baseUrl}/pbx/${pbx.id}/tariff-plan`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ tariffPlanId: -5 }),
+      });
+      expect(negPbxPlanRes.status).toBe(400);
+
+      if (tg) {
+        const zeroTgPlanRes = await fetch(`${baseUrl}/organization/trunk-groups/${tg.id}/tariff-plan`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ tariffPlanId: 0 }),
+        });
+        expect(zeroTgPlanRes.status).toBe(400);
+      }
+    } finally {
+      db.prepare('DELETE FROM users WHERE id = ?').run(adminId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    const acctSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(acctSrc).toContain('const mountedRef = useRef(true);');
+    expect(acctSrc).toContain('const loadDataSeqRef = useRef(0);');
+    expect(acctSrc).toContain('const chargebackSeqRef = useRef(0);');
+    expect(acctSrc).toContain('const [updatingPlanId, setUpdatingPlanId] = useState<number | null>(null);');
+    expect(acctSrc).toContain('onClick={() => void handleApplyMarkup()}');
+    expect(acctSrc).toContain('min-w-[40px] min-h-[40px] md:min-w-[28px] md:min-h-[28px]');
+
+    const drawerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallDetailDrawer.tsx'), 'utf8');
+    expect(drawerSrc).toContain('onMouseDown={(e) => {');
+    expect(drawerSrc).toContain('min-h-[40px] sm:min-h-0 text-[11px]');
+
+    const reportsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
+    expect(reportsSrc).toContain('onClick={() => void handleCopyCsv()}');
+    expect(reportsSrc).toContain('onClick={() => void handleRunDueSchedules()}');
+
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
+    expect(adminSrc).toContain('onClick={() => void handleBackup()}');
+    expect(adminSrc).toContain('onClick={() => void handleDownloadCurrentBackup()}');
+    expect(adminSrc).toContain('onClick={() => void handleRestoreBackupUpload()}');
+    expect(adminSrc).toContain('onClick={() => void handleRunRetentionNow()}');
+  });
+
+  it('Pass 42: blocks assigning tariff plans to private tie-trunks and guards PbxOrganizationView async lifecycle & stale form IDs', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const adminId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Pass42 Admin', ?, 'Super Administrator', NULL, ?, 1)")
+        .run(`p42_admin_${suffix}`, `p42_admin_${suffix}@example.com`, hashPassword('Pass42Secret!')).lastInsertRowid
+    );
+    const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const defaultPlan = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1').get() as { id: number };
+    const privTgId = Number(
+      db
+        .prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id) VALUES (?, ?, 'Private Tie', 'private', NULL)")
+        .run(pbx.id, `PTG${String(Date.now()).slice(-6)}`).lastInsertRowid
+    );
+    const token = signToken({
+      id: adminId,
+      username: `p42_admin_${suffix}`,
+      fullName: 'Pass42 Admin',
+      email: `p42_admin_${suffix}@example.com`,
+      role: 'Super Administrator',
+      departmentId: null,
+    });
+
+    try {
+      const assignRes = await fetch(`${baseUrl}/organization/trunk-groups/${privTgId}/tariff-plan`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ tariffPlanId: defaultPlan.id }),
+      });
+      expect(assignRes.status).toBe(409);
+
+      const clearRes = await fetch(`${baseUrl}/organization/trunk-groups/${privTgId}/tariff-plan`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ tariffPlanId: null }),
+      });
+      expect(clearRes.status).toBe(200);
+    } finally {
+      db.prepare('DELETE FROM trunk_groups WHERE id = ?').run(privTgId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(adminId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    const pbxSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/PbxOrganizationView.tsx'), 'utf8');
+    expect((pbxSrc.match(/if \(!mountedRef\.current\) return;/g) ?? []).length).toBeGreaterThanOrEqual(62);
+    expect(pbxSrc).toContain('if (editingSiteId === id) setEditingSiteId(null);');
+    expect(pbxSrc).toContain("if (o.sites.length > 0 && (!empSiteId || !o.sites.some((s) => String(s.id) === empSiteId)))");
+    expect(pbxSrc).toContain("if (p.controllers.length > 0 && (!trunkForm.pbxId || !p.controllers.some((c) => String(c.id) === trunkForm.pbxId)))");
+  });
+
+  it('Pass 43: derives controller local business date in isLogicalCallLocked and hardens modal backdrops, error states, CSV keys, and toolbar controls', () => {
+    initSchema();
+    seedInitialData();
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, timezone)
+           VALUES (?, ?, '10.99.0.1', 1752, ?, 0, 'Asia/Manila')`
+        )
+        .run(siteRow.id, `Pass43 PBX ${suffix}`, `P43-${suffix.slice(-8)}`).lastInsertRowid
+    );
+    const periodCode = `P43-LOCK-${suffix}`;
+    const periodId = Number(
+      db
+        .prepare(
+          `INSERT INTO billing_periods (period_code, start_date, end_date, status)
+           VALUES (?, '2026-12-01', '2026-12-31', 'locked')`
+        )
+        .run(periodCode).lastInsertRowid
+    );
+    // 2026-11-30T17:30:00Z is 2026-12-01 01:30:00 in Asia/Manila (+08:00)
+    const callId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party,
+             dialed_digits, normalized_number, local_business_date, billing_period_id
+           ) VALUES (?, ?, ?, '2026-11-30T17:30:00Z', '2026-11-30T17:31:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'RATED', '2001', '988881111', '88881111', '88881111', NULL, NULL)`
+        )
+        .run(`P43-CALL-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+
+    try {
+      const lockStatus = isLogicalCallLocked(callId);
+      expect(lockStatus.locked).toBe(true);
+      expect(lockStatus.periodCode).toBe(periodCode);
+    } finally {
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+
+    const taggingSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/UnknownTaggingModals.tsx'), 'utf8');
+    expect((taggingSrc.match(/onMouseDown=\{\(e\) => \{\s*if \(e\.target === e\.currentTarget && !saving\) onClose\(\);/g) ?? []).length).toBe(3);
+
+    const changePwSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ChangePasswordModal.tsx'), 'utf8');
+    expect(changePwSrc).toMatch(/onMouseDown=\{\(e\) => \{\s*if \(e\.target === e\.currentTarget && !saving\) onClose\(\);/);
+
+    const reportsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
+    expect(reportsSrc).toMatch(/onMouseDown=\{\(e\) => \{\s*if \(e\.target === e\.currentTarget && selectedDrillCallId === null\)/);
+
+    const acctSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(acctSrc).toMatch(/onMouseDown=\{\(e\) => \{\s*if \(e\.target === e\.currentTarget && !savingVersion\) setShowSaveTariffModal\(false\);/);
+
+    const deliverySrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DeliverySettingsPanel.tsx'), 'utf8');
+    expect((deliverySrc.match(/if \(!options\?\.preserveError\) \{\s*setErrorMsg\(''\);\s*\}/g) ?? []).length).toBe(2);
+    expect(deliverySrc).toContain('await loadSettings({ summaryOnly: true, preserveError: !res.ok });');
+    expect(deliverySrc).toContain('await loadSettings({ summaryOnly: true, preserveError: true });');
+    expect((deliverySrc.match(/await loadDeliveries\(\{ preserveError: !res\.ok \}\);/g) ?? []).length).toBe(2);
+    expect((deliverySrc.match(/await loadDeliveries\(\{ preserveError: true \}\);/g) ?? []).length).toBe(2);
+
+    const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
+    expect(reconSrc).toMatch(/if \(!mountedRef\.current \|\| seq !== batchesSeqRef\.current\) return;\s*setErrorMsg\(''\);\s*setBatches\(res\.batches\);/);
+    expect(reconSrc).toMatch(/if \(!mountedRef\.current \|\| seq !== detailSeqRef\.current\) return;\s*setErrorMsg\(''\);\s*setDetail\(res\);/);
+    expect(reconSrc).toContain('<option key={`${h}-${idx}`} value={h}>');
+    expect(reconSrc).toContain('<th key={`${h}-${idx}`} scope="col"');
+
+    const dashboardSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/DashboardView.tsx'), 'utf8');
+    expect((dashboardSrc.match(/aria-pressed=\{livePolling\}/g) ?? []).length).toBe(2);
+    expect((dashboardSrc.match(/disabled=\{loading\}/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(dashboardSrc).toContain('aria-expanded={feedExpanded}');
+  });
+
+  it('Pass 44: reconciles UTC-boundary legacy calls in controller timezone, deduplicates colliding CSV headers, returns active schedule channel, and guards async UI handlers', () => {
+    initSchema();
+    seedInitialData();
+
+    const parsedDup = parseCsvTable('Date,Number,Duration,Amount,Amount,Amount (2)\n2026-12-01,09171234567,60,1.00,12.50,99.00');
+    expect(parsedDup.headers).toEqual(['Date', 'Number', 'Duration', 'Amount', 'Amount (2)', 'Amount (2) (2)']);
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, timezone)
+           VALUES (?, ?, '10.99.0.2', 1752, ?, 0, 'Asia/Manila')`
+        )
+        .run(siteRow.id, `Pass44 PBX ${suffix}`, `P44-${suffix.slice(-8)}`).lastInsertRowid
+    );
+    // 2026-11-30T17:30:00Z is 2026-12-01 01:30:00 in Asia/Manila (+08:00)
+    const callId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party,
+             dialed_digits, normalized_number, local_business_date, base_cost_centavos, subscriber_charge_centavos
+           ) VALUES (?, ?, ?, '2026-11-30T17:30:00Z', '2026-11-30T17:31:00Z', 60, 60,
+             'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2001', '09171234567', '09171234567', '09171234567', NULL, 1250, 1438)`
+        )
+        .run(`P44-CALL-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+
+    let batchId: number | null = null;
+    try {
+      const { batch } = runCarrierReconciliation({
+        name: `Pass44 Recon ${suffix}`,
+        carrierName: 'Test Carrier',
+        fileName: 'pass44.csv',
+        rawCsv: 'Date,Number,Duration,Amount,Amount,Amount (2)\n2026-12-01,09171234567,60,1.00,99.00,12.50',
+        columnMap: { date: 'Date', number: 'Number', duration: 'Duration', amount: 'Amount (2) (2)' },
+        durationToleranceSec: 0,
+        amountToleranceCentavos: 0,
+        dateToleranceDays: 0,
+        createdBy: 'pass44-test',
+      });
+      batchId = batch.id;
+      expect(batch.matched_count).toBe(1);
+      expect(batch.unmatched_invoice_count).toBe(0);
+      expect(batch.unmatched_smdr_count).toBe(0);
+      expect(batch.invoice_total_centavos).toBe(1250);
+    } finally {
+      if (batchId !== null) {
+        db.prepare('DELETE FROM carrier_reconciliation_items WHERE batch_id = ?').run(batchId);
+        db.prepare('DELETE FROM carrier_reconciliation_batches WHERE id = ?').run(batchId);
+      }
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    const putScheduleStart = routesSrc.indexOf("apiRouter.put('/reports/schedules/:id'");
+    const putScheduleEnd = routesSrc.indexOf("apiRouter.post(\n  '/reports/schedules/:id/run'", putScheduleStart);
+    const putScheduleSrc = routesSrc.slice(putScheduleStart, putScheduleEnd);
+    expect(putScheduleSrc).toContain('delivery_channel: nextChannel,');
+    expect(putScheduleSrc).not.toContain('delivery_channel: d.deliveryChannel,');
+
+    const auditSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AuditLogsView.tsx'), 'utf8');
+    expect(auditSrc).toContain('onClick={() => void handleExportCsv()}');
+    expect(auditSrc).toContain('void loadAuditLogs(1);');
+    expect(auditSrc).toContain('onClick={() => void loadAuditLogs(page - 1)}');
+    expect(auditSrc).toContain('onClick={() => void loadAuditLogs(page + 1)}');
+
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
+    expect(adminSrc).toMatch(/if \(!mountedRef\.current \|\| seq !== overviewSeqRef\.current\) return;\s*setErrorMsg\(''\);\s*setData\(res\);/);
+    expect((adminSrc.match(/if \(mountedRef\.current\) \{\s*setErrorMsg\(err instanceof Error \? err\.message : '(Backup|Archive) download failed'\);/g) ?? []).length).toBe(2);
+  });
+
+  it('Pass 45: detects legacy UTC-boundary locked calls in entity/rate locks and assignExtensionToEmployee, wraps async handlers, and uses server reprocess counts', () => {
+    initSchema();
+    seedInitialData();
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, timezone)
+           VALUES (?, ?, '10.99.0.3', 1752, ?, 0, 'Asia/Manila')`
+        )
+        .run(siteRow.id, `Pass45 PBX ${suffix}`, `P45-${suffix.slice(-8)}`).lastInsertRowid
+    );
+    const periodCode = `P45-LOCK-${suffix}`;
+    const periodId = Number(
+      db
+        .prepare(
+          `INSERT INTO billing_periods (period_code, start_date, end_date, status)
+           VALUES (?, '2026-12-01', '2026-12-31', 'locked')`
+        )
+        .run(periodCode).lastInsertRowid
+    );
+    const deptId = Number(
+      db
+        .prepare('INSERT INTO departments (site_id, name) VALUES (?, ?)')
+        .run(siteRow.id, `Pass45 Dept ${suffix}`).lastInsertRowid
+    );
+    const empId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`P45-EMP-${suffix}`, `Pass45 Emp ${suffix}`, deptId, siteRow.id).lastInsertRowid
+    );
+    const planId = Number(
+      db
+        .prepare("INSERT INTO tariff_plans (name, currency, description, is_default) VALUES (?, 'PHP', 'Pass45', 0)")
+        .run(`Pass45 Plan ${suffix}`).lastInsertRowid
+    );
+    // 2026-11-30T17:30:00Z is 2026-12-01 01:30:00 in Asia/Manila (+08:00)
+    const callId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party,
+             dialed_digits, normalized_number, local_business_date, billing_period_id
+           ) VALUES (?, ?, ?, '2026-11-30T17:30:00Z', '2026-11-30T17:31:00Z', 60, 60,
+             'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '4545', '09175551234', '09175551234', '09175551234', NULL, NULL)`
+        )
+        .run(`P45-CALL-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO call_charges (logical_call_id, tariff_plan_id, base_cost_centavos, subscriber_charge_centavos, trace_json)
+       VALUES (?, ?, 650, 748, '{}')`
+    ).run(callId, planId);
+
+    let extId: number | null = null;
+    try {
+      expect(hasLockedReferencesForEntity('pbx_id', pbxId)).toEqual({
+        locked: true,
+        count: 1,
+        periodCode,
+      });
+      expect(isRateEntityLocked('plan', planId)).toEqual({
+        locked: true,
+        periodCode,
+      });
+
+      const assigned = assignExtensionToEmployee({
+        pbxId,
+        extensionNumber: '4545',
+        employeeId: empId,
+        effectiveFrom: '2026-11-01',
+        applyToHistoricalUnassigned: true,
+      });
+      extId = assigned.extensionId;
+
+      const updatedCall = db
+        .prepare('SELECT employee_id, department_id FROM logical_calls WHERE id = ?')
+        .get(callId) as { employee_id: number | null; department_id: number | null };
+      expect(updatedCall.employee_id).toBe(empId);
+      expect(updatedCall.department_id).toBeNull();
+    } finally {
+      if (extId !== null) {
+        db.prepare('DELETE FROM extension_assignments WHERE extension_id = ?').run(extId);
+        db.prepare('DELETE FROM extensions WHERE id = ?').run(extId);
+      }
+      db.prepare('DELETE FROM unknown_extensions WHERE pbx_id = ?').run(pbxId);
+      db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(callId);
+      db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(planId);
+      db.prepare('DELETE FROM employees WHERE id = ?').run(empId);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+
+    const inspectorSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/SmdrInspectorView.tsx'), 'utf8');
+    expect(inspectorSrc).toContain('onClick={() => void handleReprocessAll()}');
+    expect(inspectorSrc).toContain('onClick={() => void handleEmitBurst()}');
+    expect(inspectorSrc).toContain('const processed = res.resolved + (res.held ?? 0) + res.stillFailing;');
+
+    const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
+    expect(reconSrc).toContain('onClick={() => void handleExportCsv()}');
   });
 });
 

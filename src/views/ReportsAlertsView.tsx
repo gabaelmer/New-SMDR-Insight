@@ -1142,7 +1142,7 @@ export function ReportsAlertsView({
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <button
               type="button"
-              onClick={loadAlerts}
+              onClick={() => void loadAlerts()}
               className="glass-btn-secondary p-2 rounded-[11px] shrink-0"
               title="Refresh alerts"
               aria-label="Refresh alerts"
@@ -2901,7 +2901,7 @@ export function ReportsAlertsView({
                 <button
                   type="button"
                   disabled={!preview || preview.rows.length === 0 || invalidDateRange}
-                  onClick={handleCopyCsv}
+                  onClick={() => void handleCopyCsv()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   {copiedCsv ? (
@@ -2971,7 +2971,7 @@ export function ReportsAlertsView({
                   <button
                     type="button"
                     disabled={runningDueSchedules || runningScheduleId !== null || updatingScheduleId !== null}
-                    onClick={handleRunDueSchedules}
+                    onClick={() => void handleRunDueSchedules()}
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${runningDueSchedules ? 'animate-spin' : ''}`} />
@@ -3366,7 +3366,7 @@ export function ReportsAlertsView({
         <div
           className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-4"
           role="presentation"
-          onClick={(e) => {
+          onMouseDown={(e) => {
             if (e.target === e.currentTarget && selectedDrillCallId === null) {
               setDrillFilter(null);
             }

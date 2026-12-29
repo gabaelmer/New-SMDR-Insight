@@ -123,7 +123,7 @@ export function ChangePasswordModal({
     <div
       className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs ui-backdrop-enter flex items-center justify-center p-4 overflow-y-auto"
       role="presentation"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >

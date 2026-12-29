@@ -142,7 +142,7 @@ export function DeliverySettingsPanel({
     };
   }, []);
 
-  const loadSettings = useCallback(async (options?: { summaryOnly?: boolean }) => {
+  const loadSettings = useCallback(async (options?: { summaryOnly?: boolean; preserveError?: boolean }) => {
     if (!canView) return;
     const seq = ++settingsSeqRef.current;
     try {
@@ -156,6 +156,9 @@ export function DeliverySettingsPanel({
         setCooldownDraft(String(settingsRes.settings.alertsCooldownSec));
       }
       setSummary(settingsRes.summary);
+      if (!options?.preserveError) {
+        setErrorMsg('');
+      }
     } catch (err) {
       if (!mountedRef.current || seq !== settingsSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load delivery settings.');
@@ -178,6 +181,9 @@ export function DeliverySettingsPanel({
       if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
       setSummary(deliveriesRes.summary);
       setDeliveries(deliveriesRes.deliveries || []);
+      if (!options?.preserveError) {
+        setErrorMsg('');
+      }
     } catch (err) {
       if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Unable to load delivery history.';
@@ -295,7 +301,7 @@ export function DeliverySettingsPanel({
       if (showHistory) {
         await loadDeliveries({ preserveError: !res.ok });
       } else {
-        await loadSettings({ summaryOnly: true });
+        await loadSettings({ summaryOnly: true, preserveError: !res.ok });
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -303,7 +309,7 @@ export function DeliverySettingsPanel({
       if (showHistory) {
         await loadDeliveries({ preserveError: true });
       } else {
-        await loadSettings({ summaryOnly: true });
+        await loadSettings({ summaryOnly: true, preserveError: true });
       }
     } finally {
       if (mountedRef.current) setTestingChannel(null);
@@ -326,11 +332,11 @@ export function DeliverySettingsPanel({
       } else {
         setErrorMsg(`Delivery #${id} retry queued or failed — check status below.`);
       }
-      await loadDeliveries();
+      await loadDeliveries({ preserveError: !res.ok });
     } catch (err) {
       if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to retry delivery.');
-      await loadDeliveries();
+      await loadDeliveries({ preserveError: true });
     } finally {
       if (mountedRef.current) setRetryingId(null);
     }

@@ -199,7 +199,7 @@ export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: stri
   // quantified alternation groups like (a|aa)+, backreferences, and lookaround assertions.
   if (
     /(\+|\*|\{\d+,?\d*\})\s*\)*\s*(\+|\*|\?|\{\d+,?\d*\})/.test(trimmed) ||
-    /\([^)]*(\+|\*)[^)]*\)\s*(\+|\*|\{)/.test(trimmed) ||
+    /\([^)]*(\+|\*|\{\d)[^)]*\)\s*(\+|\*|\{)/.test(trimmed) ||
     /\([^)]*\|[^)]*\)\s*(\+|\*|\{\d)/.test(trimmed) ||
     /\\[1-9]/.test(trimmed) ||
     /\(\?[=<!]/.test(trimmed)
@@ -3314,7 +3314,7 @@ apiRouter.put('/pbx/:id/tariff-plan', requireAuth, requireRole('Billing Administ
     res.status(400).json({ error: 'Invalid PBX controller ID.' });
     return;
   }
-  const schema = z.object({ tariffPlanId: z.number().int().nullable() });
+  const schema = z.object({ tariffPlanId: z.number().int().positive('Please select a valid tariff plan.').nullable() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid tariff plan selection' });
@@ -4242,6 +4242,10 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
     return;
   }
   const d = parsed.data;
+  if (d.isDefault === false && existing.is_default) {
+    res.status(409).json({ error: 'Cannot unset the default tariff plan. Set another plan as default first.' });
+    return;
+  }
   const trimmedName = d.name?.trim();
   if (trimmedName) {
     const duplicate = db.prepare('SELECT id FROM tariff_plans WHERE name = ? AND id != ?').get(trimmedName, id);
@@ -6156,14 +6160,23 @@ apiRouter.put('/organization/trunk-groups/:id/tariff-plan', requireAuth, require
     res.status(400).json({ error: 'Invalid trunk group ID' });
     return;
   }
-  const schema = z.object({ tariffPlanId: z.number().int().nullable() });
+  const schema = z.object({ tariffPlanId: z.number().int().positive('Please select a valid tariff plan.').nullable() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid tariff plan selection' });
     return;
   }
-  if (!db.prepare('SELECT id FROM trunk_groups WHERE id = ?').get(id)) {
+  const trunkGroup = db.prepare('SELECT id, trunk_type FROM trunk_groups WHERE id = ?').get(id) as
+    | { id: number; trunk_type: string }
+    | undefined;
+  if (!trunkGroup) {
     res.status(404).json({ error: 'Trunk group not found' });
+    return;
+  }
+  if (trunkGroup.trunk_type === 'private' && parsed.data.tariffPlanId !== null) {
+    res.status(409).json({
+      error: 'Private tie-trunks are excluded from carrier billing and cannot be assigned a tariff plan.',
+    });
     return;
   }
   if (parsed.data.tariffPlanId !== null && !db.prepare('SELECT id FROM tariff_plans WHERE id = ?').get(parsed.data.tariffPlanId)) {
@@ -8606,7 +8619,7 @@ apiRouter.put('/reports/schedules/:id', requireAuth, requireRole('System Adminis
     enabled: Boolean(nextEnabled),
     next_run_at: nextRunAt,
     timezone: nextTz,
-    delivery_channel: d.deliveryChannel,
+    delivery_channel: nextChannel,
     filters_json: nextFiltersJson,
     filters_verified: nextFiltersVerified,
     needsFilterReview: nextFiltersVerified === 0,

@@ -126,10 +126,18 @@ export function SmdrInspectorView({
   const latestStreamIdRef = useRef<number>(0);
   const loadDataSeqRef = useRef<number>(0);
   const streamBoxRef = useRef<HTMLDivElement | null>(null);
+  const streamErrorRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!canManageSmdr && subTab === 'import') {
+      setSubTab('raw');
+    }
+  }, [canManageSmdr, subTab, setSubTab]);
 
   async function loadData() {
     const seq = ++loadDataSeqRef.current;
     setLoading(true);
+    streamErrorRef.current = false;
     setErrorMsg('');
     try {
       const [errRes, profRes, pbxRes] = await Promise.all([
@@ -157,8 +165,12 @@ export function SmdrInspectorView({
       if (pbxRes.controllers.length > 0 && !pbxRes.controllers.some((c) => String(c.id) === importPbxId)) {
         setImportPbxId(String(pbxRes.controllers[0].id));
       }
+      if (streamPbxFilter !== 'all' && !pbxRes.controllers.some((c) => String(c.id) === streamPbxFilter)) {
+        setStreamPbxFilter('all');
+      }
     } catch (err) {
       if (!mountedRef.current || seq !== loadDataSeqRef.current) return;
+      streamErrorRef.current = false;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load SMDR inspector records');
     } finally {
       if (mountedRef.current && seq === loadDataSeqRef.current) {
@@ -199,6 +211,10 @@ export function SmdrInspectorView({
       if (pbxFilterSnapshot !== activeStreamFilterRef.current) return;
       if (genSnapshot !== streamGenRef.current) return;
       if (!incremental && seq !== fullStreamSeqRef.current) return;
+      if (streamErrorRef.current) {
+        streamErrorRef.current = false;
+        setErrorMsg('');
+      }
       setStreamMeta({
         spoolSizeBytes: res.spoolSizeBytes,
         spoolFiles: res.spoolFiles,
@@ -235,6 +251,7 @@ export function SmdrInspectorView({
       if (pbxFilterSnapshot !== activeStreamFilterRef.current) return;
       if (genSnapshot !== streamGenRef.current) return;
       if (!incremental && seq !== fullStreamSeqRef.current) return;
+      streamErrorRef.current = true;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load collector stream');
     }
   }
@@ -314,6 +331,7 @@ export function SmdrInspectorView({
       }, 250);
     } catch (err) {
       if (!mountedRef.current) return;
+      streamErrorRef.current = false;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to emit sample SMDR burst');
     } finally {
       if (mountedRef.current) setBurstSending(false);
@@ -345,6 +363,7 @@ export function SmdrInspectorView({
       onAlertsChanged?.();
     } catch (err) {
       if (!mountedRef.current) return;
+      streamErrorRef.current = false;
       setErrorMsg(err instanceof Error ? err.message : 'SMDR import failed');
     } finally {
       if (mountedRef.current) setImportingPaste(false);
@@ -374,6 +393,7 @@ export function SmdrInspectorView({
       onAlertsChanged?.();
     } catch (err) {
       if (!mountedRef.current) return;
+      streamErrorRef.current = false;
       setErrorMsg(err instanceof Error ? err.message : 'File upload failed');
     } finally {
       if (mountedRef.current) setUploadingFile(false);
@@ -397,6 +417,7 @@ export function SmdrInspectorView({
       onAlertsChanged?.();
     } catch (err) {
       if (!mountedRef.current) return;
+      streamErrorRef.current = false;
       setErrorMsg(err instanceof Error ? err.message : 'Reprocessing failed');
     } finally {
       if (mountedRef.current) setReprocessingId(null);
@@ -415,11 +436,13 @@ export function SmdrInspectorView({
       });
       if (!mountedRef.current) return;
       const heldNote = res.held && res.held > 0 ? `, ${res.held} held for locked period` : '';
-      setNotice(`Batch reprocessed ${unresolvedCount} quarantined records: ${res.resolved} resolved${heldNote}, ${res.stillFailing} still failing.`);
+      const processed = res.resolved + (res.held ?? 0) + res.stillFailing;
+      setNotice(`Batch reprocessed ${processed} quarantined records: ${res.resolved} resolved${heldNote}, ${res.stillFailing} still failing.`);
       loadData();
       onAlertsChanged?.();
     } catch (err) {
       if (!mountedRef.current) return;
+      streamErrorRef.current = false;
       setErrorMsg(err instanceof Error ? err.message : 'Batch reprocessing failed');
     } finally {
       if (mountedRef.current) setReprocessingAll(false);
@@ -438,6 +461,7 @@ export function SmdrInspectorView({
     } catch {
       if (!mountedRef.current) return;
       setNotice('');
+      streamErrorRef.current = false;
       setErrorMsg('Copy to clipboard unavailable.');
     }
   }
@@ -458,7 +482,7 @@ export function SmdrInspectorView({
         <span>{errorMsg}</span>
         <button
           type="button"
-          onClick={loadData}
+          onClick={() => void loadData()}
           className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
@@ -583,6 +607,7 @@ export function SmdrInspectorView({
                     <button
                       key={r.id}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => {
                         setSelectedRawId(r.id);
                         setHoverField(null);
@@ -628,7 +653,7 @@ export function SmdrInspectorView({
                   <button
                     type="button"
                     onClick={() => handleCopyRaw(selectedRaw.raw_text)}
-                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] sm:min-h-0 text-xs font-medium rounded-[11px]"
                   >
                     {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
@@ -741,7 +766,7 @@ export function SmdrInspectorView({
                 <button
                   type="button"
                   disabled={reprocessingAll || reprocessingId !== null}
-                  onClick={handleReprocessAll}
+                  onClick={() => void handleReprocessAll()}
                   className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3 h-3 ${reprocessingAll ? 'animate-spin' : ''}`} />
@@ -767,7 +792,7 @@ export function SmdrInspectorView({
                         type="button"
                         disabled={reprocessingAll || reprocessingId !== null}
                         onClick={() => handleReprocess(err.id)}
-                        className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium disabled:opacity-50"
+                        className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 min-h-[40px] sm:min-h-0 rounded-[11px] font-medium disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3 h-3 ${reprocessingId === err.id ? 'animate-spin' : ''}`} />
                         <span>{reprocessingId === err.id ? 'Reprocessing...' : 'Reprocess'}</span>
@@ -824,7 +849,7 @@ export function SmdrInspectorView({
                 <button
                   type="button"
                   disabled={burstSending}
-                  onClick={handleEmitBurst}
+                  onClick={() => void handleEmitBurst()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-60"
                 >
                   <Zap className="w-3.5 h-3.5" />

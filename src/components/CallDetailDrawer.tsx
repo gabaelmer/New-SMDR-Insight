@@ -233,7 +233,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[4px] flex justify-end ui-backdrop-enter"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -604,7 +604,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                           type="button"
                           onClick={() => handleCopyRaw(leg)}
                           aria-live="polite"
-                          className={`glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium ${
+                          className={`glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 min-h-[40px] sm:min-h-0 text-[11px] font-medium ${
                             copyFailedId === leg.id ? 'text-red-700 dark:text-red-300' : ''
                           }`}
                         >

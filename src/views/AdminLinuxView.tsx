@@ -245,6 +245,7 @@ export function AdminLinuxView({
         }>('/api/v1/admin/retention').catch(() => null),
       ]);
       if (!mountedRef.current || seq !== overviewSeqRef.current) return;
+      setErrorMsg('');
       setData(res);
       setCommissioning(comm);
       if (ret) {
@@ -602,7 +603,7 @@ export function AdminLinuxView({
         <span>{errorMsg}</span>
         <button
           type="button"
-          onClick={loadOverview}
+          onClick={() => void loadOverview()}
           className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
@@ -652,7 +653,7 @@ export function AdminLinuxView({
             <button
               type="button"
               disabled={creatingBackup}
-              onClick={handleBackup}
+              onClick={() => void handleBackup()}
               className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
             >
               <Database className="w-3.5 h-3.5" />
@@ -1114,7 +1115,7 @@ export function AdminLinuxView({
                     <button
                       type="button"
                       disabled={creatingBackup}
-                      onClick={handleBackup}
+                      onClick={() => void handleBackup()}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
                       <Database className="w-3.5 h-3.5" />
@@ -1123,7 +1124,7 @@ export function AdminLinuxView({
                     <button
                       type="button"
                       disabled={downloadingFreshBackup}
-                      onClick={handleDownloadCurrentBackup}
+                      onClick={() => void handleDownloadCurrentBackup()}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -1192,7 +1193,11 @@ export function AdminLinuxView({
                                 type="button"
                                 onClick={() =>
                                   apiDownload(`/api/v1/admin/backups/${encodeURIComponent(b.fileName)}`, b.fileName).catch(
-                                    (err) => setErrorMsg(err instanceof Error ? err.message : 'Backup download failed')
+                                    (err) => {
+                                      if (mountedRef.current) {
+                                        setErrorMsg(err instanceof Error ? err.message : 'Backup download failed');
+                                      }
+                                    }
                                   )
                                 }
                                 className="inline-flex items-center gap-1 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
@@ -1290,7 +1295,7 @@ export function AdminLinuxView({
                           <button
                             type="button"
                             disabled={restoring}
-                            onClick={handleRestoreBackupUpload}
+                            onClick={() => void handleRestoreBackupUpload()}
                             className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                           >
                             {restoring ? 'Restoring...' : 'Confirm Restore'}
@@ -1627,7 +1632,7 @@ export function AdminLinuxView({
                         <button
                           type="button"
                           disabled={retentionRunning || retentionSaving}
-                          onClick={handleRunRetentionNow}
+                          onClick={() => void handleRunRetentionNow()}
                           className="glass-btn-primary px-2.5 py-1 rounded-[9px] font-semibold disabled:opacity-60"
                         >
                           {retentionRunning ? 'Running...' : 'Confirm Run'}
@@ -1700,7 +1705,11 @@ export function AdminLinuxView({
                                 type="button"
                                 onClick={() =>
                                   apiDownload(`/api/v1/admin/archives/${encodeURIComponent(a.fileName)}`, a.fileName).catch(
-                                    (err) => setErrorMsg(err instanceof Error ? err.message : 'Archive download failed')
+                                    (err) => {
+                                      if (mountedRef.current) {
+                                        setErrorMsg(err instanceof Error ? err.message : 'Archive download failed');
+                                      }
+                                    }
                                   )
                                 }
                                 className="inline-flex items-center gap-1 text-[var(--accent-primary)] dark:text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"

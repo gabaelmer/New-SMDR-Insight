@@ -263,7 +263,7 @@ export function DashboardView({
         if (endDate) qs.set('endDate', endDate);
         const query = qs.toString() ? `?${qs.toString()}` : '';
         const res = await apiFetch<DashboardData>(`/api/v1/dashboard/summary${query}`);
-        if (seq !== loadSeqRef.current) return;
+        if (!dashboardMountedRef.current || seq !== loadSeqRef.current) return;
         setData(res);
         setErrorMsg('');
         const now = new Date();
@@ -271,10 +271,10 @@ export function DashboardView({
           `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
         );
       } catch (err) {
-        if (seq !== loadSeqRef.current) return;
+        if (!dashboardMountedRef.current || seq !== loadSeqRef.current) return;
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load dashboard summary');
       } finally {
-        if (seq === loadSeqRef.current) {
+        if (dashboardMountedRef.current && seq === loadSeqRef.current) {
           setLoading(false);
         }
       }
@@ -1629,6 +1629,7 @@ export function DashboardView({
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full text-xs">
             <button
               type="button"
+              aria-pressed={livePolling}
               onClick={() => setLivePolling((v) => !v)}
               className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
             >
@@ -1637,14 +1638,16 @@ export function DashboardView({
             </button>
             <button
               type="button"
+              disabled={loading}
               onClick={() => loadDashboard(false)}
-              className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap disabled:opacity-60"
             >
               <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
             <button
               type="button"
+              aria-expanded={feedExpanded}
               onClick={() => setFeedExpanded((v) => !v)}
               className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
             >

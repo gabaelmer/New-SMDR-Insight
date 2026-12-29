@@ -1,4 +1,5 @@
 import { db } from './db.ts';
+import { deriveCallLocalBusinessDate, getLockedPeriodForDate } from './periodLocks.ts';
 import { getControllerTimeZone, utcIsoToLocalDate } from './smdr/timezone.ts';
 
 export function isValidCalendarIsoDate(val: unknown): val is string {
@@ -515,7 +516,7 @@ export function assignExtensionToEmployee(params: {
     const newRowEndBound = nextFuture ? subtractOneIsoDay(nextFuture.effective_from) : null;
     const candidateCalls = db
       .prepare(
-        `SELECT lc.id, lc.started_at, lc.department_id, lc.cost_center_id, lc.billing_period_id,
+        `SELECT lc.id, lc.started_at, lc.local_business_date, lc.department_id, lc.cost_center_id, lc.billing_period_id,
                 COALESCE(bp.status, 'open') as period_status,
                 EXISTS (
                   SELECT 1 FROM billing_periods bp_lock
@@ -556,6 +557,7 @@ export function assignExtensionToEmployee(params: {
       ) as Array<{
       id: number;
       started_at: string;
+      local_business_date: string | null;
       department_id: number | null;
       cost_center_id: number | null;
       billing_period_id: number | null;
@@ -579,7 +581,12 @@ export function assignExtensionToEmployee(params: {
     );
 
     for (const c of candidateCalls) {
-      const isLocked = c.period_status === 'locked' || Boolean(c.is_date_locked);
+      const missingLocalDate = !c.local_business_date || !c.local_business_date.trim();
+      const isLocked =
+        c.period_status === 'locked' ||
+        Boolean(c.is_date_locked) ||
+        (missingLocalDate &&
+          Boolean(getLockedPeriodForDate(deriveCallLocalBusinessDate(targetPbxId, c.started_at, null))));
       if (isLocked) {
         updateLockedStmt.run(params.employeeId, targetExtNum, c.id);
       } else {

@@ -193,7 +193,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           </button>
           <button
             type="button"
-            onClick={handleExportCsv}
+            onClick={() => void handleExportCsv()}
             disabled={exporting || total === 0 || invalidDateRange}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
           >
@@ -357,7 +357,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                   if (debouncedSearch !== search) {
                     setDebouncedSearch(search);
                   } else {
-                    loadAuditLogs(1);
+                    void loadAuditLogs(1);
                   }
                 }
               }}
@@ -551,7 +551,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             <button
               type="button"
               disabled={loading || invalidDateRange || page <= 1}
-              onClick={() => loadAuditLogs(page - 1)}
+              onClick={() => void loadAuditLogs(page - 1)}
               className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-[28px] md:min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
               aria-label="Previous audit page"
             >
@@ -560,7 +560,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             <button
               type="button"
               disabled={loading || invalidDateRange || page >= totalPages}
-              onClick={() => loadAuditLogs(page + 1)}
+              onClick={() => void loadAuditLogs(page + 1)}
               className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-[28px] md:min-h-[28px] inline-flex items-center justify-center disabled:opacity-40"
               aria-label="Next audit page"
             >

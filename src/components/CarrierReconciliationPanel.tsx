@@ -182,6 +182,7 @@ export function CarrierReconciliationPanel({
     try {
       const res = await apiFetch<{ batches: ReconciliationBatch[] }>('/api/v1/accounting/reconciliation');
       if (!mountedRef.current || seq !== batchesSeqRef.current) return;
+      setErrorMsg('');
       setBatches(res.batches);
       setSelectedBatchId((prev) => {
         if (preferId && res.batches.some((b) => b.id === preferId)) return preferId;
@@ -216,6 +217,7 @@ export function CarrierReconciliationPanel({
           `/api/v1/accounting/reconciliation/${batchId}?${params.toString()}`
         );
         if (!mountedRef.current || seq !== detailSeqRef.current) return;
+        setErrorMsg('');
         setDetail(res);
       } catch (err) {
         if (!mountedRef.current || seq !== detailSeqRef.current) return;
@@ -592,8 +594,8 @@ export function CarrierReconciliationPanel({
                           className="glass-input w-full min-h-[40px] sm:min-h-0 px-2.5 py-2 text-xs rounded-[11px]"
                         >
                           <option value="">Select column...</option>
-                          {preview.headers.map((h) => (
-                            <option key={h} value={h}>
+                          {preview.headers.map((h, idx) => (
+                            <option key={`${h}-${idx}`} value={h}>
                               {h}
                             </option>
                           ))}
@@ -690,8 +692,8 @@ export function CarrierReconciliationPanel({
                     <table className="w-full text-left border-collapse text-xs">
                       <thead className="bg-slate-200/60 dark:bg-white/5 text-slate-700 dark:text-slate-300">
                         <tr>
-                          {preview.headers.map((h) => (
-                            <th key={h} scope="col" className="px-3 py-2 font-semibold whitespace-nowrap">
+                          {preview.headers.map((h, idx) => (
+                            <th key={`${h}-${idx}`} scope="col" className="px-3 py-2 font-semibold whitespace-nowrap">
                               {h}
                             </th>
                           ))}
@@ -773,7 +775,7 @@ export function CarrierReconciliationPanel({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={handleExportCsv}
+                onClick={() => void handleExportCsv()}
                 disabled={exporting}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-0 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-50"
               >

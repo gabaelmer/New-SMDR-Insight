@@ -1,5 +1,6 @@
 import { escapeCsvCell } from '../lib/csv.ts';
 import { db, escapeLikePattern, initSchema } from './db.ts';
+import { deriveCallLocalBusinessDate } from './periodLocks.ts';
 import { phpToCentavos } from './smdr/rating.ts';
 
 export type ReconciliationStatus = 'matched' | 'variance' | 'unmatched_invoice' | 'unmatched_smdr';
@@ -146,7 +147,21 @@ export function parseCsvTable(rawContent: string): { headers: string[]; rows: st
     throw new Error('CSV file is empty.');
   }
 
-  const headers = records[0].map((h, idx) => (h.trim() ? h.trim() : `column_${idx + 1}`));
+  const usedHeaders = new Set<string>();
+  const headers = records[0].map((h, idx) => {
+    const base = h.trim() ? h.trim() : `column_${idx + 1}`;
+    if (!usedHeaders.has(base)) {
+      usedHeaders.add(base);
+      return base;
+    }
+    let suffix = 2;
+    while (usedHeaders.has(`${base} (${suffix})`)) {
+      suffix += 1;
+    }
+    const unique = `${base} (${suffix})`;
+    usedHeaders.add(unique);
+    return unique;
+  });
   const rows = records.slice(1).map((r) => {
     const padded = r.slice(0, headers.length);
     while (padded.length < headers.length) padded.push('');
@@ -406,10 +421,15 @@ export function runCarrierReconciliation(input: ReconcileInput): {
   const queryStart = shiftIsoDate(periodStart, -dateTol);
   const queryEnd = shiftIsoDate(periodEnd, dateTol);
 
+  const sqlStart = shiftIsoDate(queryStart, -1);
+  const sqlEnd = shiftIsoDate(queryEnd, 1);
+
   const smdrCalls = db
     .prepare(
       `SELECT id,
-              COALESCE(NULLIF(TRIM(local_business_date), ''), substr(started_at, 1, 10)) as call_date,
+              pbx_id,
+              started_at,
+              local_business_date,
               COALESCE(NULLIF(TRIM(normalized_number), ''), NULLIF(TRIM(dialed_digits), ''), called_party) as raw_number,
               total_duration_sec,
               base_cost_centavos,
@@ -419,19 +439,24 @@ export function runCarrierReconciliation(input: ReconcileInput): {
          AND COALESCE(NULLIF(TRIM(local_business_date), ''), substr(started_at, 1, 10)) BETWEEN ? AND ?
        ORDER BY id ASC`
     )
-    .all(queryStart, queryEnd) as Array<{
+    .all(sqlStart, sqlEnd) as Array<{
     id: number;
-    call_date: string;
+    pbx_id: number;
+    started_at: string;
+    local_business_date: string | null;
     raw_number: string;
     total_duration_sec: number;
     base_cost_centavos: number;
     subscriber_charge_centavos: number;
   }>;
 
-  const indexedSmdr = smdrCalls.map((c) => ({
-    ...c,
-    normNumber: normalizeDialedDigits(c.raw_number),
-  }));
+  const indexedSmdr = smdrCalls
+    .map((c) => ({
+      ...c,
+      call_date: deriveCallLocalBusinessDate(c.pbx_id, c.started_at, c.local_business_date?.trim() || null),
+      normNumber: normalizeDialedDigits(c.raw_number),
+    }))
+    .filter((c) => c.call_date >= queryStart && c.call_date <= queryEnd);
 
   const smdrByTail7 = new Map<string, number[]>();
   const smdrByExactShort = new Map<string, number[]>();

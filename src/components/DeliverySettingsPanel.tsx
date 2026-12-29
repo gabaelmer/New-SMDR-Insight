@@ -555,6 +555,7 @@ export function DeliverySettingsPanel({
                 <input
                   type="email"
                   aria-label="Test email recipient"
+                  disabled={saving || testingChannel !== null}
                   placeholder="Test recipient (defaults to alert list)"
                   value={testEmailTo}
                   onChange={(e) => setTestEmailTo(e.target.value)}
@@ -563,7 +564,7 @@ export function DeliverySettingsPanel({
                 <button
                   type="button"
                   disabled={saving || testingChannel !== null}
-                  onClick={() => handleTest('email')}
+                  onClick={() => void handleTest('email')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
                 >
                   <Send className="w-3.5 h-3.5" />
@@ -684,7 +685,7 @@ export function DeliverySettingsPanel({
                 <button
                   type="button"
                   disabled={saving || testingChannel !== null}
-                  onClick={() => handleTest('webhook')}
+                  onClick={() => void handleTest('webhook')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
                 >
                   <Send className="w-3.5 h-3.5" />
@@ -903,7 +904,7 @@ export function DeliverySettingsPanel({
                         <button
                           type="button"
                           disabled={retryingId !== null}
-                          onClick={() => handleRetry(row.id)}
+                          onClick={() => void handleRetry(row.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[28px] rounded-[9px] text-[11px] font-medium disabled:opacity-60"
                         >
                           <RotateCcw className="w-3 h-3" />

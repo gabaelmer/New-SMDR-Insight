@@ -66,6 +66,14 @@ function resolveSafeReportPath(fileName: string): string {
   if (!resolved.startsWith(baseDir + path.sep)) {
     throw new Error(`Report path escapes reports directory: ${fileName}`);
   }
+  if (fs.existsSync(resolved)) {
+    const realBaseDir = fs.realpathSync(baseDir);
+    const realResolved = fs.realpathSync(resolved);
+    if (!realResolved.startsWith(realBaseDir + path.sep)) {
+      throw new Error(`Report path escapes reports directory: ${fileName}`);
+    }
+    return realResolved;
+  }
   return resolved;
 }
 

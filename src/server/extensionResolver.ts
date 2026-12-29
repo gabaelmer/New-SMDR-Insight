@@ -514,6 +514,24 @@ export function assignExtensionToEmployee(params: {
   let resolvedCallCount = 0;
   if (params.applyToHistoricalUnassigned !== false) {
     const newRowEndBound = nextFuture ? subtractOneIsoDay(nextFuture.effective_from) : null;
+    const shiftIsoDate = (iso: string, deltaDays: number): string => {
+      const dt = new Date(`${iso}T00:00:00Z`);
+      dt.setUTCDate(dt.getUTCDate() + deltaDays);
+      return dt.toISOString().slice(0, 10);
+    };
+    const wideStart = shiftIsoDate(effectiveFrom, -1);
+    const wideEnd = newRowEndBound ? shiftIsoDate(newRowEndBound, 1) : null;
+
+    const otherAssignments = db
+      .prepare(
+        `SELECT effective_from, effective_to
+         FROM extension_assignments
+         WHERE extension_id = ?
+           AND employee_id != ?
+           AND (effective_to IS NULL OR effective_to >= effective_from)`
+      )
+      .all(extId, params.employeeId) as Array<{ effective_from: string; effective_to: string | null }>;
+
     const candidateCalls = db
       .prepare(
         `SELECT lc.id, lc.started_at, lc.local_business_date, lc.department_id, lc.cost_center_id, lc.billing_period_id,
@@ -521,27 +539,38 @@ export function assignExtensionToEmployee(params: {
                 EXISTS (
                   SELECT 1 FROM billing_periods bp_lock
                   WHERE bp_lock.status = 'locked'
-                    AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
-                    AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
+                    AND NULLIF(TRIM(lc.local_business_date), '') IS NOT NULL
+                    AND TRIM(lc.local_business_date) >= bp_lock.start_date
+                    AND TRIM(lc.local_business_date) <= bp_lock.end_date
                 ) as is_date_locked
          FROM logical_calls lc
          LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
          WHERE lc.pbx_id = ?
            AND lc.employee_id IS NULL
-           AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?
-           AND (? IS NULL OR COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?)
+           AND (
+             (
+               NULLIF(TRIM(lc.local_business_date), '') IS NOT NULL
+               AND TRIM(lc.local_business_date) >= ?
+               AND (? IS NULL OR TRIM(lc.local_business_date) <= ?)
+               AND NOT EXISTS (
+                 SELECT 1 FROM extension_assignments ea_other
+                 WHERE ea_other.extension_id = ?
+                   AND ea_other.employee_id != ?
+                   AND ea_other.effective_from <= TRIM(lc.local_business_date)
+                   AND (ea_other.effective_to IS NULL OR ea_other.effective_to >= TRIM(lc.local_business_date))
+                   AND (ea_other.effective_to IS NULL OR ea_other.effective_to >= ea_other.effective_from)
+               )
+             )
+             OR (
+               NULLIF(TRIM(lc.local_business_date), '') IS NULL
+               AND substr(lc.started_at, 1, 10) >= ?
+               AND (? IS NULL OR substr(lc.started_at, 1, 10) <= ?)
+             )
+           )
            AND (
              TRIM(COALESCE(lc.extension_number, '')) = ?
              OR (lc.direction = 'INBOUND' AND TRIM(lc.called_party) = ?)
              OR (lc.direction != 'INBOUND' AND TRIM(lc.calling_party) = ?)
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM extension_assignments ea_other
-             WHERE ea_other.extension_id = ?
-               AND ea_other.employee_id != ?
-               AND ea_other.effective_from <= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))
-               AND (ea_other.effective_to IS NULL OR ea_other.effective_to >= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)))
-               AND (ea_other.effective_to IS NULL OR ea_other.effective_to >= ea_other.effective_from)
            )`
       )
       .all(
@@ -549,11 +578,14 @@ export function assignExtensionToEmployee(params: {
         effectiveFrom,
         newRowEndBound,
         newRowEndBound,
-        targetExtNum,
-        targetExtNum,
-        targetExtNum,
         extId,
-        params.employeeId
+        params.employeeId,
+        wideStart,
+        wideEnd,
+        wideEnd,
+        targetExtNum,
+        targetExtNum,
+        targetExtNum
       ) as Array<{
       id: number;
       started_at: string;
@@ -581,12 +613,28 @@ export function assignExtensionToEmployee(params: {
     );
 
     for (const c of candidateCalls) {
-      const missingLocalDate = !c.local_business_date || !c.local_business_date.trim();
+      const trimmedLocalDate = c.local_business_date?.trim() || null;
+      const missingLocalDate = !trimmedLocalDate;
+      const localDate = missingLocalDate
+        ? deriveCallLocalBusinessDate(targetPbxId, c.started_at, null)
+        : trimmedLocalDate;
+
+      if (missingLocalDate) {
+        if (localDate < effectiveFrom || (newRowEndBound && localDate > newRowEndBound)) {
+          continue;
+        }
+        const conflictsWithOther = otherAssignments.some(
+          (oa) => oa.effective_from <= localDate && (oa.effective_to === null || oa.effective_to >= localDate)
+        );
+        if (conflictsWithOther) {
+          continue;
+        }
+      }
+
       const isLocked =
         c.period_status === 'locked' ||
         Boolean(c.is_date_locked) ||
-        (missingLocalDate &&
-          Boolean(getLockedPeriodForDate(deriveCallLocalBusinessDate(targetPbxId, c.started_at, null))));
+        (missingLocalDate && Boolean(getLockedPeriodForDate(localDate)));
       if (isLocked) {
         updateLockedStmt.run(params.employeeId, targetExtNum, c.id);
       } else {

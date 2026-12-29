@@ -645,19 +645,32 @@ export async function dispatchSmtpEmail(
     if (mail.attachmentPath) {
       const resolvedReportsDir = path.resolve(REPORTS_DIR);
       const resolvedAttachment = path.resolve(mail.attachmentPath);
-      if (
-        !resolvedAttachment.startsWith(resolvedReportsDir + path.sep) ||
-        !fs.existsSync(resolvedAttachment) ||
-        !fs.statSync(resolvedAttachment).isFile()
-      ) {
+      let realReportsDir = resolvedReportsDir;
+      let realAttachment = resolvedAttachment;
+      let isValidAttachment = false;
+      try {
+        if (
+          resolvedAttachment.startsWith(resolvedReportsDir + path.sep) &&
+          fs.existsSync(resolvedAttachment)
+        ) {
+          realReportsDir = fs.realpathSync(resolvedReportsDir);
+          realAttachment = fs.realpathSync(resolvedAttachment);
+          isValidAttachment =
+            realAttachment.startsWith(realReportsDir + path.sep) &&
+            fs.statSync(realAttachment).isFile();
+        }
+      } catch {
+        isValidAttachment = false;
+      }
+      if (!isValidAttachment) {
         return {
           ok: false,
           error: 'Scheduled report attachment is missing or unavailable.',
         };
       }
       attachments.push({
-        filename: stripHeaderInjection(mail.attachmentName || path.basename(resolvedAttachment)),
-        path: resolvedAttachment,
+        filename: stripHeaderInjection(mail.attachmentName || path.basename(realAttachment)),
+        path: realAttachment,
       });
     }
 

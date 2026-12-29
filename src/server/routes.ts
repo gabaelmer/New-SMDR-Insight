@@ -9268,15 +9268,16 @@ apiRouter.post(
         `SELECT id, event_kind, channel, target, subject, attachment_name, status, attempt_count, last_error, response_code, created_at, sent_at
          FROM notification_deliveries WHERE id = ?`
       )
-      .get(id);
+      .get(id) as { status?: string } | undefined;
+    const sentOk = out.sent > 0 || updated?.status === 'sent';
     logAudit(
       req.user!.username,
       'RETRY_NOTIFICATION_DELIVERY',
       'notification_deliveries',
       id,
-      `Retried ${row.channel} delivery to ${row.target} (sent=${out.sent}, failed=${out.failed})`
+      `Retried ${row.channel} delivery to ${row.target} (sent=${sentOk ? 1 : 0}, failed=${out.failed})`
     );
-    res.json({ ok: out.sent > 0, result: out, delivery: updated });
+    res.json({ ok: sentOk, result: out, delivery: updated });
   })
 );
 

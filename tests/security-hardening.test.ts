@@ -26,6 +26,8 @@ import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORT
 import { formatTimestamp } from '../src/lib/api.ts';
 import { escapeTsvCell, parseDelimitedRow } from '../src/lib/csv.ts';
 import {
+  dispatchSmtpEmail,
+  getRawNotificationSettings,
   normalizeIsoTimestamp,
   updateNotificationSettings,
   validateWebhookUrl,
@@ -6045,6 +6047,148 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(audioSrc).toContain("if (this.ctx && this.ctx.state === 'closed') {");
     const accountingSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
     expect(accountingSrc).toContain('onClick={() => void handleLockPeriod(currentPeriod.id)}');
+  });
+
+  it('enforces controller-local dates in assignExtensionToEmployee backfill, blocks attachment symlinks, and hardens retry/panel (Pass 47)', async () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, timezone)
+           VALUES (?, ?, '10.99.0.5', 1752, ?, 0, 'Asia/Manila')`
+        )
+        .run(siteRow.id, `Pass47 PBX ${suffix}`, `P47-${suffix.slice(-8)}`).lastInsertRowid
+    );
+    const deptId = Number(
+      db.prepare('INSERT INTO departments (site_id, name) VALUES (?, ?)').run(siteRow.id, `Pass47 Dept ${suffix}`).lastInsertRowid
+    );
+    const empAId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`P47-A-${suffix}`, `Pass47 Emp A ${suffix}`, deptId, siteRow.id).lastInsertRowid
+    );
+    const empBId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`P47-B-${suffix}`, `Pass47 Emp B ${suffix}`, deptId, siteRow.id).lastInsertRowid
+    );
+
+    // 2026-11-30T17:30:00Z is 2026-12-01 01:30:00 in Asia/Manila (+08:00)
+    const callAId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2026-11-30T17:30:00Z', '2026-11-30T17:31:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '4701', '982441111', NULL)`
+        )
+        .run(`p47-call-a-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+    // Blank-string local_business_date crossing into 2026-12-01 Manila
+    const callBId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2026-11-30T17:45:00Z', '2026-11-30T17:46:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '4702', '982442222', '')`
+        )
+        .run(`p47-call-b-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+
+    const extIds: number[] = [];
+    const outsideFile = path.join(testDataDir, `outside-secret-${suffix}.txt`);
+    const symlinkPath = path.join(REPORTS_DIR, `symlink-escape-${suffix}.csv`);
+    try {
+      // Case 1: Assign Emp A starting 2026-12-01 on ext 4701 -> must claim NULL-date call at 2026-11-30T17:30Z
+      const resA = assignExtensionToEmployee({
+        pbxId,
+        extensionNumber: '4701',
+        employeeId: empAId,
+        effectiveFrom: '2026-12-01',
+        applyToHistoricalUnassigned: true,
+      });
+      extIds.push(resA.extensionId);
+      const updatedA = db.prepare('SELECT employee_id FROM logical_calls WHERE id = ?').get(callAId) as {
+        employee_id: number | null;
+      };
+      expect(updatedA.employee_id).toBe(empAId);
+
+      // Case 2: Assign Emp A starting 2026-12-01 on ext 4702 first (do not backfill yet),
+      // then assign Emp B starting 2026-11-01 (auto-bounded to 2026-11-30) -> must NOT claim 2026-12-01 Manila call
+      const resB1 = assignExtensionToEmployee({
+        pbxId,
+        extensionNumber: '4702',
+        employeeId: empAId,
+        effectiveFrom: '2026-12-01',
+        applyToHistoricalUnassigned: false,
+      });
+      extIds.push(resB1.extensionId);
+      assignExtensionToEmployee({
+        pbxId,
+        extensionNumber: '4702',
+        employeeId: empBId,
+        effectiveFrom: '2026-11-01',
+        applyToHistoricalUnassigned: true,
+      });
+      const updatedB = db.prepare('SELECT employee_id FROM logical_calls WHERE id = ?').get(callBId) as {
+        employee_id: number | null;
+      };
+      expect(updatedB.employee_id).toBeNull();
+
+      // F-245: Symlink inside REPORTS_DIR pointing outside must be rejected by dispatchSmtpEmail
+      fs.mkdirSync(REPORTS_DIR, { recursive: true });
+      fs.writeFileSync(outsideFile, 'secret', 'utf8');
+      fs.symlinkSync(outsideFile, symlinkPath);
+      const baseSettings = getRawNotificationSettings();
+      const mailRes = await dispatchSmtpEmail(
+        {
+          ...baseSettings,
+          smtp_host: '127.0.0.1',
+          smtp_port: 2525,
+          smtp_secure: 'none',
+          smtp_from: 'noreply@example.com',
+        },
+        {
+          to: ['ops@example.com'],
+          subject: 'Symlink test',
+          text: 'Body',
+          attachmentPath: symlinkPath,
+          attachmentName: 'report.csv',
+        }
+      );
+      expect(mailRes.ok).toBe(false);
+      expect(mailRes.error).toContain('missing or unavailable');
+    } finally {
+      if (fs.existsSync(symlinkPath) || fs.lstatSync(symlinkPath, { throwIfNoEntry: false })) {
+        fs.rmSync(symlinkPath, { force: true });
+      }
+      if (fs.existsSync(outsideFile)) {
+        fs.rmSync(outsideFile, { force: true });
+      }
+      for (const extId of extIds) {
+        db.prepare('DELETE FROM extension_assignments WHERE extension_id = ?').run(extId);
+        db.prepare('DELETE FROM extensions WHERE id = ?').run(extId);
+      }
+      db.prepare('DELETE FROM unknown_extensions WHERE pbx_id = ?').run(pbxId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?)').run(callAId, callBId);
+      db.prepare('DELETE FROM employees WHERE id IN (?, ?)').run(empAId, empBId);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+
+    const schedulerSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/reportScheduler.ts'), 'utf8');
+    expect(schedulerSrc).toContain('const realResolved = fs.realpathSync(resolved);');
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    expect(routesSrc).toContain("const sentOk = out.sent > 0 || updated?.status === 'sent';");
+    const panelSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DeliverySettingsPanel.tsx'), 'utf8');
+    expect(panelSrc).toContain("onClick={() => void handleTest('email')}");
+    expect(panelSrc).toContain("onClick={() => void handleTest('webhook')}");
+    expect(panelSrc).toContain('onClick={() => void handleRetry(row.id)}');
+    expect(panelSrc).toMatch(/aria-label="Test email recipient"\s*disabled=\{saving \|\| testingChannel !== null\}/);
   });
 });
 

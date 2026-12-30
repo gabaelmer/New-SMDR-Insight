@@ -287,8 +287,8 @@ export function syncUnknownExtensionRegistryState(pbxId: number, extensionNumber
   const stats = db
     .prepare(
       `SELECT COUNT(DISTINCT lc.id) as cnt,
-              MIN(COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) as first_seen,
-              MAX(COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) as last_seen
+              MIN(COALESCE(NULLIF(TRIM(lc.local_business_date), ''), local_date_tz(lc.started_at, (SELECT COALESCE(NULLIF(TRIM(p_lbd.timezone), ''), NULLIF(TRIM(s_lbd.timezone), ''), NULLIF(TRIM(e_lbd.timezone), ''), 'Asia/Manila') FROM pbx_systems p_lbd LEFT JOIN sites s_lbd ON s_lbd.id = COALESCE(lc.site_id, p_lbd.site_id) LEFT JOIN enterprises e_lbd ON e_lbd.id = s_lbd.enterprise_id WHERE p_lbd.id = lc.pbx_id)))) as first_seen,
+              MAX(COALESCE(NULLIF(TRIM(lc.local_business_date), ''), local_date_tz(lc.started_at, (SELECT COALESCE(NULLIF(TRIM(p_lbd.timezone), ''), NULLIF(TRIM(s_lbd.timezone), ''), NULLIF(TRIM(e_lbd.timezone), ''), 'Asia/Manila') FROM pbx_systems p_lbd LEFT JOIN sites s_lbd ON s_lbd.id = COALESCE(lc.site_id, p_lbd.site_id) LEFT JOIN enterprises e_lbd ON e_lbd.id = s_lbd.enterprise_id WHERE p_lbd.id = lc.pbx_id)))) as last_seen
        FROM logical_calls lc
        LEFT JOIN call_legs cl ON cl.logical_call_id = lc.id
        WHERE lc.pbx_id = ?
@@ -436,7 +436,7 @@ export function assignExtensionToEmployee(params: {
     if (historyCount === 0 && params.applyToHistoricalUnassigned !== false) {
       const earliest = db
         .prepare(
-          `SELECT MIN(COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) as min_date
+          `SELECT MIN(COALESCE(NULLIF(TRIM(lc.local_business_date), ''), local_date_tz(lc.started_at, (SELECT COALESCE(NULLIF(TRIM(p_lbd.timezone), ''), NULLIF(TRIM(s_lbd.timezone), ''), NULLIF(TRIM(e_lbd.timezone), ''), 'Asia/Manila') FROM pbx_systems p_lbd LEFT JOIN sites s_lbd ON s_lbd.id = COALESCE(lc.site_id, p_lbd.site_id) LEFT JOIN enterprises e_lbd ON e_lbd.id = s_lbd.enterprise_id WHERE p_lbd.id = lc.pbx_id)))) as min_date
            FROM logical_calls lc
            WHERE lc.pbx_id = ?
              AND lc.employee_id IS NULL
@@ -447,7 +447,10 @@ export function assignExtensionToEmployee(params: {
              )`
         )
         .get(targetPbxId, targetExtNum, targetExtNum, targetExtNum) as { min_date: string | null } | undefined;
-      effectiveFrom = earliest?.min_date && earliest.min_date < '2000-01-01' ? earliest.min_date : '2000-01-01';
+      effectiveFrom =
+        earliest?.min_date && /^\d{4}-\d{2}-\d{2}$/.test(earliest.min_date) && earliest.min_date < '2000-01-01'
+          ? earliest.min_date
+          : '2000-01-01';
     } else {
       effectiveFrom = todayIso;
     }

@@ -2,7 +2,12 @@ import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { DEFAULT_CONTROLLER_TIMEZONE, getLocalHourFromIso, isAfterHoursIso } from './smdr/timezone.ts';
+import {
+  DEFAULT_CONTROLLER_TIMEZONE,
+  getLocalHourFromIso,
+  isAfterHoursIso,
+  utcIsoToLocalDate,
+} from './smdr/timezone.ts';
 
 export const DATA_DIR = process.env.SMDR_DATA_DIR
   ? path.resolve(process.env.SMDR_DATA_DIR)
@@ -73,6 +78,16 @@ function configureVerifiedDatabase(targetPath: string): Database.Database {
         const tz =
           typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : DEFAULT_CONTROLLER_TIMEZONE;
         return getLocalHourFromIso(startedAtIso, tz);
+      }
+    );
+    instance.function(
+      'local_date_tz',
+      { deterministic: true },
+      (startedAtIso: unknown, timeZone: unknown): string => {
+        if (typeof startedAtIso !== 'string' || !startedAtIso) return '';
+        const tz =
+          typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : DEFAULT_CONTROLLER_TIMEZONE;
+        return utcIsoToLocalDate(startedAtIso, tz);
       }
     );
     return instance;
@@ -1153,6 +1168,10 @@ function migrateAlertRuleDefaults(): void {
 const REQUIRED_BACKUP_TABLES = ['enterprises', 'sites', 'pbx_systems', 'users', 'logical_calls', 'alert_rules'];
 
 export function validateBackupDatabaseFile(candidatePath: string): void {
+  const st = fs.lstatSync(candidatePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error('Backup file must be a regular non-symlink file.');
+  }
   const headerBuf = Buffer.alloc(16);
   const fd = fs.openSync(candidatePath, 'r');
   try {
@@ -1197,7 +1216,16 @@ export async function restoreDatabaseFromBackupFile(candidatePath: string): Prom
     throw new Error('Invalid pre-restore backup path.');
   }
 
-  await db.backup(preRestorePath);
+  try {
+    await db.backup(preRestorePath);
+  } catch (err) {
+    try {
+      fs.rmSync(preRestorePath, { force: true });
+    } catch {
+      // Ignore partial snapshot cleanup failure
+    }
+    throw err;
+  }
 
   try {
     db.pragma('wal_checkpoint(TRUNCATE)');
@@ -1221,6 +1249,12 @@ export async function restoreDatabaseFromBackupFile(candidatePath: string): Prom
     db = configureVerifiedDatabase(DB_PATH);
     initSchema();
   } catch (err) {
+    // Close any partially reopened handle before cleaning sidecars and rolling back
+    try {
+      db.close();
+    } catch {
+      // Best-effort close before restoring pre-restore snapshot
+    }
     // Roll back to pre-restore snapshot if replacement fails
     for (const suffix of ['-wal', '-shm', '-journal']) {
       try {

@@ -314,10 +314,12 @@ export function processAndCorrelateParsedLeg(params: {
     );
   }
 
-  let logicalCallId: number;
+  const pendingAlertEventIds: number[] = [];
+  const correlateResult = db.transaction(() => {
+    let logicalCallId: number;
 
-  if (logicalCall) {
-    logicalCallId = logicalCall.id;
+    if (logicalCall) {
+      logicalCallId = logicalCall.id;
     const newLegCount = logicalCall.leg_count + 1;
     const minStart = logicalCall.started_at < startedAtIso ? logicalCall.started_at : startedAtIso;
     const maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
@@ -406,7 +408,8 @@ export function processAndCorrelateParsedLeg(params: {
           startedAtIso: minStart,
           timeZone: controllerTz,
           targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
-        }
+        },
+        pendingAlertEventIds
       );
     } else {
       db.prepare(
@@ -534,7 +537,8 @@ export function processAndCorrelateParsedLeg(params: {
         startedAtIso,
         timeZone: controllerTz,
         targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
-      }
+      },
+      pendingAlertEventIds
     );
   }
 
@@ -594,7 +598,14 @@ export function processAndCorrelateParsedLeg(params: {
     "UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ?, correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"
   ).run(parsed.profileCode ?? null, params.rawRecordId);
 
-  return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
+    return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
+  })();
+
+  for (const alertEventId of pendingAlertEventIds) {
+    enqueueAlertNotification(alertEventId);
+  }
+
+  return correlateResult;
 }
 
 function evaluateAlertsForCall(
@@ -608,8 +619,16 @@ function evaluateAlertsForCall(
     startedAtIso?: string;
     timeZone?: string;
     targetNumber?: string | null;
-  }
+  },
+  alertIdsOut?: number[]
 ): void {
+  const queueAlert = (alertEventId: number) => {
+    if (alertIdsOut) {
+      alertIdsOut.push(alertEventId);
+    } else {
+      enqueueAlertNotification(alertEventId);
+    }
+  };
   const rules = db.prepare('SELECT id, name, rule_type, threshold_value, severity FROM alert_rules WHERE enabled = 1').all() as Array<{
     id: number;
     name: string;
@@ -639,7 +658,7 @@ function evaluateAlertsForCall(
         r.name,
         `Call #${logicalCallId} subscriber charge ₱${(chargeCentavos / 100).toFixed(2)} exceeded threshold ₱${(r.threshold_value / 100).toFixed(2)}.`
       );
-      enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+      queueAlert(Number(evInfo.lastInsertRowid));
     } else if (r.rule_type === 'long_duration_sec' && durationSec >= r.threshold_value) {
       const evInfo = db.prepare(
         'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
@@ -651,7 +670,7 @@ function evaluateAlertsForCall(
         r.name,
         `Call #${logicalCallId} duration ${durationSec}s exceeded threshold ${r.threshold_value}s.`
       );
-      enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+      queueAlert(Number(evInfo.lastInsertRowid));
     } else if (r.rule_type === 'idd_call' && destinationType === 'IDD') {
       const evInfo = db.prepare(
         'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
@@ -663,7 +682,7 @@ function evaluateAlertsForCall(
         r.name,
         `International IDD call #${logicalCallId} detected (${durationSec}s).`
       );
-      enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+      queueAlert(Number(evInfo.lastInsertRowid));
     } else if (
       r.rule_type === 'after_hours' &&
       isOutbound &&
@@ -687,7 +706,7 @@ function evaluateAlertsForCall(
         r.name,
         `Outside business hours outbound call #${logicalCallId} at ${localStamp} (${tz}).`
       );
-      enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+      queueAlert(Number(evInfo.lastInsertRowid));
     } else if (r.rule_type === 'repeated_destination' && isOutbound && targetNum && r.threshold_value >= 2) {
       const cntRow = db
         .prepare(
@@ -707,7 +726,7 @@ function evaluateAlertsForCall(
           r.name,
           `Destination ${targetNum} called ${cntRow.cnt} times (threshold ${r.threshold_value}).`
         );
-        enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+        queueAlert(Number(evInfo.lastInsertRowid));
       }
     }
   }

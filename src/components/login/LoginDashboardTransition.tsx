@@ -1,5 +1,5 @@
 import { motion } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export interface ScreenRectSnapshot {
   top: number;
@@ -76,13 +76,16 @@ export function LoginDashboardTransition({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
   useEffect(() => {
     const maxWaitMs = reducedMotion ? 240 : direction === 'entering-dashboard' ? 980 : 860;
     const timer = setTimeout(() => {
-      onComplete();
+      onCompleteRef.current();
     }, maxWaitMs);
     return () => clearTimeout(timer);
-  }, [direction, reducedMotion, onComplete]);
+  }, [direction, reducedMotion]);
 
   if (reducedMotion) {
     return (

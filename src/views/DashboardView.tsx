@@ -418,7 +418,7 @@ export function DashboardView({
         <span>{errorMsg || 'Dashboard metrics are unavailable.'}</span>
         <button
           type="button"
-          onClick={() => loadDashboard(false)}
+          onClick={() => void loadDashboard(false)}
           className="glass-btn-secondary px-3 py-1.5 font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
@@ -994,7 +994,7 @@ export function DashboardView({
 
           <button
             type="button"
-            onClick={() => loadDashboard(false)}
+            onClick={() => void loadDashboard(false)}
             disabled={loading}
             className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
             title="Refresh dashboard"
@@ -1639,7 +1639,7 @@ export function DashboardView({
             <button
               type="button"
               disabled={loading}
-              onClick={() => loadDashboard(false)}
+              onClick={() => void loadDashboard(false)}
               className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap disabled:opacity-60"
             >
               <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />

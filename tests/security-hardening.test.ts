@@ -22,7 +22,7 @@ import {
   verifyCookieCsrf,
   verifyPassword,
 } from '../src/server/auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR } from '../src/server/db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, IMPORTS_DIR, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR, validateBackupDatabaseFile } from '../src/server/db.ts';
 import { formatTimestamp } from '../src/lib/api.ts';
 import { escapeTsvCell, parseDelimitedRow } from '../src/lib/csv.ts';
 import {
@@ -32,19 +32,20 @@ import {
   updateNotificationSettings,
   validateWebhookUrl,
 } from '../src/server/notifications.ts';
-import { hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked } from '../src/server/periodLocks.ts';
+import { hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked, OPEN_PERIOD_CALL_PREDICATE } from '../src/server/periodLocks.ts';
 import { assignExtensionToEmployee, ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
-import { parseCsvTable, runCarrierReconciliation } from '../src/server/reconciliation.ts';
+import { parseCsvTable, parseInvoiceDate, runCarrierReconciliation } from '../src/server/reconciliation.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
-import { processDueReportSchedules } from '../src/server/reportScheduler.ts';
-import { previewDataRetention } from '../src/server/retention.ts';
-import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt, resolveExistingContainedFile } from '../src/server/routes.ts';
+import { processDueReportSchedules, resolveSafeReportPath } from '../src/server/reportScheduler.ts';
+import { listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
+import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt, resolveExistingContainedFile, resolveUploadedImportFile } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { classifyCallLeg } from '../src/server/smdr/classifier.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
 import { appendToDiskSpool, smdrCollector } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
+import { getUiThemeSettings, saveUiThemeSettings } from '../src/server/theme.ts';
 
 afterAll(() => {
   try {
@@ -6243,6 +6244,668 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(reportsViewSrc).toContain('onClick={() => void handleLoadScheduleRuns(s)}');
     expect(reportsViewSrc).toContain('onClick={() => void handleRunScheduleNow(s)}');
     expect(reportsViewSrc).toContain('onClick={() => void handleToggleSchedule(s)}');
+  });
+
+  it('removes duplicate socket error diagnostic, cleans up orphaned archive on rollback, and resolves legacy NULL/blank report dates in controller timezone (Pass 49)', () => {
+    const collectorSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/smdr/collector.ts'), 'utf8');
+    const errorBlockMatch = collectorSrc.match(/socket\.on\('error',\s*\(err\)\s*=>\s*\{([\s\S]*?)\}\);/);
+    expect(errorBlockMatch).not.toBeNull();
+    expect(errorBlockMatch?.[1] ?? '').not.toContain('recordFrameDiagnosticAndClear');
+    expect(errorBlockMatch?.[1] ?? '').toContain('scheduleReconnect(`Socket error: ${err.message}`)');
+
+    const tzRow = db
+      .prepare(
+        "SELECT local_date_tz('2026-11-30T17:30:00Z', 'Asia/Manila') as mnl, local_date_tz('2026-11-30T17:30:00Z', 'UTC') as utc, local_date_tz('', 'Asia/Manila') as empty_val"
+      )
+      .get() as { mnl: string; utc: string; empty_val: string };
+    expect(tzRow).toEqual({ mnl: '2026-12-01', utc: '2026-11-30', empty_val: '' });
+
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, timezone)
+           VALUES (?, ?, '127.0.0.1', 1752, ?, 0, 'Asia/Manila')`
+        )
+        .run(siteRow.id, `Pass49 PBX ${suffix}`, `P49-${suffix}`).lastInsertRowid
+    );
+    const deptId = Number(
+      db
+        .prepare('INSERT INTO departments (site_id, name) VALUES (?, ?)')
+        .run(siteRow.id, `Pass49 Dept ${suffix}`).lastInsertRowid
+    );
+    const empId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`P49E-${suffix}`, `Pass49 Caller ${suffix}`, deptId, siteRow.id).lastInsertRowid
+    );
+    const extId = Number(
+      db
+        .prepare('INSERT INTO extensions (pbx_id, extension_number, label) VALUES (?, ?, ?)')
+        .run(pbxId, '4901', 'Pass49 Ext').lastInsertRowid
+    );
+    db.prepare(
+      'INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, ?, ?)'
+    ).run(extId, empId, '2026-12-01', '2026-12-31');
+
+    const callNullId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2026-11-30T17:30:00Z', '2026-11-30T17:31:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '4901', '982449901', NULL)`
+        )
+        .run(`p49-call-null-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+    const callBlankId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2026-11-30T17:45:00Z', '2026-11-30T17:46:00Z', 45, 45,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '4902', '982449902', '   ')`
+        )
+        .run(`p49-call-blank-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+    const eventId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_connection_events (pbx_id, event_type, message, occurred_at)
+           VALUES (?, 'disconnected', ?, '2020-01-01 00:00:00')`
+        )
+        .run(pbxId, `p49-old-event-${suffix}`).lastInsertRowid
+    );
+
+    const triggerName = `trg_p49_fail_del_${suffix.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+    fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
+    const archivesBefore = new Set(fs.readdirSync(ARCHIVES_DIR));
+
+    try {
+      const dec1Detail = buildReportDataset('detailed_calls', {
+        siteId: siteRow.id,
+        startDate: '2026-12-01',
+        endDate: '2026-12-01',
+        search: '98244990',
+      });
+      expect(dec1Detail.totalCalls).toBe(2);
+
+      const nov30Detail = buildReportDataset('detailed_calls', {
+        siteId: siteRow.id,
+        startDate: '2026-11-30',
+        endDate: '2026-11-30',
+        search: '98244990',
+      });
+      expect(nov30Detail.totalCalls).toBe(0);
+
+      const empSearchDec1 = buildReportDataset('detailed_calls', {
+        siteId: siteRow.id,
+        startDate: '2026-12-01',
+        endDate: '2026-12-01',
+        search: `Pass49 Caller ${suffix}`,
+      });
+      expect(empSearchDec1.totalCalls).toBe(1);
+
+      const dailyDec1 = buildReportDataset('daily_usage', {
+        siteId: siteRow.id,
+        startDate: '2026-12-01',
+        endDate: '2026-12-01',
+        groupBy: 'day',
+        search: '98244990',
+      });
+      expect(dailyDec1.rows.length).toBe(1);
+      expect(dailyDec1.rows[0]?.[0]).toBe('2026-12-01');
+      expect(dailyDec1.totalCalls).toBe(2);
+
+      const concurrencyDec1 = buildReportDataset('trunk_concurrency', {
+        siteId: siteRow.id,
+        startDate: '2026-12-01',
+        endDate: '2026-12-01',
+        search: '98244990',
+      });
+      expect(concurrencyDec1.totalCalls).toBe(2);
+
+      db.exec(
+        `CREATE TRIGGER ${triggerName} BEFORE DELETE ON pbx_connection_events
+         WHEN OLD.id = ${eventId}
+         BEGIN SELECT RAISE(ABORT, 'simulated delete failure'); END;`
+      );
+
+      expect(() =>
+        runDataRetention({
+          triggeredBy: 'pass49-test',
+          policyOverride: {
+            enabled: true,
+            archiveBeforePurge: true,
+            rawRecordsDays: 0,
+            callRecordsDays: 0,
+            eventsAndAlertsDays: 7,
+            auditLogsDays: 0,
+            backupRetentionCount: 0,
+          },
+          now: Date.parse('2026-12-29T00:00:00Z'),
+        })
+      ).toThrow(/simulated delete failure/);
+
+      const eventStillExists = db
+        .prepare('SELECT id FROM pbx_connection_events WHERE id = ?')
+        .get(eventId) as { id: number } | undefined;
+      expect(eventStillExists?.id).toBe(eventId);
+
+      const archivesAfter = fs.readdirSync(ARCHIVES_DIR).filter((name) => !archivesBefore.has(name));
+      expect(archivesAfter).toEqual([]);
+    } finally {
+      db.exec(`DROP TRIGGER IF EXISTS ${triggerName}`);
+      db.prepare('DELETE FROM pbx_connection_events WHERE id = ?').run(eventId);
+      db.prepare('DELETE FROM extension_assignments WHERE extension_id = ?').run(extId);
+      db.prepare('DELETE FROM extensions WHERE id = ?').run(extId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?)').run(callNullId, callBlankId);
+      db.prepare('DELETE FROM employees WHERE id = ?').run(empId);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+      for (const name of fs.readdirSync(ARCHIVES_DIR)) {
+        if (!archivesBefore.has(name)) {
+          fs.rmSync(path.join(ARCHIVES_DIR, name), { force: true });
+        }
+      }
+    }
+  });
+
+  it('enforces controller-local dates in OPEN_PERIOD_CALL_PREDICATE and effectiveFrom defaults, blocks archive symlinks, uses local audit export stamp, and guards alert ack (Pass 50)', () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const siteRow = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, timezone)
+           VALUES (?, ?, '127.0.0.1', 1752, ?, 0, 'Asia/Manila')`
+        )
+        .run(siteRow.id, `Pass50 PBX ${suffix}`, `P50-${suffix}`).lastInsertRowid
+    );
+    const deptId = Number(
+      db
+        .prepare('INSERT INTO departments (site_id, name) VALUES (?, ?)')
+        .run(siteRow.id, `Pass50 Dept ${suffix}`).lastInsertRowid
+    );
+    const empId = Number(
+      db
+        .prepare('INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES (?, ?, ?, ?)')
+        .run(`P50E-${suffix}`, `Pass50 Emp ${suffix}`, deptId, siteRow.id).lastInsertRowid
+    );
+    const periodId = Number(
+      db
+        .prepare(
+          `INSERT INTO billing_periods (period_code, start_date, end_date, status)
+           VALUES (?, '2029-12-01', '2029-12-31', 'locked')`
+        )
+        .run(`P50-LOCK-${suffix}`).lastInsertRowid
+    );
+    const callNullLockedId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2029-11-30T17:30:00Z', '2029-11-30T17:31:00Z', 60, 60,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '5001', '982450001', NULL)`
+        )
+        .run(`p50-null-locked-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+    const callBlankLockedId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2029-11-30T17:45:00Z', '2029-11-30T17:46:00Z', 45, 45,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '5002', '982450002', '   ')`
+        )
+        .run(`p50-blank-locked-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+    const callOpenId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+             correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+             direction, destination_type, outcome, billing_status, calling_party, called_party, local_business_date
+           ) VALUES (?, ?, ?, '2029-11-30T15:30:00Z', '2029-11-30T15:31:00Z', 30, 30,
+             'OUTBOUND', 'LOCAL', 'ANSWERED', 'FREE', '5003', '982450003', '   ')`
+        )
+        .run(`p50-blank-open-${suffix}`, pbxId, siteRow.id).lastInsertRowid
+    );
+
+    const outsideArchive = path.join(testDataDir, `p50-outside-${suffix}.json.gz`);
+    const symlinkArchive = path.join(ARCHIVES_DIR, `p50-link-${suffix}.json.gz`);
+    let createdExtId: number | null = null;
+    fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
+    fs.writeFileSync(outsideArchive, 'outside-secret', 'utf8');
+    fs.symlinkSync(outsideArchive, symlinkArchive);
+
+    try {
+      const openIds = db
+        .prepare(
+          `SELECT lc.id
+           FROM logical_calls lc
+           LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+           WHERE lc.id IN (?, ?, ?) AND ${OPEN_PERIOD_CALL_PREDICATE}`
+        )
+        .all(callNullLockedId, callBlankLockedId, callOpenId) as Array<{ id: number }>;
+      expect(openIds.map((r) => r.id)).toEqual([callOpenId]);
+
+      const assigned = assignExtensionToEmployee({
+        pbxId,
+        extensionNumber: '5002',
+        employeeId: empId,
+        applyToHistoricalUnassigned: true,
+      });
+      createdExtId = assigned.extensionId;
+      const assignmentRow = db
+        .prepare('SELECT effective_from FROM extension_assignments WHERE extension_id = ?')
+        .get(createdExtId) as { effective_from: string };
+      expect(assignmentRow.effective_from).toBe('2000-01-01');
+
+      const archives = listArchiveFiles();
+      expect(archives.some((a) => a.fileName === `p50-link-${suffix}.json.gz`)).toBe(false);
+    } finally {
+      fs.rmSync(symlinkArchive, { force: true });
+      fs.rmSync(outsideArchive, { force: true });
+      if (createdExtId !== null) {
+        db.prepare('DELETE FROM extension_assignments WHERE extension_id = ?').run(createdExtId);
+        db.prepare('DELETE FROM extensions WHERE id = ?').run(createdExtId);
+      }
+      db.prepare('DELETE FROM unknown_extensions WHERE pbx_id = ?').run(pbxId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?, ?)').run(callNullLockedId, callBlankLockedId, callOpenId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      db.prepare('DELETE FROM employees WHERE id = ?').run(empId);
+      db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    expect(routesSrc).toContain('const stamp = utcIsoToLocalDate(new Date(), getEnterpriseDefaultTimeZone());');
+
+    const reportsViewSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/ReportsAlertsView.tsx'), 'utf8');
+    expect(reportsViewSrc).toContain('const [ackingAlertId, setAckingAlertId] = useState<number | null>(null);');
+    expect(reportsViewSrc).toContain('disabled={ackingAlertId !== null || ackingSelected}');
+    expect(reportsViewSrc).toContain('onClick={() => void handleAckAlert(ev.id)}');
+    expect(reportsViewSrc).toContain('onClick={() => void handleExport(\'csv\')}');
+
+    const pbxViewSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/PbxOrganizationView.tsx'), 'utf8');
+    expect(pbxViewSrc).toContain('onClick={() => void handleTestConnectivity(selectedPbx.id, selectedPbx.name)}');
+    expect(pbxViewSrc).toContain('onClick={() => void handleDeleteDepartment(d.id, d.name)}');
+
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
+    expect(adminSrc).toContain('onClick={() => void handlePreviewRetention()}');
+  });
+
+  it('rejects symlinks in upload and download containment helpers, cleans up partial backups, and voids remaining async click handlers (Pass 51)', () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    fs.mkdirSync(IMPORTS_DIR, { recursive: true });
+    fs.mkdirSync(REPORTS_DIR, { recursive: true });
+
+    const validImport = path.join(IMPORTS_DIR, `p51-valid-${suffix}.csv`);
+    const internalLinkImport = path.join(IMPORTS_DIR, `p51-inlink-${suffix}.csv`);
+    const outsideImport = path.join(testDataDir, `p51-outside-${suffix}.csv`);
+    const externalLinkImport = path.join(IMPORTS_DIR, `p51-extlink-${suffix}.csv`);
+    const importDir = path.join(IMPORTS_DIR, `p51-dir-${suffix}`);
+    const validReport = path.join(REPORTS_DIR, `p51-report-${suffix}.csv`);
+    const internalLinkReport = path.join(REPORTS_DIR, `p51-report-link-${suffix}.csv`);
+
+    fs.writeFileSync(validImport, 'col\n1\n', 'utf8');
+    fs.writeFileSync(outsideImport, 'secret', 'utf8');
+    fs.symlinkSync(validImport, internalLinkImport);
+    fs.symlinkSync(outsideImport, externalLinkImport);
+    fs.mkdirSync(importDir, { recursive: true });
+    fs.writeFileSync(validReport, 'a,b\n1,2\n', 'utf8');
+    fs.symlinkSync(validReport, internalLinkReport);
+
+    try {
+      expect(resolveUploadedImportFile(validImport)).toBe(fs.realpathSync(validImport));
+      expect(resolveUploadedImportFile(internalLinkImport)).toBeNull();
+      expect(resolveUploadedImportFile(externalLinkImport)).toBeNull();
+      expect(resolveUploadedImportFile(outsideImport)).toBeNull();
+      expect(resolveUploadedImportFile(importDir)).toBeNull();
+      expect(resolveUploadedImportFile('')).toBeNull();
+
+      expect(resolveExistingContainedFile(REPORTS_DIR, `p51-report-${suffix}.csv`)).toBe(fs.realpathSync(validReport));
+      expect(resolveExistingContainedFile(REPORTS_DIR, `p51-report-link-${suffix}.csv`)).toBeNull();
+    } finally {
+      fs.rmSync(internalLinkImport, { force: true });
+      fs.rmSync(externalLinkImport, { force: true });
+      fs.rmSync(validImport, { force: true });
+      fs.rmSync(outsideImport, { force: true });
+      fs.rmSync(importDir, { recursive: true, force: true });
+      fs.rmSync(internalLinkReport, { force: true });
+      fs.rmSync(validReport, { force: true });
+    }
+
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    expect((routesSrc.match(/resolveUploadedImportFile\(/g) || []).length).toBeGreaterThanOrEqual(5);
+    expect(routesSrc).toContain('if (err && !res.headersSent)');
+    expect(routesSrc).toContain('fs.rmSync(dest, { force: true })');
+
+    const dbSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/db.ts'), 'utf8');
+    expect(dbSrc).toContain('fs.rmSync(preRestorePath, { force: true })');
+
+    const dashSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/DashboardView.tsx'), 'utf8');
+    expect(dashSrc).toContain('onClick={() => void loadDashboard(false)}');
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/CallRecordsView.tsx'), 'utf8');
+    expect(callsSrc).toContain('onClick={() => void loadCalls(page - 1)}');
+    expect(callsSrc).toContain('onClick={() => void loadUnknownAccountCodes(unknownAccountCodesPage + 1)}');
+    const acctSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(acctSrc).toContain('onClick={() => void loadData()}');
+    const inspSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/SmdrInspectorView.tsx'), 'utf8');
+    expect(inspSrc).toContain('onClick={() => void handleReprocess(err.id)}');
+    const drawerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallDetailDrawer.tsx'), 'utf8');
+    expect(drawerSrc).toContain('onClick={() => void handleCopyRaw(leg)}');
+    const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
+    expect(reconSrc).toContain('onClick={() => void handleDeleteBatch(activeBatch.id)}');
+  });
+
+  it('rejects symlinks in report scheduler paths and SMTP email attachments, excludes symlinks in spool/backup scans, and passes normalized savedTheme (Pass 52)', async () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    fs.mkdirSync(REPORTS_DIR, { recursive: true });
+
+    const validReportName = `p52-valid-${suffix}.csv`;
+    const missingReportName = `p52-missing-${suffix}.csv`;
+    const internalLinkName = `p52-inlink-${suffix}.csv`;
+    const danglingLinkName = `p52-dangling-${suffix}.csv`;
+    const externalLinkName = `p52-extlink-${suffix}.csv`;
+    const dirName = `p52-dir-${suffix}`;
+
+    const validReport = path.join(REPORTS_DIR, validReportName);
+    const outsideReport = path.join(testDataDir, `p52-outside-${suffix}.csv`);
+    const internalLink = path.join(REPORTS_DIR, internalLinkName);
+    const danglingLink = path.join(REPORTS_DIR, danglingLinkName);
+    const externalLink = path.join(REPORTS_DIR, externalLinkName);
+    const reportDir = path.join(REPORTS_DIR, dirName);
+
+    fs.writeFileSync(validReport, 'a,b\n1,2\n', 'utf8');
+    fs.writeFileSync(outsideReport, 'secret\n', 'utf8');
+    fs.symlinkSync(validReport, internalLink);
+    fs.symlinkSync(path.join(REPORTS_DIR, `p52-nope-${suffix}.csv`), danglingLink);
+    fs.symlinkSync(outsideReport, externalLink);
+    fs.mkdirSync(reportDir, { recursive: true });
+
+    try {
+      expect(resolveSafeReportPath(validReportName)).toBe(fs.realpathSync(validReport));
+      expect(resolveSafeReportPath(missingReportName)).toBe(path.resolve(REPORTS_DIR, missingReportName));
+      expect(() => resolveSafeReportPath(internalLinkName)).toThrow(/regular file/i);
+      expect(() => resolveSafeReportPath(danglingLinkName)).toThrow(/regular file/i);
+      expect(() => resolveSafeReportPath(externalLinkName)).toThrow(/regular file/i);
+      expect(() => resolveSafeReportPath(dirName)).toThrow(/regular file/i);
+
+      const settings = getRawNotificationSettings();
+      const smtpRes = await dispatchSmtpEmail(
+        {
+          ...settings,
+          smtp_host: '127.0.0.1',
+          smtp_port: 2525,
+          smtp_from: 'noreply@example.com',
+          smtp_secure: 'none',
+          smtp_username: '',
+          smtp_password_enc: '',
+          smtp_reject_unauthorized: 0,
+        },
+        {
+          to: ['ops@example.com'],
+          subject: 'Pass 52 Symlink Test',
+          text: 'Should reject symlink attachment.',
+          attachmentPath: internalLink,
+          attachmentName: internalLinkName,
+        }
+      );
+      expect(smtpRes.ok).toBe(false);
+      expect(smtpRes.error).toBe('Scheduled report attachment is missing or unavailable.');
+    } finally {
+      fs.rmSync(internalLink, { force: true });
+      fs.rmSync(danglingLink, { force: true });
+      fs.rmSync(externalLink, { force: true });
+      fs.rmSync(validReport, { force: true });
+      fs.rmSync(outsideReport, { force: true });
+      fs.rmSync(reportDir, { recursive: true, force: true });
+    }
+
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    expect((routesSrc.match(/fs\.lstatSync\(path\.join\((?:SPOOL_DIR|BACKUPS_DIR), f\), \{ throwIfNoEntry: false \}\)/g) || []).length).toBe(3);
+
+    const popoverSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/WorkspaceAppearancePopover.tsx'), 'utf8');
+    expect(popoverSrc).toContain('onThemeChange(savedTheme);');
+  });
+
+  it('rejects symlink/directory SMDR spools, preserves explicit offset invoice dates, guards delivery key file creation, and adds modal backdrop roles (Pass 53)', () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const spoolId = 990001;
+    fs.mkdirSync(SPOOL_DIR, { recursive: true });
+    const spoolPath = path.join(SPOOL_DIR, `pbx_${spoolId}.spool`);
+    const targetFile = path.join(testDataDir, `p53-target-${suffix}.txt`);
+    fs.writeFileSync(targetFile, 'KEEP_INTACT\n', 'utf8');
+
+    try {
+      // Symlink to existing file must be rejected without modifying target
+      fs.symlinkSync(targetFile, spoolPath);
+      expect(() => appendToDiskSpool(spoolId, 'SHOULD_NOT_WRITE')).toThrow(/not a regular file/i);
+      expect(fs.readFileSync(targetFile, 'utf8')).toBe('KEEP_INTACT\n');
+      fs.rmSync(spoolPath, { force: true });
+
+      // Dangling symlink must be rejected without creating target
+      const danglingTarget = path.join(testDataDir, `p53-dangling-${suffix}.txt`);
+      fs.symlinkSync(danglingTarget, spoolPath);
+      expect(() => appendToDiskSpool(spoolId, 'SHOULD_NOT_CREATE')).toThrow(/not a regular file/i);
+      expect(fs.existsSync(danglingTarget)).toBe(false);
+      fs.rmSync(spoolPath, { force: true });
+
+      // Directory at spool path must be rejected
+      fs.mkdirSync(spoolPath, { recursive: true });
+      expect(() => appendToDiskSpool(spoolId, 'SHOULD_NOT_DIR')).toThrow(/not a regular file/i);
+    } finally {
+      fs.rmSync(spoolPath, { recursive: true, force: true });
+      fs.rmSync(targetFile, { force: true });
+    }
+
+    // Explicit timezone offsets keep the invoice's stated calendar date
+    expect(parseInvoiceDate('Dec 1, 2026 02:00 +0800')).toBe('2026-12-01');
+    expect(parseInvoiceDate('Nov 30, 2026 23:30 -0500')).toBe('2026-11-30');
+    expect(parseInvoiceDate('Dec 1, 2026 00:30 Z')).toBe('2026-12-01');
+
+    const notifSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/notifications.ts'), 'utf8');
+    expect(notifSrc).toContain('keyStat = fs.lstatSync(keyFile);');
+    expect(notifSrc).toContain("if (keyStat.isSymbolicLink() || !keyStat.isFile())");
+    expect(notifSrc).toContain("flag: 'wx'");
+
+    const modalsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/UnknownTaggingModals.tsx'), 'utf8');
+    expect((modalsSrc.match(/role="presentation"/g) || []).length).toBe(3);
+  });
+
+  it('rejects symlink/directory backup candidates, cleans up orphaned report exports on DB error, and hardens retention publish & login lifecycle (Pass 54)', async () => {
+    const suffix = crypto.randomBytes(4).toString('hex');
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+    const realBackup = path.join(BACKUPS_DIR, `p54-real-${suffix}.db`);
+    const linkBackup = path.join(BACKUPS_DIR, `p54-link-${suffix}.db`);
+    const dirBackup = path.join(BACKUPS_DIR, `p54-dir-${suffix}.db`);
+
+    try {
+      await db.backup(realBackup);
+      validateBackupDatabaseFile(realBackup);
+
+      fs.symlinkSync(realBackup, linkBackup);
+      expect(() => validateBackupDatabaseFile(linkBackup)).toThrow(/regular non-symlink file/i);
+
+      fs.mkdirSync(dirBackup, { recursive: true });
+      expect(() => validateBackupDatabaseFile(dirBackup)).toThrow(/regular non-symlink file/i);
+    } finally {
+      fs.rmSync(linkBackup, { force: true });
+      fs.rmSync(dirBackup, { recursive: true, force: true });
+      fs.rmSync(realBackup, { force: true });
+    }
+
+    // writeReportExportFile removes fullPath if INSERT INTO report_jobs throws
+    fs.mkdirSync(REPORTS_DIR, { recursive: true });
+    const beforeFiles = new Set(fs.readdirSync(REPORTS_DIR));
+    const triggerName = `p54_fail_report_job_${suffix}`;
+    db.exec(`CREATE TRIGGER ${triggerName} BEFORE INSERT ON report_jobs BEGIN SELECT RAISE(ABORT, 'simulated report_jobs failure'); END;`);
+    try {
+      await expect(
+        writeReportExportFile({
+          reportType: 'department_summary',
+          format: 'csv',
+          filters: normalizeReportFilters({}),
+          generatedBy: 'pass54-test',
+        })
+      ).rejects.toThrow(/simulated report_jobs failure/i);
+      const afterFiles = fs.readdirSync(REPORTS_DIR);
+      expect(afterFiles.filter((f) => !beforeFiles.has(f))).toEqual([]);
+    } finally {
+      db.exec(`DROP TRIGGER IF EXISTS ${triggerName};`);
+    }
+
+    // Verify db.ts closes db before rollback sidecar removal, retention.ts uses wx + linkSync, AuthGate checks mountedRef before setAuthToken, and LoginDashboardTransition uses a ref
+    const dbSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/db.ts'), 'utf8');
+    expect(dbSrc).toContain('// Close any partially reopened handle before cleaning sidecars and rolling back');
+    expect(dbSrc).toContain('db.close();');
+
+    const retentionSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/retention.ts'), 'utf8');
+    expect(retentionSrc).toContain("fs.writeFileSync(tmpPath, gzBuffer, { flag: 'wx' });");
+    expect(retentionSrc).toContain('fs.linkSync(tmpPath, destPath);');
+    expect(retentionSrc).toContain('if (published) {');
+
+    const authGateSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AuthGate.tsx'), 'utf8');
+    expect(authGateSrc).toMatch(/if \(!mountedRef\.current\) return;\s*saveRememberedUsername/);
+    expect(authGateSrc).toMatch(/if \(!mountedRef\.current\) return;\s*const screenRect[\s\S]{0,100}setAuthToken\(res\.token\);/);
+
+    const loginFormSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/login/LoginForm.tsx'), 'utf8');
+    expect(loginFormSrc).toContain('onCapsLockChange(false);');
+
+    const transitionSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/login/LoginDashboardTransition.tsx'), 'utf8');
+    expect(transitionSrc).toContain('onCompleteRef.current();');
+    expect(transitionSrc).toContain('}, [direction, reducedMotion]);');
+  });
+
+  it('rolls back correlator writes atomically, preserves next_run_at on retried manual schedule runs, validates theme inputs, and hardens modal/drawer guards (Pass 55)', async () => {
+    const suffix = crypto.randomBytes(4).toString('hex');
+
+    // 1. Atomic rollback in processAndCorrelateParsedLeg when call_legs INSERT fails
+    const pbx = db.prepare('SELECT id, site_id, home_area_code, trunk_access_code, digit_input_mode FROM pbx_systems LIMIT 1').get() as {
+      id: number;
+      site_id: number;
+      home_area_code: string;
+      trunk_access_code: string;
+      digit_input_mode: 'user' | 'smdr';
+    };
+    const rawLine = encodeFixedWidthRecord('level2_207', {
+      date: '12/10',
+      start_time: '09:15:00',
+      duration: '00:02:00',
+      calling_party: '2001',
+      time_to_answer: '0003',
+      called_party: 'T001',
+      completion_status: 'A',
+      dialed_digits: '09171239999',
+      system_id: '001',
+      call_identifier: `P55${suffix.slice(0, 5)}`,
+      call_sequence_id: '1',
+    });
+    const rawInsert = db
+      .prepare(
+        "INSERT INTO raw_smdr_records (pbx_id, raw_text, record_length, source_type, source_checksum, parse_status, correlation_status) VALUES (?, ?, ?, 'import', ?, 'parsed', 'pending')"
+      )
+      .run(pbx.id, rawLine, rawLine.length, `p55-hash-${suffix}`);
+    const rawRecordId = Number(rawInsert.lastInsertRowid);
+    const parsed = parseSmdrRecord(rawLine, 'level2_207', new Date('2026-12-10T09:16:00Z'), 'Asia/Manila');
+    expect(parsed.ok).toBe(true);
+
+    const beforeCalls = (db.prepare('SELECT COUNT(*) as c FROM logical_calls').get() as { c: number }).c;
+    const beforeCharges = (db.prepare('SELECT COUNT(*) as c FROM call_charges').get() as { c: number }).c;
+    const triggerName = `p55_fail_call_leg_${suffix}`;
+    db.exec(`CREATE TRIGGER ${triggerName} BEFORE INSERT ON call_legs BEGIN SELECT RAISE(ABORT, 'simulated call_legs failure'); END;`);
+    try {
+      expect(() =>
+        processAndCorrelateParsedLeg({
+          rawRecordId,
+          pbxId: pbx.id,
+          siteId: pbx.site_id,
+          homeAreaCode: pbx.home_area_code,
+          trunkAccessCode: pbx.trunk_access_code,
+          digitInputMode: pbx.digit_input_mode,
+          parsed,
+        })
+      ).toThrow(/simulated call_legs failure/i);
+
+      const afterCalls = (db.prepare('SELECT COUNT(*) as c FROM logical_calls').get() as { c: number }).c;
+      const afterCharges = (db.prepare('SELECT COUNT(*) as c FROM call_charges').get() as { c: number }).c;
+      const rawStatus = db.prepare('SELECT correlation_status FROM raw_smdr_records WHERE id = ?').get(rawRecordId) as {
+        correlation_status: string;
+      };
+      expect(afterCalls).toBe(beforeCalls);
+      expect(afterCharges).toBe(beforeCharges);
+      expect(rawStatus.correlation_status).toBe('pending');
+    } finally {
+      db.exec(`DROP TRIGGER IF EXISTS ${triggerName};`);
+      db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(rawRecordId);
+    }
+
+    // 2. Retried manual report schedule run leaves next_run_at untouched
+    const fixedNextRun = '2099-01-15T06:00:00.000Z';
+    const schedInsert = db
+      .prepare(
+        "INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled, next_run_at) VALUES (?, 'department_summary', 'daily 06:00', 'csv', 'ops@example.com', 1, ?)"
+      )
+      .run(`P55 Manual ${suffix}`, fixedNextRun);
+    const schedId = Number(schedInsert.lastInsertRowid);
+    const manualRunInsert = db
+      .prepare(
+        "INSERT INTO report_schedule_runs (schedule_id, idempotency_key, scheduled_for_utc, started_at, status, attempt_count, delivery_status, next_retry_at) VALUES (?, ?, '2026-12-20T06:00:00.000Z', '2026-12-20T06:00:00.000Z', 'retry_pending', 1, 'failed', '2026-12-20T06:01:00.000Z')"
+      )
+      .run(schedId, `manual:p55-${suffix}`);
+    const manualRunId = Number(manualRunInsert.lastInsertRowid);
+    try {
+      const outcome = await processDueReportSchedules({
+        now: new Date('2026-12-20T06:05:00.000Z'),
+        transport: {
+          name: 'p55-test-transport',
+          isConfigured: true,
+          async deliver() {
+            return { delivered: true, mode: 'delivered', message: 'ok' };
+          },
+        },
+      });
+      expect(outcome.runs.some((r) => r.runId === manualRunId && r.status === 'completed')).toBe(true);
+      const updatedSched = db.prepare('SELECT next_run_at FROM report_schedules WHERE id = ?').get(schedId) as {
+        next_run_at: string | null;
+      };
+      expect(updatedSched.next_run_at).toBe(fixedNextRun);
+    } finally {
+      db.prepare('DELETE FROM report_schedule_runs WHERE id = ?').run(manualRunId);
+      db.prepare('DELETE FROM report_schedules WHERE id = ?').run(schedId);
+    }
+
+    // 3. saveUiThemeSettings ignores invalid colorMode/accentHue values
+    const origTheme = getUiThemeSettings();
+    try {
+      const safeTheme = saveUiThemeSettings({
+        colorMode: 'neon' as 'light',
+        accentHue: 'rainbow' as 'teal',
+      });
+      expect(safeTheme.colorMode).toBe(origTheme.colorMode);
+      expect(safeTheme.accentHue).toBe(origTheme.accentHue);
+    } finally {
+      saveUiThemeSettings({
+        colorMode: origTheme.colorMode,
+        accentHue: origTheme.accentHue,
+        glassBlurPx: origTheme.glassBlurPx,
+        glassTintPct: origTheme.glassTintPct,
+      });
+    }
+
+    // 4. Frontend unmount guard & drawer backdrop semantics
+    const cpModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ChangePasswordModal.tsx'), 'utf8');
+    expect(cpModalSrc).toMatch(/if \(!mountedRef\.current\) return;\s*setAuthToken\(res\.token\);/);
+
+    const drawerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallDetailDrawer.tsx'), 'utf8');
+    expect(drawerSrc).toContain('role="presentation"');
   });
 });
 

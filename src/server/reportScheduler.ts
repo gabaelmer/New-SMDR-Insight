@@ -56,7 +56,7 @@ export class SavedOnlyReportTransport implements ReportDeliveryTransport {
 
 let activeDeliveryTransport: ReportDeliveryTransport = new SavedOnlyReportTransport();
 
-function resolveSafeReportPath(fileName: string): string {
+export function resolveSafeReportPath(fileName: string): string {
   const safeBase = path.basename(String(fileName || ''));
   if (!safeBase || safeBase === '.' || safeBase === '..') {
     throw new Error(`Invalid report file name: ${fileName}`);
@@ -66,7 +66,18 @@ function resolveSafeReportPath(fileName: string): string {
   if (!resolved.startsWith(baseDir + path.sep)) {
     throw new Error(`Report path escapes reports directory: ${fileName}`);
   }
-  if (fs.existsSync(resolved)) {
+  let lst: fs.Stats | null = null;
+  try {
+    lst = fs.lstatSync(resolved);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+  if (lst) {
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      throw new Error(`Report path must be a regular file inside reports directory: ${fileName}`);
+    }
     const realBaseDir = fs.realpathSync(baseDir);
     const realResolved = fs.realpathSync(resolved);
     if (!realResolved.startsWith(realBaseDir + path.sep)) {
@@ -606,19 +617,31 @@ async function executeClaimedRun(params: {
          WHERE id = ?`
       ).run(nowIso, exported.jobId, delivery.mode, finalDeliveryMessage, runId);
 
-      db.prepare(
-        `UPDATE report_schedules
-         SET last_run_at = ?,
-             last_run_status = 'completed',
-             delivery_status = ?,
-             last_error = NULL,
-             next_run_at = CASE
-               WHEN next_run_at IS NULL OR next_run_at = ?
-               THEN ?
-               ELSE next_run_at
-             END
-         WHERE id = ?`
-      ).run(nowIso, delivery.mode, schedule.next_run_at, nextCycle, schedule.id);
+      const isManualRun = idempotencyKey.startsWith('manual:');
+      if (isManualRun) {
+        db.prepare(
+          `UPDATE report_schedules
+           SET last_run_at = ?,
+               last_run_status = 'completed',
+               delivery_status = ?,
+               last_error = NULL
+           WHERE id = ?`
+        ).run(nowIso, delivery.mode, schedule.id);
+      } else {
+        db.prepare(
+          `UPDATE report_schedules
+           SET last_run_at = ?,
+               last_run_status = 'completed',
+               delivery_status = ?,
+               last_error = NULL,
+               next_run_at = CASE
+                 WHEN next_run_at IS NULL OR next_run_at = ?
+                 THEN ?
+                 ELSE next_run_at
+               END
+           WHERE id = ?`
+        ).run(nowIso, delivery.mode, schedule.next_run_at, nextCycle, schedule.id);
+      }
 
       db.prepare(
         "INSERT INTO audit_logs (username, action, entity_type, entity_id, details) VALUES ('scheduler', 'RUN_REPORT_SCHEDULE', 'report_schedules', ?, ?)"
@@ -655,7 +678,7 @@ async function executeClaimedRun(params: {
          WHERE id = ?`
       ).run(nextStatus, hasMoreRetries ? null : nowIso, errMsg, nextRetryIso, runId);
 
-      if (hasMoreRetries) {
+      if (hasMoreRetries || idempotencyKey.startsWith('manual:')) {
         db.prepare(
           `UPDATE report_schedules
            SET last_run_at = ?,

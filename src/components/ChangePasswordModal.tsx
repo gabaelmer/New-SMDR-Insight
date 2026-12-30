@@ -100,8 +100,8 @@ export function ChangePasswordModal({
         method: 'PUT',
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      setAuthToken(res.token);
       if (!mountedRef.current) return;
+      setAuthToken(res.token);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');

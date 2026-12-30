@@ -652,7 +652,7 @@ export function SmdrInspectorView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleCopyRaw(selectedRaw.raw_text)}
+                    onClick={() => void handleCopyRaw(selectedRaw.raw_text)}
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] sm:min-h-0 text-xs font-medium rounded-[11px]"
                   >
                     {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -791,7 +791,7 @@ export function SmdrInspectorView({
                       <button
                         type="button"
                         disabled={reprocessingAll || reprocessingId !== null}
-                        onClick={() => handleReprocess(err.id)}
+                        onClick={() => void handleReprocess(err.id)}
                         className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 min-h-[40px] sm:min-h-0 rounded-[11px] font-medium disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3 h-3 ${reprocessingId === err.id ? 'animate-spin' : ''}`} />

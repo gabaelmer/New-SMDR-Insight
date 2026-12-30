@@ -2294,7 +2294,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <button
                           type="button"
                           disabled={testingPbxId !== null}
-                          onClick={() => handleTestConnectivity(selectedPbx.id, selectedPbx.name)}
+                          onClick={() => void handleTestConnectivity(selectedPbx.id, selectedPbx.name)}
                           className="glass-btn-secondary px-3.5 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-50"
                         >
                           {testingPbxId === selectedPbx.id ? 'Testing...' : 'Test connection'}
@@ -2302,7 +2302,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                         <button
                           type="button"
                           disabled={savingPbx}
-                          onClick={() => handleSavePbxInline(selectedPbx)}
+                          onClick={() => void handleSavePbxInline(selectedPbx)}
                           className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50"
                         >
                           {savingPbx ? 'Saving...' : 'Save changes'}
@@ -2615,7 +2615,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                               <button
                                 type="button"
                                 disabled={deletingKey !== null}
-                                onClick={() => handleDeletePbx(selectedPbx.id, selectedPbx.name)}
+                                onClick={() => void handleDeletePbx(selectedPbx.id, selectedPbx.name)}
                                 className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold disabled:opacity-50"
                               >
                                 {deletingKey === `pbx:${selectedPbx.id}` ? 'Removing...' : 'Remove'}
@@ -2986,7 +2986,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                       <button
                                         type="button"
                                         disabled={deletingKey !== null}
-                                        onClick={() => handleDeleteDepartment(d.id, d.name)}
+                                        onClick={() => void handleDeleteDepartment(d.id, d.name)}
                                         className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
                                         {deletingKey === `dept:${d.id}` ? 'Removing...' : 'Confirm'}
@@ -3144,7 +3144,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                     <button
                                       type="button"
                                       disabled={deletingKey !== null}
-                                      onClick={() => handleDeleteCostCenter(cc.id, cc.code)}
+                                      onClick={() => void handleDeleteCostCenter(cc.id, cc.code)}
                                       className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                     >
                                       {deletingKey === `cc:${cc.id}` ? 'Removing...' : 'Confirm'}
@@ -4501,7 +4501,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                     <button
                                       type="button"
                                       disabled={deletingKey !== null}
-                                      onClick={() => handleDeleteTrunkGroup(tg.id, tg.group_code)}
+                                      onClick={() => void handleDeleteTrunkGroup(tg.id, tg.group_code)}
                                       className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                     >
                                       {deletingKey === `tg:${tg.id}` ? 'Removing...' : 'Confirm'}
@@ -4656,7 +4656,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                       <button
                                         type="button"
                                         disabled={deletingKey !== null}
-                                        onClick={() => handleDeleteTrunk(t.id, t.trunk_identifier)}
+                                        onClick={() => void handleDeleteTrunk(t.id, t.trunk_identifier)}
                                         className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
                                         {deletingKey === `trunk:${t.id}` ? 'Removing...' : 'Confirm'}
@@ -4895,7 +4895,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                       <button
                                         type="button"
                                         disabled={deletingKey !== null}
-                                        onClick={() => handleDeleteAccountCode(ac.id, ac.code)}
+                                        onClick={() => void handleDeleteAccountCode(ac.id, ac.code)}
                                         className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
                                         {deletingKey === `ac:${ac.id}` ? 'Removing...' : 'Confirm'}

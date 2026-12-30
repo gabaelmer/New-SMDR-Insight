@@ -36,7 +36,10 @@ export function appendToDiskSpool(
   const entry = JSON.stringify({ ts: new Date().toISOString(), raw: rawLine }) + '\n';
   const entryBytes = Buffer.byteLength(entry, 'utf8');
   fs.mkdirSync(SPOOL_DIR, { recursive: true });
-  const st = fs.statSync(safeFile, { throwIfNoEntry: false });
+  const st = fs.lstatSync(safeFile, { throwIfNoEntry: false });
+  if (st && (st.isSymbolicLink() || !st.isFile())) {
+    throw new Error(`Refusing to append SMDR spool: ${safeFile} is not a regular file.`);
+  }
   if (st && st.isFile() && st.size > 0 && st.size + entryBytes > maxBytes) {
     const rotated = `${safeFile}.1`;
     try {
@@ -976,7 +979,6 @@ class SmdrCollectorManager {
       };
 
       socket.on('error', (err) => {
-        this.recordFrameDiagnosticAndClear(pbxId, state, 'INCOMPLETE_FRAME_ON_DISCONNECT', `socket error: ${err.message}`);
         socket.destroy();
         scheduleReconnect(`Socket error: ${err.message}`);
       });

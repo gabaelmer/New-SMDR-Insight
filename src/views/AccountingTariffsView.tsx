@@ -1486,7 +1486,7 @@ export function AccountingTariffsView({
         <span>{errorMsg}</span>
         <button
           type="button"
-          onClick={() => loadData()}
+          onClick={() => void loadData()}
           className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry

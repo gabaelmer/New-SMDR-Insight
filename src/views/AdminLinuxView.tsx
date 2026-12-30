@@ -1592,7 +1592,7 @@ export function AdminLinuxView({
                 <button
                   type="button"
                   disabled={retentionLoading || retentionSaving || retentionRunning}
-                  onClick={() => handlePreviewRetention()}
+                  onClick={() => void handlePreviewRetention()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
                 >
                   <Search className="w-3.5 h-3.5" />

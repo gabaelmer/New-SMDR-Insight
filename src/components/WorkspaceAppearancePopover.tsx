@@ -116,7 +116,7 @@ export function WorkspaceAppearancePopover({
             : normalized;
       lastSavedThemeRef.current = savedTheme;
       sliderDirtyRef.current = false;
-      onThemeChange(res);
+      onThemeChange(savedTheme);
       if (announce) {
         setStatusMsg('Saved to workspace.');
       }

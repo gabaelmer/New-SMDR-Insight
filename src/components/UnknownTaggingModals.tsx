@@ -151,6 +151,7 @@ export function AssignUnknownExtensionModal({ item, org, onClose, onSuccess }: A
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 overflow-y-auto ui-backdrop-enter"
+      role="presentation"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
@@ -489,6 +490,7 @@ export function TagUnknownTrunkModal({ item, org, onClose, onSuccess }: TagTrunk
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 overflow-y-auto ui-backdrop-enter"
+      role="presentation"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
@@ -773,6 +775,7 @@ export function TagUnknownAccountCodeModal({ item, org, onClose, onSuccess }: Ta
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4 overflow-y-auto ui-backdrop-enter"
+      role="presentation"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}

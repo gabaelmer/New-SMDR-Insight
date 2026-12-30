@@ -138,17 +138,29 @@ function getEncryptionKey(): Buffer {
 
   const keyFile = path.join(DATA_DIR, '.delivery-key');
   try {
-    if (fs.existsSync(keyFile)) {
+    let keyStat: fs.Stats | null = null;
+    try {
+      keyStat = fs.lstatSync(keyFile);
+    } catch (statErr) {
+      if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw statErr;
+      }
+    }
+    if (keyStat) {
+      if (keyStat.isSymbolicLink() || !keyStat.isFile()) {
+        throw new Error('Delivery encryption key path must be a regular file.');
+      }
       const raw = fs.readFileSync(keyFile, 'utf8').trim();
       if (/^[0-9a-f]{64}$/i.test(raw)) {
         cachedKey = Buffer.from(raw, 'hex');
         cachedKeySource = sourceKey;
         return cachedKey;
       }
+      throw new Error('Existing delivery encryption key file is invalid.');
     }
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const generated = crypto.randomBytes(32);
-    fs.writeFileSync(keyFile, generated.toString('hex'), { mode: 0o600 });
+    fs.writeFileSync(keyFile, generated.toString('hex'), { mode: 0o600, flag: 'wx' });
     try {
       fs.chmodSync(keyFile, 0o600);
     } catch {
@@ -649,15 +661,15 @@ export async function dispatchSmtpEmail(
       let realAttachment = resolvedAttachment;
       let isValidAttachment = false;
       try {
-        if (
-          resolvedAttachment.startsWith(resolvedReportsDir + path.sep) &&
-          fs.existsSync(resolvedAttachment)
-        ) {
-          realReportsDir = fs.realpathSync(resolvedReportsDir);
-          realAttachment = fs.realpathSync(resolvedAttachment);
-          isValidAttachment =
-            realAttachment.startsWith(realReportsDir + path.sep) &&
-            fs.statSync(realAttachment).isFile();
+        if (resolvedAttachment.startsWith(resolvedReportsDir + path.sep)) {
+          const lst = fs.lstatSync(resolvedAttachment);
+          if (!lst.isSymbolicLink() && lst.isFile()) {
+            realReportsDir = fs.realpathSync(resolvedReportsDir);
+            realAttachment = fs.realpathSync(resolvedAttachment);
+            isValidAttachment =
+              realAttachment.startsWith(realReportsDir + path.sep) &&
+              fs.statSync(realAttachment).isFile();
+          }
         }
       } catch {
         isValidAttachment = false;

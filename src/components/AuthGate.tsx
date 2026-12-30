@@ -268,6 +268,7 @@ export function AuthGate({
 
   useEffect(() => {
     setForgotOpen(false);
+    setCapsLockOn(false);
   }, [mode]);
 
   useEffect(() => {
@@ -378,9 +379,9 @@ export function AuthGate({
             }),
           }
         );
+        if (!mountedRef.current) return;
         const screenRect = measureScreenRect(touchscreenRef.current);
         setAuthToken(res.token);
-        if (!mountedRef.current) return;
         setAuthPhase('success');
         audio.playAuthSuccess();
         onAuthenticated(res.user, res.enterpriseName ?? entName, screenRect);
@@ -389,10 +390,10 @@ export function AuthGate({
           method: 'POST',
           body: JSON.stringify({ username, password, rememberMe }),
         });
+        if (!mountedRef.current) return;
         saveRememberedUsername(username, rememberMe);
         const screenRect = measureScreenRect(touchscreenRef.current);
         setAuthToken(res.token);
-        if (!mountedRef.current) return;
         setAuthPhase('success');
         audio.playAuthSuccess();
         onAuthenticated(res.user, undefined, screenRect);
@@ -444,6 +445,7 @@ export function AuthGate({
     setUsername('');
     setPassword('');
     setConfirmPassword('');
+    setCapsLockOn(false);
     clearErrorState();
     audio.playTouchClick();
     usernameInputRef.current?.focus();

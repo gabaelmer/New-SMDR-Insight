@@ -261,8 +261,14 @@ export function parseInvoiceDate(raw: string): string | null {
   if (!/[a-z]/i.test(s)) return null;
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
-    if (/(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
-      return parsed.toISOString().slice(0, 10);
+    const offsetMatch = /(Z|([+-])(\d{2}):?(\d{2}))$/i.exec(s);
+    if (offsetMatch) {
+      if (offsetMatch[1].toUpperCase() === 'Z') {
+        return parsed.toISOString().slice(0, 10);
+      }
+      const sign = offsetMatch[2] === '-' ? -1 : 1;
+      const offsetMinutes = sign * (Number(offsetMatch[3]) * 60 + Number(offsetMatch[4]));
+      return new Date(parsed.getTime() + offsetMinutes * 60_000).toISOString().slice(0, 10);
     }
     const y = parsed.getFullYear();
     const m = String(parsed.getMonth() + 1).padStart(2, '0');

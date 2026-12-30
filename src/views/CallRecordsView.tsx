@@ -1986,7 +1986,7 @@ export function CallRecordsView({
                   <button
                     type="button"
                     disabled={loading || invalidDateRange || page <= 1}
-                    onClick={() => loadCalls(page - 1)}
+                    onClick={() => void loadCalls(page - 1)}
                     className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                     aria-label="Previous page"
                   >
@@ -1995,7 +1995,7 @@ export function CallRecordsView({
                   <button
                     type="button"
                     disabled={loading || invalidDateRange || page >= totalPages}
-                    onClick={() => loadCalls(page + 1)}
+                    onClick={() => void loadCalls(page + 1)}
                     className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                     aria-label="Next page"
                   >
@@ -2500,7 +2500,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || unknownPage <= 1}
-                  onClick={() => loadUnknownExtensions(unknownPage - 1)}
+                  onClick={() => void loadUnknownExtensions(unknownPage - 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous exception page"
                 >
@@ -2509,7 +2509,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || unknownPage >= unknownTotalPages}
-                  onClick={() => loadUnknownExtensions(unknownPage + 1)}
+                  onClick={() => void loadUnknownExtensions(unknownPage + 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next exception page"
                 >
@@ -2794,7 +2794,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || zeroPage <= 1}
-                  onClick={() => loadZeroUsage(zeroPage - 1)}
+                  onClick={() => void loadZeroUsage(zeroPage - 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous zero usage page"
                 >
@@ -2803,7 +2803,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || zeroPage >= zeroTotalPages}
-                  onClick={() => loadZeroUsage(zeroPage + 1)}
+                  onClick={() => void loadZeroUsage(zeroPage + 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next zero usage page"
                 >
@@ -3007,7 +3007,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || unknownTrunksPage <= 1}
-                  onClick={() => loadUnknownTrunks(unknownTrunksPage - 1)}
+                  onClick={() => void loadUnknownTrunks(unknownTrunksPage - 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous unknown trunks page"
                 >
@@ -3016,7 +3016,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || unknownTrunksPage >= unknownTrunksTotalPages}
-                  onClick={() => loadUnknownTrunks(unknownTrunksPage + 1)}
+                  onClick={() => void loadUnknownTrunks(unknownTrunksPage + 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next unknown trunks page"
                 >
@@ -3219,7 +3219,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || unknownAccountCodesPage <= 1}
-                  onClick={() => loadUnknownAccountCodes(unknownAccountCodesPage - 1)}
+                  onClick={() => void loadUnknownAccountCodes(unknownAccountCodesPage - 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Previous unknown account codes page"
                 >
@@ -3228,7 +3228,7 @@ export function CallRecordsView({
                 <button
                   type="button"
                   disabled={loading || invalidDateRange || unknownAccountCodesPage >= unknownAccountCodesTotalPages}
-                  onClick={() => loadUnknownAccountCodes(unknownAccountCodesPage + 1)}
+                  onClick={() => void loadUnknownAccountCodes(unknownAccountCodesPage + 1)}
                   className="glass-btn-secondary min-w-[40px] min-h-[40px] md:min-w-0 md:min-h-0 inline-flex items-center justify-center p-1.5 disabled:opacity-40"
                   aria-label="Next unknown account codes page"
                 >

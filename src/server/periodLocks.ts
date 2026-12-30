@@ -24,8 +24,28 @@ export const OPEN_PERIOD_CALL_PREDICATE = `
   AND NOT EXISTS (
     SELECT 1 FROM billing_periods bp_lock
     WHERE bp_lock.status = 'locked'
-      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= bp_lock.start_date
-      AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= bp_lock.end_date
+      AND COALESCE(
+        NULLIF(TRIM(lc.local_business_date), ''),
+        local_date_tz(
+          lc.started_at,
+          (SELECT COALESCE(NULLIF(TRIM(p_lbd.timezone), ''), NULLIF(TRIM(s_lbd.timezone), ''), NULLIF(TRIM(e_lbd.timezone), ''), 'Asia/Manila')
+           FROM pbx_systems p_lbd
+           LEFT JOIN sites s_lbd ON s_lbd.id = COALESCE(lc.site_id, p_lbd.site_id)
+           LEFT JOIN enterprises e_lbd ON e_lbd.id = s_lbd.enterprise_id
+           WHERE p_lbd.id = lc.pbx_id)
+        )
+      ) >= bp_lock.start_date
+      AND COALESCE(
+        NULLIF(TRIM(lc.local_business_date), ''),
+        local_date_tz(
+          lc.started_at,
+          (SELECT COALESCE(NULLIF(TRIM(p_lbd.timezone), ''), NULLIF(TRIM(s_lbd.timezone), ''), NULLIF(TRIM(e_lbd.timezone), ''), 'Asia/Manila')
+           FROM pbx_systems p_lbd
+           LEFT JOIN sites s_lbd ON s_lbd.id = COALESCE(lc.site_id, p_lbd.site_id)
+           LEFT JOIN enterprises e_lbd ON e_lbd.id = s_lbd.enterprise_id
+           WHERE p_lbd.id = lc.pbx_id)
+        )
+      ) <= bp_lock.end_date
   )
 `;
 

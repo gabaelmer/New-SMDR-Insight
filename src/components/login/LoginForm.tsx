@@ -435,7 +435,10 @@ export function LoginForm({
                 value={password}
                 disabled={isBusy}
                 onFocus={() => onInputFocusChange(true)}
-                onBlur={() => onInputFocusChange(false)}
+                onBlur={() => {
+                  onInputFocusChange(false);
+                  onCapsLockChange(false);
+                }}
                 onChange={(e) => {
                   onActivity();
                   onPasswordChange(e.target.value);

@@ -11,6 +11,9 @@ import { ACCENT_HEX_MAP, getUiThemeSettings } from './theme.ts';
 
 export { escapeCsvCell };
 
+const LOCAL_BUSINESS_DATE_EXPR =
+  "COALESCE(NULLIF(TRIM(lc.local_business_date), ''), local_date_tz(lc.started_at, COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila')))";
+
 export const REPORT_GROUP_OPTIONS = [
   { id: 'ext', label: 'Extension' },
   { id: 'emp', label: 'Employee' },
@@ -216,7 +219,7 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'day':
       return {
         label: 'Day',
-        sqlExpr: 'COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))',
+        sqlExpr: LOCAL_BUSINESS_DATE_EXPR,
         ascSort: true,
       };
     case 'hour':
@@ -408,7 +411,7 @@ export function buildReportWhereClause(
 
   if (filters.startDate) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(filters.startDate)) {
-      where.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ?');
+      where.push(`${LOCAL_BUSINESS_DATE_EXPR} >= ?`);
       params.push(filters.startDate);
     } else {
       where.push('lc.started_at >= ?');
@@ -417,7 +420,7 @@ export function buildReportWhereClause(
   }
   if (filters.endDate) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(filters.endDate)) {
-      where.push('COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?');
+      where.push(`${LOCAL_BUSINESS_DATE_EXPR} <= ?`);
       params.push(filters.endDate);
     } else {
       where.push('lc.started_at <= ?');
@@ -482,7 +485,7 @@ export function buildReportWhereClause(
   if (filters.search && filters.search.trim()) {
     const q = `%${escapeLikePattern(filters.search.trim())}%`;
     where.push(
-      `(lc.calling_party LIKE ? ESCAPE '\\' OR lc.called_party LIKE ? ESCAPE '\\' OR COALESCE(lc.extension_number, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.dialed_digits, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.normalized_number, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.account_code, '') LIKE ? ESCAPE '\\' OR COALESCE(emp.full_name, '') LIKE ? ESCAPE '\\' OR (COALESCE(emp.full_name, '') || ' (' || COALESCE(lc.extension_number, '') || ')') LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM extensions ext_r JOIN extension_assignments ea_r ON ea_r.extension_id = ext_r.id JOIN employees emp_r ON emp_r.id = ea_r.employee_id WHERE ext_r.pbx_id = lc.pbx_id AND ea_r.effective_from <= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= ea_r.effective_from) AND (TRIM(ext_r.extension_number) = TRIM(lc.calling_party) OR TRIM(ext_r.extension_number) = TRIM(lc.called_party)) AND (emp_r.full_name LIKE ? ESCAPE '\\' OR (emp_r.full_name || ' (' || TRIM(ext_r.extension_number) || ')') LIKE ? ESCAPE '\\')))`
+      `(lc.calling_party LIKE ? ESCAPE '\\' OR lc.called_party LIKE ? ESCAPE '\\' OR COALESCE(lc.extension_number, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.dialed_digits, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.normalized_number, '') LIKE ? ESCAPE '\\' OR COALESCE(lc.account_code, '') LIKE ? ESCAPE '\\' OR COALESCE(emp.full_name, '') LIKE ? ESCAPE '\\' OR (COALESCE(emp.full_name, '') || ' (' || COALESCE(lc.extension_number, '') || ')') LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM extensions ext_r JOIN extension_assignments ea_r ON ea_r.extension_id = ext_r.id JOIN employees emp_r ON emp_r.id = ea_r.employee_id WHERE ext_r.pbx_id = lc.pbx_id AND ea_r.effective_from <= ${LOCAL_BUSINESS_DATE_EXPR} AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= ${LOCAL_BUSINESS_DATE_EXPR}) AND (ea_r.effective_to IS NULL OR ea_r.effective_to >= ea_r.effective_from) AND (TRIM(ext_r.extension_number) = TRIM(lc.calling_party) OR TRIM(ext_r.extension_number) = TRIM(lc.called_party)) AND (emp_r.full_name LIKE ? ESCAPE '\\' OR (emp_r.full_name || ' (' || TRIM(ext_r.extension_number) || ')') LIKE ? ESCAPE '\\')))`
     );
     params.push(q, q, q, q, q, q, q, q, q, q);
   }
@@ -564,6 +567,8 @@ function buildReconciliationData(
               COALESCE(SUM(lc.tax_centavos), 0) as tax_c
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        WHERE ${whereSql}`
     )
@@ -600,6 +605,7 @@ function buildReconciliationData(
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        WHERE ${whereSql}
        GROUP BY lc.site_id, site_name, site_code
@@ -645,6 +651,8 @@ function buildReconciliationData(
               COALESCE(SUM(lc.tax_centavos), 0) as tax_c
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
        WHERE ${whereSql}
@@ -689,6 +697,8 @@ function buildReconciliationData(
               COALESCE(SUM(lc.tax_centavos), 0) as tax_c
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        WHERE ${whereSql}
        GROUP BY lc.destination_type, dest_label
@@ -738,6 +748,7 @@ function buildReconciliationData(
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
        WHERE ${whereSql}
@@ -820,6 +831,8 @@ export function queryReportDrilldownCalls(params: {
               COALESCE(SUM(lc.tax_centavos), 0) as tax_c
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        WHERE ${whereSql}`
     )
@@ -845,6 +858,7 @@ export function queryReportDrilldownCalls(params: {
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
@@ -934,6 +948,8 @@ function buildTrunkConcurrencyDataset(
        FROM call_legs cl
        JOIN logical_calls lc ON lc.id = cl.logical_call_id
        JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN trunks t ON t.pbx_id = cl.pbx_id AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(COALESCE(cl.trunk_number, '')))
        LEFT JOIN trunk_groups tg ON tg.id = COALESCE(t.trunk_group_id, lc.trunk_group_id)
@@ -963,6 +979,8 @@ function buildTrunkConcurrencyDataset(
               tg.name as trunk_group_name, tg.group_code as trunk_group_code
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
        WHERE ${callWhereSql}
@@ -1345,6 +1363,9 @@ export function buildReportDataset(
       .prepare(
         `SELECT COUNT(*) as cnt
          FROM logical_calls lc
+         JOIN pbx_systems p ON p.id = lc.pbx_id
+         LEFT JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
          LEFT JOIN employees emp ON emp.id = lc.employee_id
          WHERE ${whereSql}`
       )
@@ -1365,6 +1386,7 @@ export function buildReportDataset(
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
          LEFT JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
          LEFT JOIN employees emp ON emp.id = lc.employee_id
          WHERE ${whereSql}
          ORDER BY lc.started_at DESC, lc.id DESC
@@ -1466,7 +1488,7 @@ export function buildReportDataset(
     groupKeyExpr = "COALESCE('site:' || lc.site_id, 'site:unknown')";
     extraSelectExpr = "MAX(s.name) as meta_a, MAX(s.site_code) as meta_b, '' as meta_c, lc.site_id as entity_id, 0 as emp_cnt";
   } else if (effectiveGroupBy === 'day') {
-    groupKeyExpr = 'COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10))';
+    groupKeyExpr = LOCAL_BUSINESS_DATE_EXPR;
   }
 
   const groupedRows = db
@@ -1848,19 +1870,29 @@ export async function writeReportExportFile(params: {
     }
   }
 
-  const jobRes = db
-    .prepare(
-      `INSERT INTO report_jobs (report_type, format, filters_json, status, file_name, row_count, generated_by)
-       VALUES (?, ?, ?, 'completed', ?, ?, ?)`
-    )
-    .run(
-      params.reportType,
-      params.format,
-      JSON.stringify(params.filters),
-      fileName,
-      dataset.rows.length,
-      params.generatedBy
-    );
+  let jobRes: { lastInsertRowid: number | bigint };
+  try {
+    jobRes = db
+      .prepare(
+        `INSERT INTO report_jobs (report_type, format, filters_json, status, file_name, row_count, generated_by)
+         VALUES (?, ?, ?, 'completed', ?, ?, ?)`
+      )
+      .run(
+        params.reportType,
+        params.format,
+        JSON.stringify(params.filters),
+        fileName,
+        dataset.rows.length,
+        params.generatedBy
+      );
+  } catch (err) {
+    try {
+      fs.rmSync(fullPath, { force: true });
+    } catch {
+      // Ignore cleanup failure when preserving original DB error
+    }
+    throw err;
+  }
 
   return {
     jobId: Number(jobRes.lastInsertRowid),

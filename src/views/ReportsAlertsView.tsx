@@ -403,6 +403,7 @@ export function ReportsAlertsView({
   const [selectedAlertIds, setSelectedAlertIds] = useState<number[]>([]);
   const [expandedAlertGroups, setExpandedAlertGroups] = useState<Record<string, boolean>>({});
   const [ackingSelected, setAckingSelected] = useState(false);
+  const [ackingAlertId, setAckingAlertId] = useState<number | null>(null);
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
@@ -954,6 +955,8 @@ export function ReportsAlertsView({
   }
 
   async function handleAckAlert(id: number) {
+    if (ackingAlertId !== null || ackingSelected) return;
+    setAckingAlertId(id);
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
@@ -964,6 +967,8 @@ export function ReportsAlertsView({
     } catch (err) {
       if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
+    } finally {
+      if (mountedRef.current) setAckingAlertId(null);
     }
   }
 
@@ -1077,12 +1082,14 @@ export function ReportsAlertsView({
         method: 'PUT',
         body: JSON.stringify({ enabled: !rule.enabled }),
       });
+      if (!mountedRef.current) return;
       setNotice(`${rule.name} ${rule.enabled ? 'disabled' : 'enabled'}.`);
       await loadAlerts();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update alert rule');
     } finally {
-      setSavingRuleId(null);
+      if (mountedRef.current) setSavingRuleId(null);
     }
   }
 
@@ -1103,12 +1110,14 @@ export function ReportsAlertsView({
         method: 'PUT',
         body: JSON.stringify({ thresholdValue: rawThreshold }),
       });
+      if (!mountedRef.current) return;
       setNotice(`Updated threshold for ${rule.name}.`);
       await loadAlerts();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update threshold');
     } finally {
-      setSavingRuleId(null);
+      if (mountedRef.current) setSavingRuleId(null);
     }
   }
 
@@ -1251,7 +1260,7 @@ export function ReportsAlertsView({
                         <button
                           type="button"
                           disabled={ackingSelected}
-                          onClick={() => handleAckSelectedAlerts(selectedOpenIds)}
+                          onClick={() => void handleAckSelectedAlerts(selectedOpenIds)}
                           className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap disabled:opacity-50"
                         >
                           <Check className="w-3.5 h-3.5" />
@@ -1342,11 +1351,12 @@ export function ReportsAlertsView({
                                 ) : canAckAlerts ? (
                                   <button
                                     type="button"
-                                    onClick={() => handleAckAlert(ev.id)}
-                                    className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                                    disabled={ackingAlertId !== null || ackingSelected}
+                                    onClick={() => void handleAckAlert(ev.id)}
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                                   >
                                     <Check className="w-3.5 h-3.5" />
-                                    <span>Acknowledge</span>
+                                    <span>{ackingAlertId === ev.id ? 'Saving...' : 'Acknowledge'}</span>
                                   </button>
                                 ) : (
                                   <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
@@ -1408,7 +1418,7 @@ export function ReportsAlertsView({
                                   <button
                                     type="button"
                                     disabled={ackingSelected}
-                                    onClick={() => handleAckSelectedAlerts(groupOpenIds)}
+                                    onClick={() => void handleAckSelectedAlerts(groupOpenIds)}
                                     className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                                   >
                                     <Check className="w-3.5 h-3.5" />
@@ -1460,11 +1470,12 @@ export function ReportsAlertsView({
                                       ) : canAckAlerts ? (
                                         <button
                                           type="button"
-                                          onClick={() => handleAckAlert(ev.id)}
-                                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                                          disabled={ackingAlertId !== null || ackingSelected}
+                                          onClick={() => void handleAckAlert(ev.id)}
+                                          className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                                         >
                                           <Check className="w-3.5 h-3.5" />
-                                          <span>Acknowledge</span>
+                                          <span>{ackingAlertId === ev.id ? 'Saving...' : 'Acknowledge'}</span>
                                         </button>
                                       ) : (
                                         <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
@@ -1534,7 +1545,7 @@ export function ReportsAlertsView({
                           aria-checked={Boolean(r.enabled)}
                           aria-label={`Enable ${r.name}`}
                           disabled={!canManageSchedules || savingRuleId !== null}
-                          onClick={() => handleToggleRule(r)}
+                          onClick={() => void handleToggleRule(r)}
                           className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                             r.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                           }`}
@@ -1566,7 +1577,7 @@ export function ReportsAlertsView({
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' && canManageSchedules && isDirty) {
                                   e.preventDefault();
-                                  handleSaveRuleThreshold(r);
+                                  void handleSaveRuleThreshold(r);
                                 }
                               }}
                               className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
@@ -1577,7 +1588,7 @@ export function ReportsAlertsView({
                             <button
                               type="button"
                               disabled={savingRuleId !== null}
-                              onClick={() => handleSaveRuleThreshold(r)}
+                              onClick={() => void handleSaveRuleThreshold(r)}
                               className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                             >
                               {savingRuleId === r.id ? 'Saving...' : 'Save'}
@@ -1633,7 +1644,7 @@ export function ReportsAlertsView({
                     aria-checked={Boolean(deptRule.enabled)}
                     aria-label={`Enable ${deptRule.name}`}
                     disabled={!canManageSchedules || savingRuleId !== null}
-                    onClick={() => handleToggleRule(deptRule)}
+                    onClick={() => void handleToggleRule(deptRule)}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                       deptRule.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                     }`}
@@ -1666,7 +1677,7 @@ export function ReportsAlertsView({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && canManageSchedules && deptDirty) {
                           e.preventDefault();
-                          handleSaveRuleThreshold(deptRule);
+                          void handleSaveRuleThreshold(deptRule);
                         }
                       }}
                       className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
@@ -1677,7 +1688,7 @@ export function ReportsAlertsView({
                     <button
                       type="button"
                       disabled={savingRuleId !== null}
-                      onClick={() => handleSaveRuleThreshold(deptRule)}
+                      onClick={() => void handleSaveRuleThreshold(deptRule)}
                       className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
                       {savingRuleId === deptRule.id ? 'Saving...' : 'Save'}
@@ -1870,7 +1881,7 @@ export function ReportsAlertsView({
           <button
             type="button"
             disabled={exporting || invalidDateRange}
-            onClick={() => handleExport('csv')}
+            onClick={() => void handleExport('csv')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <Download className="w-3.5 h-3.5" />
@@ -1879,7 +1890,7 @@ export function ReportsAlertsView({
           <button
             type="button"
             disabled={exporting || invalidDateRange}
-            onClick={() => handleExport('xlsx')}
+            onClick={() => void handleExport('xlsx')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -1888,7 +1899,7 @@ export function ReportsAlertsView({
           <button
             type="button"
             disabled={exporting || invalidDateRange}
-            onClick={() => handleExport('pdf')}
+            onClick={() => void handleExport('pdf')}
             className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <FileText className="w-3.5 h-3.5" />
@@ -2028,7 +2039,7 @@ export function ReportsAlertsView({
                 <button
                   type="button"
                   disabled={runningReport || invalidDateRange}
-                  onClick={() => loadPreview(selectedReport)}
+                  onClick={() => void loadPreview(selectedReport)}
                   className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   {runningReport ? 'Running...' : 'Run report'}
@@ -2914,7 +2925,7 @@ export function ReportsAlertsView({
                 <button
                   type="button"
                   disabled={exporting || invalidDateRange}
-                  onClick={() => handleExport('csv')}
+                  onClick={() => void handleExport('csv')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -2923,7 +2934,7 @@ export function ReportsAlertsView({
                 <button
                   type="button"
                   disabled={exporting || invalidDateRange}
-                  onClick={() => handleExport('xlsx')}
+                  onClick={() => void handleExport('xlsx')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -2932,7 +2943,7 @@ export function ReportsAlertsView({
                 <button
                   type="button"
                   disabled={exporting || invalidDateRange}
-                  onClick={() => handleExport('pdf')}
+                  onClick={() => void handleExport('pdf')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   <FileText className="w-3.5 h-3.5" />
@@ -3574,7 +3585,7 @@ export function ReportsAlertsView({
                   <button
                     type="button"
                     disabled={drillLoading || drillData.page <= 1}
-                    onClick={() => openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page - 1)}
+                    onClick={() => void openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page - 1)}
                     className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
                   >
                     Previous
@@ -3582,7 +3593,7 @@ export function ReportsAlertsView({
                   <button
                     type="button"
                     disabled={drillLoading || drillData.page * drillData.limit >= drillData.total}
-                    onClick={() => openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page + 1)}
+                    onClick={() => void openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page + 1)}
                     className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
                   >
                     Next

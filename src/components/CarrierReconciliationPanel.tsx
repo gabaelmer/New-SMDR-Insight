@@ -788,7 +788,7 @@ export function CarrierReconciliationPanel({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleDeleteBatch(activeBatch.id)}
+                      onClick={() => void handleDeleteBatch(activeBatch.id)}
                       disabled={deleting}
                       className="px-3 py-2 min-h-[40px] sm:min-h-0 text-xs font-semibold rounded-[11px] bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap"
                     >

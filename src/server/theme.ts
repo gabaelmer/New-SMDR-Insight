@@ -73,9 +73,16 @@ export function getUiThemeSettings(): UiThemeSettings {
 
 export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'updatedAt'>>): UiThemeSettings {
   const current = getUiThemeSettings();
+  const validColorMode: UiColorMode =
+    partial.colorMode === 'light' || partial.colorMode === 'dark' ? partial.colorMode : current.colorMode;
+  const validAccentHue: UiAccentHue =
+    partial.accentHue && Object.prototype.hasOwnProperty.call(ACCENT_HEX_MAP, partial.accentHue)
+      ? partial.accentHue
+      : current.accentHue;
+
   const next: Omit<UiThemeSettings, 'updatedAt'> = {
     designStyle: 'glass',
-    colorMode: partial.colorMode ?? current.colorMode,
+    colorMode: validColorMode,
     glassBlurPx:
       typeof partial.glassBlurPx === 'number' && Number.isFinite(partial.glassBlurPx)
         ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx)))
@@ -84,7 +91,7 @@ export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'upda
       typeof partial.glassTintPct === 'number' && Number.isFinite(partial.glassTintPct)
         ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct)))
         : current.glassTintPct,
-    accentHue: partial.accentHue ?? current.accentHue,
+    accentHue: validAccentHue,
   };
 
   const upsert = db.prepare(

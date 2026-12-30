@@ -166,11 +166,31 @@ export function resolveExistingContainedFile(baseDir: string, fileName: string):
     return null;
   }
   try {
-    if (!fs.existsSync(resolvedTarget)) return null;
+    const lst = fs.lstatSync(resolvedTarget);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
     const realBase = fs.realpathSync(resolvedBase);
     const realTarget = fs.realpathSync(resolvedTarget);
     if (!realTarget.startsWith(realBase + path.sep)) return null;
     return fs.statSync(realTarget).isFile() ? realTarget : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveUploadedImportFile(filePath: string): string | null {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const resolvedBase = path.resolve(IMPORTS_DIR);
+  const resolvedTarget = path.resolve(filePath);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    return null;
+  }
+  try {
+    const lst = fs.lstatSync(resolvedTarget);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const realBase = fs.realpathSync(resolvedBase);
+    const realTarget = fs.realpathSync(resolvedTarget);
+    if (!realTarget.startsWith(realBase + path.sep)) return null;
+    return realTarget;
   } catch {
     return null;
   }
@@ -3863,8 +3883,8 @@ apiRouter.get(
   let spoolFiles = 0;
   if (fs.existsSync(SPOOL_DIR)) {
     for (const f of fs.readdirSync(SPOOL_DIR)) {
-      const st = fs.statSync(path.join(SPOOL_DIR, f), { throwIfNoEntry: false });
-      if (st && st.isFile()) {
+      const st = fs.lstatSync(path.join(SPOOL_DIR, f), { throwIfNoEntry: false });
+      if (st && !st.isSymbolicLink() && st.isFile()) {
         spoolFiles += 1;
         spoolSizeBytes += st.size;
       }
@@ -3899,8 +3919,8 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
 
   try {
     if (req.file) {
-      const candidatePath = path.resolve(req.file.path);
-      if (!candidatePath.startsWith(IMPORTS_DIR + path.sep)) {
+      const candidatePath = resolveUploadedImportFile(req.file.path);
+      if (!candidatePath) {
         res.status(400).json({ error: 'Invalid upload path' });
         return;
       }
@@ -5520,8 +5540,8 @@ apiRouter.post(
       res.status(400).json({ error: 'CSV file is required.' });
       return;
     }
-    const resolvedUpload = path.resolve(file.path);
-    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+    const resolvedUpload = resolveUploadedImportFile(file.path);
+    if (!resolvedUpload) {
       res.status(400).json({ error: 'Invalid upload path' });
       return;
     }
@@ -5560,8 +5580,8 @@ apiRouter.post(
       res.status(400).json({ error: 'CSV file is required.' });
       return;
     }
-    const resolvedUpload = path.resolve(file.path);
-    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+    const resolvedUpload = resolveUploadedImportFile(file.path);
+    if (!resolvedUpload) {
       res.status(400).json({ error: 'Invalid upload path' });
       return;
     }
@@ -9318,8 +9338,8 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
         .readdirSync(BACKUPS_DIR)
         .filter((f) => f.endsWith('.db') || f.endsWith('.sqlite') || f.endsWith('.sqlite3') || f.endsWith('.tar.gz'))
         .map((f) => {
-          const st = fs.statSync(path.join(BACKUPS_DIR, f), { throwIfNoEntry: false });
-          return st && st.isFile()
+          const st = fs.lstatSync(path.join(BACKUPS_DIR, f), { throwIfNoEntry: false });
+          return st && !st.isSymbolicLink() && st.isFile()
             ? {
                 fileName: f,
                 sizeBytes: st.size,
@@ -9342,8 +9362,8 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
 
   const spoolSizeBytes = fs.existsSync(SPOOL_DIR)
     ? fs.readdirSync(SPOOL_DIR).reduce((acc, f) => {
-        const st = fs.statSync(path.join(SPOOL_DIR, f), { throwIfNoEntry: false });
-        return st && st.isFile() ? acc + st.size : acc;
+        const st = fs.lstatSync(path.join(SPOOL_DIR, f), { throwIfNoEntry: false });
+        return st && !st.isSymbolicLink() && st.isFile() ? acc + st.size : acc;
       }, 0)
     : 0;
 
@@ -9585,7 +9605,16 @@ apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator')
     res.status(400).json({ error: 'Invalid backup target' });
     return;
   }
-  await db.backup(dest);
+  try {
+    await db.backup(dest);
+  } catch (err) {
+    try {
+      fs.rmSync(dest, { force: true });
+    } catch {
+      // Ignore partial backup cleanup failure
+    }
+    throw err;
+  }
   logAudit(req.user!.username, 'CREATE_BACKUP', 'backup', fileName, 'Database snapshot created');
   res.json({ fileName });
 }));
@@ -9597,9 +9626,22 @@ apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Adminis
     res.status(400).json({ error: 'Invalid backup target' });
     return;
   }
-  await db.backup(dest);
+  try {
+    await db.backup(dest);
+  } catch (err) {
+    try {
+      fs.rmSync(dest, { force: true });
+    } catch {
+      // Ignore partial backup cleanup failure
+    }
+    throw err;
+  }
   logAudit(req.user!.username, 'DOWNLOAD_BACKUP', 'backup', fileName, `Created and downloaded database backup snapshot`);
-  res.download(dest, fileName);
+  res.download(dest, fileName, (err) => {
+    if (err && !res.headersSent) {
+      res.status(500).json({ error: 'Failed to download database backup snapshot.' });
+    }
+  });
 }));
 
 apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
@@ -9628,11 +9670,11 @@ apiRouter.post(
       return;
     }
 
-    const resolvedUpload = path.resolve(req.file.path);
+    const resolvedUpload = resolveUploadedImportFile(req.file.path);
     const originalName = path.basename(req.file.originalname || 'uploaded-backup.db');
     const ext = path.extname(originalName).toLowerCase();
 
-    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+    if (!resolvedUpload) {
       res.status(400).json({ error: 'Invalid upload path' });
       return;
     }
@@ -10195,7 +10237,7 @@ apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrat
     `Exported ${rows.length} audit event(s) (scope=${filters.scope}, category=${filters.category}, excludeLogins=${filters.excludeLogins})`
   );
 
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = utcIsoToLocalDate(new Date(), getEnterpriseDefaultTimeZone());
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="smdr-audit-logs-${stamp}.csv"`);
   res.send('\uFEFF' + csvLines.join('\n'));

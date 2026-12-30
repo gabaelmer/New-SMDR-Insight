@@ -136,6 +136,12 @@ export function saveDataRetentionPolicy(patch: Partial<DataRetentionPolicy>): Da
 
 export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number; createdAt: string }> {
   if (!fs.existsSync(ARCHIVES_DIR)) return [];
+  let realArchivesDir: string;
+  try {
+    realArchivesDir = fs.realpathSync(ARCHIVES_DIR);
+  } catch {
+    return [];
+  }
   return fs
     .readdirSync(ARCHIVES_DIR)
     .filter((f) => f.endsWith('.json.gz') || f.endsWith('.json'))
@@ -143,12 +149,14 @@ export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number;
       const fullPath = path.resolve(ARCHIVES_DIR, fileName);
       if (!fullPath.startsWith(ARCHIVES_DIR + path.sep)) return null;
       try {
-        const st = fs.statSync(fullPath);
-        if (!st.isFile()) return null;
+        const lst = fs.lstatSync(fullPath);
+        if (lst.isSymbolicLink() || !lst.isFile()) return null;
+        const realPath = fs.realpathSync(fullPath);
+        if (!realPath.startsWith(realArchivesDir + path.sep)) return null;
         return {
           fileName,
-          sizeBytes: st.size,
-          createdAt: st.mtime.toISOString(),
+          sizeBytes: lst.size,
+          createdAt: lst.mtime.toISOString(),
         };
       } catch {
         return null;
@@ -160,6 +168,12 @@ export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number;
 
 function listBackupsToPrune(retainCount: number): string[] {
   if (retainCount <= 0 || !fs.existsSync(BACKUPS_DIR)) return [];
+  let realBackupsDir: string;
+  try {
+    realBackupsDir = fs.realpathSync(BACKUPS_DIR);
+  } catch {
+    return [];
+  }
   const files = fs
     .readdirSync(BACKUPS_DIR)
     .filter((f) => f.endsWith('.db'))
@@ -167,9 +181,11 @@ function listBackupsToPrune(retainCount: number): string[] {
       const fullPath = path.resolve(BACKUPS_DIR, fileName);
       if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;
       try {
-        const st = fs.statSync(fullPath);
-        if (!st.isFile()) return null;
-        return { fileName, fullPath, mtimeMs: st.mtimeMs };
+        const lst = fs.lstatSync(fullPath);
+        if (lst.isSymbolicLink() || !lst.isFile()) return null;
+        const realPath = fs.realpathSync(fullPath);
+        if (!realPath.startsWith(realBackupsDir + path.sep)) return null;
+        return { fileName, fullPath: realPath, mtimeMs: lst.mtimeMs };
       } catch {
         return null;
       }
@@ -623,6 +639,7 @@ export function runDataRetention(options?: {
       eligible.auditLogIds.length;
 
     let archiveFileName: string | null = null;
+    let archiveDestPath: string | null = null;
     let archiveSizeBytes = 0;
 
     if (policy.archiveBeforePurge && totalRows > 0) {
@@ -666,10 +683,11 @@ export function runDataRetention(options?: {
       };
 
       const gzBuffer = zlib.gzipSync(Buffer.from(JSON.stringify(archiveDoc), 'utf8'));
-      const tmpPath = `${destPath}.${crypto.randomBytes(2).toString('hex')}.tmp`;
+      const tmpPath = `${destPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      let published = false;
       try {
-        fs.writeFileSync(tmpPath, gzBuffer);
-        // Decompress and reconcile keys BEFORE renaming and BEFORE deleting database rows
+        fs.writeFileSync(tmpPath, gzBuffer, { flag: 'wx' });
+        // Decompress and reconcile keys BEFORE publishing and BEFORE deleting database rows
         const verifiedDoc = JSON.parse(zlib.gunzipSync(fs.readFileSync(tmpPath)).toString('utf8')) as {
           format?: string;
           tables?: {
@@ -691,23 +709,31 @@ export function runDataRetention(options?: {
         verifySameIdSet(eligible.acknowledgedAlertIds, verifiedDoc.tables?.alert_events, 'alert_events');
         verifySameIdSet(eligible.auditLogIds, verifiedDoc.tables?.audit_logs, 'audit_logs');
 
-        fs.renameSync(tmpPath, destPath);
+        fs.linkSync(tmpPath, destPath);
+        published = true;
+        archiveDestPath = destPath;
         archiveSizeBytes = fs.statSync(destPath).size;
         if (archiveSizeBytes === 0) {
           throw new Error('Archive file verification failed (empty output).');
         }
       } catch (err) {
+        if (published) {
+          try {
+            fs.rmSync(destPath, { force: true });
+          } catch {
+            // Ignore dest cleanup error
+          }
+          archiveDestPath = null;
+        }
+        throw err;
+      } finally {
         try {
-          fs.rmSync(tmpPath, { force: true });
+          if (fs.existsSync(tmpPath)) {
+            fs.rmSync(tmpPath, { force: true });
+          }
         } catch {
           // Ignore temp cleanup error
         }
-        try {
-          fs.rmSync(destPath, { force: true });
-        } catch {
-          // Ignore dest cleanup error
-        }
-        throw err;
       }
     }
 
@@ -719,63 +745,87 @@ export function runDataRetention(options?: {
     let purgedAudits = 0;
 
     if (totalRows > 0) {
-      db.transaction(() => {
-        // Re-check eligibility inside the deletion transaction so concurrent state changes never cause unsafe deletion
-        const rechecked = collectEligibleIds(policy, now);
-        const reRaw = new Set(rechecked.rawRecordIds);
-        const reCalls = new Set(rechecked.logicalCallIds);
-        const reErr = new Set(rechecked.parseErrorIds);
-        const rePbxEvents = new Set(rechecked.pbxEventIds);
-        const reAlerts = new Set(rechecked.acknowledgedAlertIds);
-        const reAudits = new Set(rechecked.auditLogIds);
+      try {
+        db.transaction(() => {
+          // Re-check eligibility inside the deletion transaction so concurrent state changes never cause unsafe deletion
+          const rechecked = collectEligibleIds(policy, now);
+          const reRaw = new Set(rechecked.rawRecordIds);
+          const reCalls = new Set(rechecked.logicalCallIds);
+          const reErr = new Set(rechecked.parseErrorIds);
+          const rePbxEvents = new Set(rechecked.pbxEventIds);
+          const reAlerts = new Set(rechecked.acknowledgedAlertIds);
+          const reAudits = new Set(rechecked.auditLogIds);
 
-        for (const id of eligible.rawRecordIds) {
-          if (!reRaw.has(id)) {
-            throw new Error(`Retention eligibility changed before deletion for raw_smdr_records#${id}; aborting purge.`);
+          for (const id of eligible.rawRecordIds) {
+            if (!reRaw.has(id)) {
+              throw new Error(`Retention eligibility changed before deletion for raw_smdr_records#${id}; aborting purge.`);
+            }
           }
-        }
-        for (const id of eligible.logicalCallIds) {
-          if (!reCalls.has(id)) {
-            throw new Error(`Retention eligibility changed before deletion for logical_calls#${id}; aborting purge.`);
+          for (const id of eligible.logicalCallIds) {
+            if (!reCalls.has(id)) {
+              throw new Error(`Retention eligibility changed before deletion for logical_calls#${id}; aborting purge.`);
+            }
           }
-        }
-        for (const id of eligible.parseErrorIds) {
-          if (!reErr.has(id)) {
-            throw new Error(`Retention eligibility changed before deletion for smdr_parse_errors#${id}; aborting purge.`);
+          for (const id of eligible.parseErrorIds) {
+            if (!reErr.has(id)) {
+              throw new Error(`Retention eligibility changed before deletion for smdr_parse_errors#${id}; aborting purge.`);
+            }
           }
-        }
-        for (const id of eligible.pbxEventIds) {
-          if (!rePbxEvents.has(id)) {
-            throw new Error(`Retention eligibility changed before deletion for pbx_connection_events#${id}; aborting purge.`);
+          for (const id of eligible.pbxEventIds) {
+            if (!rePbxEvents.has(id)) {
+              throw new Error(`Retention eligibility changed before deletion for pbx_connection_events#${id}; aborting purge.`);
+            }
           }
-        }
-        for (const id of eligible.acknowledgedAlertIds) {
-          if (!reAlerts.has(id)) {
-            throw new Error(`Retention eligibility changed before deletion for alert_events#${id}; aborting purge.`);
+          for (const id of eligible.acknowledgedAlertIds) {
+            if (!reAlerts.has(id)) {
+              throw new Error(`Retention eligibility changed before deletion for alert_events#${id}; aborting purge.`);
+            }
           }
-        }
-        for (const id of eligible.auditLogIds) {
-          if (!reAudits.has(id)) {
-            throw new Error(`Retention eligibility changed before deletion for audit_logs#${id}; aborting purge.`);
+          for (const id of eligible.auditLogIds) {
+            if (!reAudits.has(id)) {
+              throw new Error(`Retention eligibility changed before deletion for audit_logs#${id}; aborting purge.`);
+            }
           }
-        }
 
-        purgedErrors = deleteRowsByIds('smdr_parse_errors', eligible.parseErrorIds);
-        purgedPbxEvents = deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
-        purgedAlerts = deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);
-        purgedRaw = deleteRowsByIds('raw_smdr_records', eligible.rawRecordIds);
-        purgedCalls = deleteRowsByIds('logical_calls', eligible.logicalCallIds);
-        purgedAudits = deleteRowsByIds('audit_logs', eligible.auditLogIds);
-      })();
+          purgedErrors = deleteRowsByIds('smdr_parse_errors', eligible.parseErrorIds);
+          purgedPbxEvents = deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
+          purgedAlerts = deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);
+          purgedRaw = deleteRowsByIds('raw_smdr_records', eligible.rawRecordIds);
+          purgedCalls = deleteRowsByIds('logical_calls', eligible.logicalCallIds);
+          purgedAudits = deleteRowsByIds('audit_logs', eligible.auditLogIds);
+        })();
+      } catch (err) {
+        if (archiveDestPath) {
+          try {
+            fs.rmSync(archiveDestPath, { force: true });
+          } catch {
+            // Ignore archive cleanup error
+          }
+        }
+        throw err;
+      }
     }
 
     let backupsPruned = 0;
+    let realBackupsDir: string | null = null;
+    try {
+      realBackupsDir = fs.realpathSync(BACKUPS_DIR);
+    } catch {
+      realBackupsDir = null;
+    }
     for (const backupPath of eligible.backupsToPrune) {
+      if (!realBackupsDir) break;
       const resolved = path.resolve(backupPath);
-      if (!resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-        fs.rmSync(resolved, { force: true });
+      if (!resolved.startsWith(realBackupsDir + path.sep) && !resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
+      try {
+        const lst = fs.lstatSync(resolved);
+        if (lst.isSymbolicLink() || !lst.isFile()) continue;
+        const realTarget = fs.realpathSync(resolved);
+        if (!realTarget.startsWith(realBackupsDir + path.sep)) continue;
+        fs.rmSync(realTarget, { force: true });
         backupsPruned++;
+      } catch {
+        // Skip unreadable or concurrently removed backup file
       }
     }
 

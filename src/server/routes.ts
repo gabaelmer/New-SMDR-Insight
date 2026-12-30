@@ -9291,17 +9291,21 @@ apiRouter.post(
       res.status(409).json({ error: 'This delivery has already been sent and cannot be retried.' });
       return;
     }
+    if (row.status === 'pending') {
+      res.status(409).json({ error: 'This delivery is already queued for sending. Please wait and refresh.' });
+      return;
+    }
     if (isDeliveryInFlight(id)) {
       res.status(409).json({ error: 'This delivery is currently being sent. Please wait a moment and refresh.' });
       return;
     }
     const reset = db
       .prepare(
-        "UPDATE notification_deliveries SET status = 'pending', attempt_count = 0, next_retry_at = NULL, last_error = NULL WHERE id = ? AND status != 'sent'"
+        "UPDATE notification_deliveries SET status = 'pending', attempt_count = 0, next_retry_at = NULL, last_error = NULL WHERE id = ? AND status IN ('failed', 'retry_pending')"
       )
       .run(id);
     if (reset.changes === 0) {
-      res.status(409).json({ error: 'This delivery has already been sent and cannot be retried.' });
+      res.status(409).json({ error: 'Only failed or retry-pending deliveries can be retried.' });
       return;
     }
     const out = await processNotificationOutbox({ onlyId: id });

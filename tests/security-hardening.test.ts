@@ -6907,6 +6907,240 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     const drawerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallDetailDrawer.tsx'), 'utf8');
     expect(drawerSrc).toContain('role="presentation"');
   });
+
+  it('pass 56: fails closed on signToken without valid token_version and keeps @types/nodemailer in devDependencies', () => {
+    const missingUserId = 999_999_991;
+    expect(() =>
+      signToken({
+        id: missingUserId,
+        username: 'ghost-user',
+        fullName: 'Ghost User',
+        email: 'ghost@example.com',
+        role: 'Report Viewer',
+        departmentId: null,
+      })
+    ).toThrow(/user record not found/i);
+
+    for (const badVersion of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        signToken({
+          id: missingUserId,
+          username: 'ghost-user',
+          fullName: 'Ghost User',
+          email: 'ghost@example.com',
+          role: 'Report Viewer',
+          departmentId: null,
+          tokenVersion: badVersion,
+        })
+      ).toThrow(/invalid token_version/i);
+    }
+
+    const tempUsername = `pass56_user_${Date.now()}`;
+    const ins = db
+      .prepare(
+        "INSERT INTO users (username, full_name, email, role, password_hash, token_version, active) VALUES (?, ?, ?, 'Report Viewer', ?, 4, 1)"
+      )
+      .run(tempUsername, 'Pass 56 User', `${tempUsername}@example.com`, hashPassword('Pass56Test!123'));
+    const tempUserId = Number(ins.lastInsertRowid);
+    try {
+      const token = signToken({
+        id: tempUserId,
+        username: tempUsername,
+        fullName: 'Pass 56 User',
+        email: `${tempUsername}@example.com`,
+        role: 'Report Viewer',
+        departmentId: null,
+      });
+      const [payloadB64] = token.split('.');
+      const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as { tv: number };
+      expect(payload.tv).toBe(4);
+    } finally {
+      db.prepare('DELETE FROM users WHERE id = ?').run(tempUserId);
+    }
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(pkg.dependencies?.['@types/nodemailer']).toBeUndefined();
+    expect(pkg.devDependencies?.['@types/nodemailer']).toBeDefined();
+  });
+
+  it('pass 57: wraps extension assignment mutations atomically, blocks retrying pending deliveries, clears stale reconciliation detail, and marks Save Tariff backdrop presentational', async () => {
+    const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const empAId = Number(
+      db
+        .prepare("INSERT INTO employees (employee_code, full_name, email) VALUES (?, 'Pass57 Emp A', ?)")
+        .run(`P57A_${suffix}`, `p57a_${suffix}@example.com`).lastInsertRowid
+    );
+    const empBId = Number(
+      db
+        .prepare("INSERT INTO employees (employee_code, full_name, email) VALUES (?, 'Pass57 Emp B', ?)")
+        .run(`P57B_${suffix}`, `p57b_${suffix}@example.com`).lastInsertRowid
+    );
+    const adminId = Number(
+      db
+        .prepare(
+          "INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Pass57 Admin', ?, 'System Administrator', NULL, ?, 1)"
+        )
+        .run(`p57_admin_${suffix}`, `p57_admin_${suffix}@example.com`, hashPassword('Pass57Secret!123')).lastInsertRowid
+    );
+    const pendingDeliveryId = Number(
+      db
+        .prepare(
+          `INSERT INTO notification_deliveries (
+             event_kind, channel, target, subject, payload_json, status, attempt_count
+           ) VALUES ('alert', 'email', 'ops@example.com', 'Pass57 Pending', '{}', 'pending', 2)`
+        )
+        .run().lastInsertRowid
+    );
+
+    const extNum = `57${String(Date.now()).slice(-4)}`;
+    const extNewNum = `58${String(Date.now()).slice(-4)}`;
+    let createdExtId: number | null = null;
+    const unknownExtId = Number(
+      db
+        .prepare(
+          `INSERT INTO unknown_extensions (
+             pbx_id, extension_number, first_seen_at, last_seen_at, total_call_count, assignment_status
+           ) VALUES (?, ?, datetime('now'), datetime('now'), 1, 'unassigned')`
+        )
+        .run(pbx.id, extNum).lastInsertRowid
+    );
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const token = signToken({
+      id: adminId,
+      username: `p57_admin_${suffix}`,
+      fullName: 'Pass57 Admin',
+      email: `p57_admin_${suffix}@example.com`,
+      role: 'System Administrator',
+      departmentId: null,
+    });
+
+    try {
+      // 1. Seed initial active holder for extNum
+      const initial = assignExtensionToEmployee({
+        pbxId: pbx.id,
+        extensionNumber: extNum,
+        employeeId: empAId,
+        effectiveFrom: '2026-01-01',
+        applyToHistoricalUnassigned: false,
+      });
+      createdExtId = initial.extensionId;
+
+      const assignBefore = db
+        .prepare('SELECT id, effective_to FROM extension_assignments WHERE extension_id = ? AND employee_id = ?')
+        .get(createdExtId, empAId) as { id: number; effective_to: string | null };
+      expect(assignBefore.effective_to).toBeNull();
+
+      // 2. Abort mid-transaction on INSERT into extension_assignments -> prior holder must remain open & new ext must roll back
+      db.exec(`
+        CREATE TRIGGER pass57_abort_assign_insert
+        BEFORE INSERT ON extension_assignments
+        BEGIN
+          SELECT RAISE(ABORT, 'pass57_assign_boom');
+        END;
+      `);
+      try {
+        expect(() =>
+          assignExtensionToEmployee({
+            pbxId: pbx.id,
+            extensionNumber: extNum,
+            employeeId: empBId,
+            effectiveFrom: '2026-06-01',
+            allowReassign: true,
+            applyToHistoricalUnassigned: false,
+          })
+        ).toThrow(/pass57_assign_boom/i);
+
+        const assignAfter = db
+          .prepare('SELECT effective_to FROM extension_assignments WHERE id = ?')
+          .get(assignBefore.id) as { effective_to: string | null };
+        expect(assignAfter.effective_to).toBeNull();
+
+        expect(() =>
+          assignExtensionToEmployee({
+            pbxId: pbx.id,
+            extensionNumber: extNewNum,
+            employeeId: empBId,
+            effectiveFrom: '2026-06-01',
+            applyToHistoricalUnassigned: false,
+          })
+        ).toThrow(/pass57_assign_boom/i);
+        const orphanExt = db
+          .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND extension_number = ?')
+          .get(pbx.id, extNewNum);
+        expect(orphanExt).toBeUndefined();
+      } finally {
+        db.exec('DROP TRIGGER IF EXISTS pass57_abort_assign_insert;');
+      }
+
+      // 3. Abort mid-transaction inside unassignExtension -> active assignment must remain open
+      db.exec(`
+        CREATE TRIGGER pass57_abort_unknown_update
+        BEFORE UPDATE ON unknown_extensions
+        BEGIN
+          SELECT RAISE(ABORT, 'pass57_unassign_boom');
+        END;
+      `);
+      try {
+        expect(() =>
+          unassignExtension({
+            extensionId: createdExtId!,
+            effectiveTo: '2026-07-01',
+          })
+        ).toThrow(/pass57_unassign_boom/i);
+
+        const stillOpen = db
+          .prepare('SELECT effective_to FROM extension_assignments WHERE id = ?')
+          .get(assignBefore.id) as { effective_to: string | null };
+        expect(stillOpen.effective_to).toBeNull();
+      } finally {
+        db.exec('DROP TRIGGER IF EXISTS pass57_abort_unknown_update;');
+      }
+
+      // 4. Retry endpoint rejects pending deliveries with 409 and preserves attempt_count
+      const retryRes = await fetch(`http://127.0.0.1:${port}/api/v1/notifications/deliveries/${pendingDeliveryId}/retry`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(retryRes.status).toBe(409);
+      const deliveryRow = db
+        .prepare('SELECT status, attempt_count FROM notification_deliveries WHERE id = ?')
+        .get(pendingDeliveryId) as { status: string; attempt_count: number };
+      expect(deliveryRow.status).toBe('pending');
+      expect(deliveryRow.attempt_count).toBe(2);
+
+      // 5. Frontend guards
+      const reconSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CarrierReconciliationPanel.tsx'), 'utf8');
+      expect(reconSrc).toContain('prev && prev.batch.id === selectedBatchId ? prev : null');
+      expect(reconSrc).toContain('const id = raw ? Number(raw) : NaN;');
+      expect(reconSrc).toContain('setSelectedBatchId(Number.isFinite(id) && id > 0 ? id : null);');
+
+      const tariffsSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AccountingTariffsView.tsx'), 'utf8');
+      expect(tariffsSrc).toMatch(/showSaveTariffModal && selectedPlan && canManageTariffs && \(\s*<div\s+role="presentation"/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.exec('DROP TRIGGER IF EXISTS pass57_abort_assign_insert;');
+      db.exec('DROP TRIGGER IF EXISTS pass57_abort_unknown_update;');
+      db.prepare('DELETE FROM notification_deliveries WHERE id = ?').run(pendingDeliveryId);
+      db.prepare('DELETE FROM unknown_extensions WHERE id = ?').run(unknownExtId);
+      if (createdExtId !== null) {
+        db.prepare('DELETE FROM extension_assignments WHERE extension_id = ?').run(createdExtId);
+        db.prepare('DELETE FROM extensions WHERE id = ?').run(createdExtId);
+      }
+      db.prepare('DELETE FROM extensions WHERE pbx_id = ? AND extension_number = ?').run(pbx.id, extNewNum);
+      db.prepare('DELETE FROM employees WHERE id IN (?, ?)').run(empAId, empBId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(adminId);
+    }
+  });
 });
 
 

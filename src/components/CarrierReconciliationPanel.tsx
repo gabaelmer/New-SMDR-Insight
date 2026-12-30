@@ -237,6 +237,7 @@ export function CarrierReconciliationPanel({
 
   useEffect(() => {
     if (selectedBatchId !== null) {
+      setDetail((prev) => (prev && prev.batch.id === selectedBatchId ? prev : null));
       loadBatchDetail(selectedBatchId, statusFilter, appliedSearch, offset);
     } else {
       setDetail(null);
@@ -746,8 +747,10 @@ export function CarrierReconciliationPanel({
                 id="recon-batch-select"
                 value={selectedBatchId ?? ''}
                 onChange={(e) => {
-                  const id = Number(e.target.value);
-                  setSelectedBatchId(Number.isFinite(id) ? id : null);
+                  const raw = e.target.value;
+                  const id = raw ? Number(raw) : NaN;
+                  setSelectedBatchId(Number.isFinite(id) && id > 0 ? id : null);
+                  setDetail(null);
                   setStatusFilter('all');
                   setSearchInput('');
                   setAppliedSearch('');

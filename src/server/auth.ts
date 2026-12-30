@@ -146,14 +146,16 @@ const REMEMBER_ME_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7;
 export function signToken(user: SessionUser, options?: { rememberMe?: boolean }): string {
   let tokenVersion = user.tokenVersion;
   if (tokenVersion === undefined) {
-    try {
-      const row = db.prepare('SELECT token_version FROM users WHERE id = ?').get(user.id) as
-        | { token_version: number }
-        | undefined;
-      tokenVersion = row?.token_version ?? 1;
-    } catch {
-      tokenVersion = 1;
+    const row = db.prepare('SELECT token_version FROM users WHERE id = ?').get(user.id) as
+      | { token_version: number }
+      | undefined;
+    if (!row) {
+      throw new Error('Cannot sign session token: user record not found.');
     }
+    tokenVersion = row.token_version;
+  }
+  if (typeof tokenVersion !== 'number' || !Number.isSafeInteger(tokenVersion) || tokenVersion < 1) {
+    throw new Error('Cannot sign session token: invalid token_version.');
   }
   const ttlMs = options?.rememberMe ? REMEMBER_ME_SESSION_TTL_MS : STANDARD_SESSION_TTL_MS;
   const payload = Buffer.from(

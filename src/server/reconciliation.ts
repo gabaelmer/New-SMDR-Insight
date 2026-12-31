@@ -780,10 +780,10 @@ export function exportReconciliationCsv(batchId: number, statusFilter?: string):
     batchId,
     {
       status: statusFilter,
-      limit: 50_000,
+      limit: 200_000,
       offset: 0,
     },
-    50_000
+    200_000
   );
   if (!detail) return null;
 

@@ -121,8 +121,14 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const [copyFailedId, setCopyFailedId] = useState<number | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     setCopiedId(null);
     setCopyFailedId(null);
     if (!callId) {
@@ -131,6 +137,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
       return;
     }
     let cancelled = false;
+    setData((prev) => (prev && prev.call.id === callId ? prev : null));
     setLoading(true);
     setErrorMsg('');
     setHighlightField(null);
@@ -160,8 +167,6 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     initialFocusRef: closeBtnRef,
   });
 
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {

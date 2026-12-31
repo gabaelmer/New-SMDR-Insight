@@ -108,11 +108,13 @@ export function resolveTrunkAndPlanForCall(params: {
     }
   } else if (trunkGroupId) {
     const tg = db
-      .prepare('SELECT trunk_type, tariff_plan_id FROM trunk_groups WHERE id = ?')
-      .get(trunkGroupId) as { trunk_type: string; tariff_plan_id: number | null } | undefined;
+      .prepare('SELECT trunk_type, tariff_plan_id FROM trunk_groups WHERE id = ? AND pbx_id = ?')
+      .get(trunkGroupId, params.pbxId) as { trunk_type: string; tariff_plan_id: number | null } | undefined;
     if (tg) {
       isPrivateTieTrunk = tg.trunk_type === 'private';
       tariffPlanId = tg.tariff_plan_id ?? null;
+    } else {
+      trunkGroupId = null;
     }
   }
 

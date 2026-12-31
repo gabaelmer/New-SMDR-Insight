@@ -160,44 +160,53 @@ export function processAndCorrelateParsedLeg(params: {
 
   // Handle special system records without inflating logical call counts
   if (parsed.recordType === 'time_change' || parsed.recordType === 'clock_malfunction') {
-    const legRes = db
-      .prepare(
-        `INSERT OR IGNORE INTO call_legs (
-          raw_record_id, logical_call_id, pbx_id, parser_profile, record_type, started_at,
-          year_inferred, duration_sec, calling_party, called_party, completion_status,
-          parsed_fields_json, diagnostics_json
-        ) VALUES (?, NULL, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        params.rawRecordId,
-        params.pbxId,
-        parsed.profileCode ?? 'special',
-        parsed.recordType,
-        parsed.startedAtIso ?? new Date().toISOString(),
-        parsed.callingParty ?? 'SYSTEM',
-        parsed.calledParty ?? 'EVENT',
-        parsed.completionStatus ?? 'S',
-        JSON.stringify(parsed.fields ?? []),
-        JSON.stringify(parsed.diagnostics)
-      );
+    const specialResult = db.transaction(() => {
+      const legRes = db
+        .prepare(
+          `INSERT OR IGNORE INTO call_legs (
+            raw_record_id, logical_call_id, pbx_id, parser_profile, record_type, started_at,
+            year_inferred, duration_sec, calling_party, called_party, completion_status,
+            parsed_fields_json, diagnostics_json
+          ) VALUES (?, NULL, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          params.rawRecordId,
+          params.pbxId,
+          parsed.profileCode ?? 'special',
+          parsed.recordType,
+          parsed.startedAtIso ?? new Date().toISOString(),
+          parsed.callingParty ?? 'SYSTEM',
+          parsed.calledParty ?? 'EVENT',
+          parsed.completionStatus ?? 'S',
+          JSON.stringify(parsed.fields ?? []),
+          JSON.stringify(parsed.diagnostics)
+        );
 
-    if (legRes.changes > 0) {
-      const evInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
-        params.pbxId,
-        parsed.recordType === 'clock_malfunction' ? 'critical' : 'info',
-        parsed.recordType === 'clock_malfunction'
-          ? 'MiVB Clock Malfunction SMDR Record'
-          : 'MiVB Time Change SMDR Record',
-        parsed.diagnostics.join(' ')
-      );
-      enqueueAlertNotification(Number(evInfo.lastInsertRowid));
+      let alertEventId: number | null = null;
+      if (legRes.changes > 0) {
+        const evInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
+          params.pbxId,
+          parsed.recordType === 'clock_malfunction' ? 'critical' : 'info',
+          parsed.recordType === 'clock_malfunction'
+            ? 'MiVB Clock Malfunction SMDR Record'
+            : 'MiVB Time Change SMDR Record',
+          parsed.diagnostics.join(' ')
+        );
+        alertEventId = Number(evInfo.lastInsertRowid);
+      }
+
+      db.prepare(
+        "UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ?, correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"
+      ).run(parsed.profileCode ?? 'special', params.rawRecordId);
+
+      return { legId: Number(legRes.lastInsertRowid), alertEventId };
+    })();
+
+    if (specialResult.alertEventId !== null) {
+      enqueueAlertNotification(specialResult.alertEventId);
     }
 
-    db.prepare(
-      "UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ?, correlation_status = 'correlated', correlation_error = NULL, locked_period_id = NULL WHERE id = ?"
-    ).run(parsed.profileCode ?? 'special', params.rawRecordId);
-
-    return { logicalCallId: null, legId: Number(legRes.lastInsertRowid) };
+    return { logicalCallId: null, legId: specialResult.legId };
   }
 
   const startedAtIso = parsed.startedAtIso!;
@@ -230,23 +239,26 @@ export function processAndCorrelateParsedLeg(params: {
       lockedByDate?.period_code ?? existingCallLock.periodCode ?? periodInfo?.period_code ?? callLocalDate;
     const holdMsg = `Held raw SMDR #${params.rawRecordId} (${callLocalDate}): billing period ${lockedPeriodCode} is locked.`;
 
-    db.prepare(
-      `UPDATE raw_smdr_records
-       SET parse_status = 'parsed',
-           detected_profile = COALESCE(detected_profile, ?),
-           correlation_status = 'locked_period_held',
-           correlation_error = ?,
-           locked_period_id = ?
-       WHERE id = ?`
-    ).run(parsed.profileCode, holdMsg, lockedPeriodId, params.rawRecordId);
+    const holdAlertEventId = db.transaction(() => {
+      db.prepare(
+        `UPDATE raw_smdr_records
+         SET parse_status = 'parsed',
+             detected_profile = COALESCE(detected_profile, ?),
+             correlation_status = 'locked_period_held',
+             correlation_error = ?,
+             locked_period_id = ?
+         WHERE id = ?`
+      ).run(parsed.profileCode, holdMsg, lockedPeriodId, params.rawRecordId);
 
-    const holdEvInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
-      params.pbxId,
-      'warning',
-      'SMDR Record Held — Locked Billing Period',
-      holdMsg
-    );
-    enqueueAlertNotification(Number(holdEvInfo.lastInsertRowid));
+      const holdEvInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
+        params.pbxId,
+        'warning',
+        'SMDR Record Held — Locked Billing Period',
+        holdMsg
+      );
+      return Number(holdEvInfo.lastInsertRowid);
+    })();
+    enqueueAlertNotification(holdAlertEventId);
 
     return {
       logicalCallId: null,

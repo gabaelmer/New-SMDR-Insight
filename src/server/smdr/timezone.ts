@@ -18,8 +18,8 @@ export function getControllerTimeZone(pbxId: number): string {
       .prepare(
         `SELECT p.timezone as pbx_tz, s.timezone as site_tz, e.timezone as ent_tz
          FROM pbx_systems p
-         JOIN sites s ON s.id = p.site_id
-         JOIN enterprises e ON e.id = s.enterprise_id
+         LEFT JOIN sites s ON s.id = p.site_id
+         LEFT JOIN enterprises e ON e.id = s.enterprise_id
          WHERE p.id = ?`
       )
       .get(pbxId) as

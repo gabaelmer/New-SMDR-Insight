@@ -930,7 +930,7 @@ export function SmdrInspectorView({
                 ))}
               </select>
               <label
-                className={`glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap ${
+                className={`glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap focus-within:ring-2 focus-within:ring-[var(--accent-primary)] ${
                   uploadingFile || importingPaste ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
                 }`}
               >
@@ -940,7 +940,7 @@ export function SmdrInspectorView({
                   type="file"
                   accept=".txt,.log,.smdr"
                   disabled={uploadingFile || importingPaste}
-                  className="hidden"
+                  className="sr-only"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) void handleFileUpload(f);

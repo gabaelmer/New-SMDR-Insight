@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { db, initSchema, REPORTS_DIR } from './db.ts';
+import { db, initSchema, isDatabaseRestoreInProgress, REPORTS_DIR } from './db.ts';
 import { normalizeReportFilters, type ReportFilterInput, writeReportExportFile } from './reports.ts';
 import {
   getEnterpriseDefaultTimeZone,
@@ -752,6 +752,10 @@ export async function processDueReportSchedules(options?: {
     runs: [],
   };
 
+  if (isDatabaseRestoreInProgress()) {
+    return result;
+  }
+
   // 1. Recover interrupted 'running' locks from process crashes/restarts atomically
   const staleCutoffIso = new Date(now.getTime() - staleLockMs).toISOString();
   const staleRuns = db
@@ -868,6 +872,9 @@ export async function processDueReportSchedules(options?: {
     .all(nowIso) as PendingRunRow[];
 
   for (const retryRow of retryCandidates) {
+    if (isDatabaseRestoreInProgress()) {
+      break;
+    }
     const schedule = db.prepare('SELECT * FROM report_schedules WHERE id = ? AND enabled = 1').get(retryRow.schedule_id) as
       | ScheduleRow
       | undefined;
@@ -927,8 +934,18 @@ export async function processDueReportSchedules(options?: {
   }
 
   // 3. Evaluate due enabled schedules
-  const schedules = db.prepare('SELECT * FROM report_schedules WHERE enabled = 1 ORDER BY id ASC').all() as ScheduleRow[];
-  for (const schedule of schedules) {
+  const schedules = db.prepare('SELECT id FROM report_schedules WHERE enabled = 1 ORDER BY id ASC').all() as Array<{ id: number }>;
+  for (const candidateRow of schedules) {
+    if (isDatabaseRestoreInProgress()) {
+      break;
+    }
+    const schedule = db.prepare('SELECT * FROM report_schedules WHERE id = ? AND enabled = 1').get(candidateRow.id) as
+      | ScheduleRow
+      | undefined;
+    if (!schedule) {
+      result.skipped++;
+      continue;
+    }
     let parsedFreq: ParsedFrequency;
     try {
       parsedFreq = parseScheduleFrequency(schedule.frequency);
@@ -1184,7 +1201,7 @@ let tickInFlight = false;
 export function startReportScheduler(intervalMs = 30_000): void {
   if (schedulerTimer) return;
   const runTick = async () => {
-    if (tickInFlight) return;
+    if (tickInFlight || isDatabaseRestoreInProgress()) return;
     tickInFlight = true;
     try {
       await processDueReportSchedules();

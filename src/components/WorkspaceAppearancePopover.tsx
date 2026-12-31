@@ -38,9 +38,14 @@ export function WorkspaceAppearancePopover({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const lastSavedThemeRef = useRef<UiThemeSettings>(uiTheme);
+  const latestThemeRef = useRef<UiThemeSettings>(uiTheme);
+  latestThemeRef.current = uiTheme;
   const sliderDirtyRef = useRef(false);
   const mountedRef = useRef(true);
   const persistSeqRef = useRef(0);
+  const persistThemeRef = useRef<(next: UiThemeSettings, announce?: boolean) => Promise<void>>(
+    async () => {}
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -55,16 +60,24 @@ export function WorkspaceAppearancePopover({
     }
   }, [uiTheme, saving]);
 
+  function flushPendingSliderSave() {
+    if (!canPersistServer || !sliderDirtyRef.current) return;
+    sliderDirtyRef.current = false;
+    void persistThemeRef.current(latestThemeRef.current, false);
+  }
+
   useEffect(() => {
     if (!open) return;
     dialogRef.current?.focus({ preventScroll: true });
     function handleOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        flushPendingSliderSave();
         setOpen(false);
       }
     }
     function handleEsc(e: KeyboardEvent) {
       if (e.key === 'Escape') {
+        flushPendingSliderSave();
         setOpen(false);
         triggerRef.current?.focus({ preventScroll: true });
       }
@@ -75,7 +88,8 @@ export function WorkspaceAppearancePopover({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [open]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, canPersistServer]);
 
   async function persistTheme(next: UiThemeSettings, announce = false) {
     const seq = ++persistSeqRef.current;
@@ -133,6 +147,8 @@ export function WorkspaceAppearancePopover({
     }
   }
 
+  persistThemeRef.current = persistTheme;
+
   return (
     <div ref={containerRef} className="relative">
       <button
@@ -141,6 +157,7 @@ export function WorkspaceAppearancePopover({
         onClick={() => {
           setStatusMsg('');
           setErrorMsg('');
+          if (open) flushPendingSliderSave();
           setOpen((v) => !v);
         }}
         aria-expanded={open}
@@ -175,6 +192,7 @@ export function WorkspaceAppearancePopover({
             <button
               type="button"
               onClick={() => {
+                flushPendingSliderSave();
                 setOpen(false);
                 triggerRef.current?.focus({ preventScroll: true });
               }}
@@ -273,7 +291,13 @@ export function WorkspaceAppearancePopover({
                 value={uiTheme.glassBlurPx}
                 onChange={(e) => {
                   sliderDirtyRef.current = true;
-                  onThemeChange({ ...uiTheme, designStyle: 'glass', glassBlurPx: Number(e.target.value) });
+                  const next: UiThemeSettings = {
+                    ...uiTheme,
+                    designStyle: 'glass',
+                    glassBlurPx: Number(e.target.value),
+                  };
+                  latestThemeRef.current = next;
+                  onThemeChange(next);
                 }}
                 onPointerUp={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
@@ -313,7 +337,13 @@ export function WorkspaceAppearancePopover({
                 value={uiTheme.glassTintPct}
                 onChange={(e) => {
                   sliderDirtyRef.current = true;
-                  onThemeChange({ ...uiTheme, designStyle: 'glass', glassTintPct: Number(e.target.value) });
+                  const next: UiThemeSettings = {
+                    ...uiTheme,
+                    designStyle: 'glass',
+                    glassTintPct: Number(e.target.value),
+                  };
+                  latestThemeRef.current = next;
+                  onThemeChange(next);
                 }}
                 onPointerUp={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;

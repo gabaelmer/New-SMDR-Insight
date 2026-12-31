@@ -1301,7 +1301,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <div className="glass-subsurface rounded-[14px] p-3.5 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
                 <div>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">Fail-Closed Department Scoping: </span>
-                  Accounts with the <span className="font-medium">Department Manager</span> or <span className="font-medium">Employee</span> role require an assigned Department. If unassigned, queries fail closed (0 call records and 403 on individual call/report artifacts) to prevent cross-department data exposure.
+                  Accounts with the <span className="font-medium">Department Manager</span>, <span className="font-medium">Supervisor</span>, or <span className="font-medium">Employee</span> role require an assigned Department (and <span className="font-medium">Billing Administrator</span> accounts assigned to a Department are scoped to it as well). If unassigned, scoped roles fail closed (0 call records and 403 on individual call/report artifacts) to prevent cross-department data exposure.
                 </div>
                 <div>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">Self-Service Password Change &amp; Admin Reset: </span>

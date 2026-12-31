@@ -22,7 +22,20 @@ import {
   verifyCookieCsrf,
   verifyPassword,
 } from '../src/server/auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db, IMPORTS_DIR, initSchema, openVerifiedDatabase, REPORTS_DIR, SPOOL_DIR, validateBackupDatabaseFile } from '../src/server/db.ts';
+import {
+  ARCHIVES_DIR,
+  BackupRestoreInProgressError,
+  BACKUPS_DIR,
+  db,
+  IMPORTS_DIR,
+  initSchema,
+  isDatabaseRestoreInProgress,
+  openVerifiedDatabase,
+  REPORTS_DIR,
+  restoreDatabaseFromBackupFile,
+  SPOOL_DIR,
+  validateBackupDatabaseFile,
+} from '../src/server/db.ts';
 import { formatTimestamp } from '../src/lib/api.ts';
 import { escapeTsvCell, parseDelimitedRow } from '../src/lib/csv.ts';
 import {
@@ -35,9 +48,9 @@ import {
 import { hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked, OPEN_PERIOD_CALL_PREDICATE } from '../src/server/periodLocks.ts';
 import { assignExtensionToEmployee, ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
 import { parseCsvTable, parseInvoiceDate, runCarrierReconciliation } from '../src/server/reconciliation.ts';
-import { buildReportDataset, escapeCsvCell, normalizeReportFilters, writeReportExportFile } from '../src/server/reports.ts';
+import { buildReportDataset, escapeCsvCell, normalizeReportFilters, queryReportDrilldownCalls, writeReportExportFile } from '../src/server/reports.ts';
 import { processDueReportSchedules, resolveSafeReportPath } from '../src/server/reportScheduler.ts';
-import { listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
+import { isRetentionInProgress, listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt, resolveExistingContainedFile, resolveUploadedImportFile } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { classifyCallLeg } from '../src/server/smdr/classifier.ts';
@@ -45,6 +58,8 @@ import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
 import { appendToDiskSpool, smdrCollector } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
+import { resolveTrunkAndPlanForCall } from '../src/server/smdr/tariffResolver.ts';
+import { getControllerTimeZone } from '../src/server/smdr/timezone.ts';
 import { getUiThemeSettings, saveUiThemeSettings } from '../src/server/theme.ts';
 
 afterAll(() => {
@@ -7139,6 +7154,583 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
       db.prepare('DELETE FROM extensions WHERE pbx_id = ? AND extension_number = ?').run(pbx.id, extNewNum);
       db.prepare('DELETE FROM employees WHERE id IN (?, ?)').run(empAId, empBId);
       db.prepare('DELETE FROM users WHERE id = ?').run(adminId);
+    }
+  });
+
+  it('Pass 58: serializes database restores, wraps special/locked-period correlation paths atomically, and checks mounted/keyboard guards', async () => {
+    const suffix = crypto.randomBytes(4).toString('hex');
+    const pbx = db
+      .prepare('SELECT id, site_id, home_area_code, trunk_access_code, digit_input_mode FROM pbx_systems LIMIT 1')
+      .get() as {
+      id: number;
+      site_id: number;
+      home_area_code: string;
+      trunk_access_code: string;
+      digit_input_mode: 'user' | 'smdr';
+    };
+
+    // 1. Concurrent restoreDatabaseFromBackupFile calls are serialized with BackupRestoreInProgressError
+    const tmpBackupPath = path.join(BACKUPS_DIR, `pass58-restore-src-${suffix}.db`);
+    const createdPreRestoreFiles: string[] = [];
+    try {
+      await db.backup(tmpBackupPath);
+      const [r1, r2] = await Promise.allSettled([
+        restoreDatabaseFromBackupFile(tmpBackupPath),
+        restoreDatabaseFromBackupFile(tmpBackupPath),
+      ]);
+      const fulfilled = [r1, r2].filter(
+        (r): r is PromiseFulfilledResult<{ preRestoreFileName: string; counts: { calls: number; pbxSystems: number; users: number } }> =>
+          r.status === 'fulfilled'
+      );
+      const rejected = [r1, r2].filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].reason).toBeInstanceOf(BackupRestoreInProgressError);
+      expect(isDatabaseRestoreInProgress()).toBe(false);
+      createdPreRestoreFiles.push(path.join(BACKUPS_DIR, fulfilled[0].value.preRestoreFileName));
+    } finally {
+      fs.rmSync(tmpBackupPath, { force: true });
+      for (const f of createdPreRestoreFiles) {
+        fs.rmSync(f, { force: true });
+      }
+    }
+
+    // 2. Special system record (clock_malfunction) rolls back atomically when raw_smdr_records UPDATE fails
+    const specialDiag = `p58 clock malfunction diag ${suffix}`;
+    const specialRawId = Number(
+      db
+        .prepare(
+          "INSERT INTO raw_smdr_records (pbx_id, raw_text, record_length, source_type, source_checksum, parse_status, correlation_status) VALUES (?, ?, ?, 'import', ?, 'parsed', 'pending')"
+        )
+        .run(pbx.id, `CLK-${suffix}`, 12, `p58-special-${suffix}`).lastInsertRowid
+    );
+    const beforeDeliveries = (db.prepare('SELECT COUNT(*) as c FROM notification_deliveries').get() as { c: number }).c;
+    const specialTrigger = `pass58_abort_special_${suffix}`;
+    db.exec(`
+      CREATE TRIGGER ${specialTrigger}
+      BEFORE UPDATE ON raw_smdr_records
+      WHEN NEW.id = ${specialRawId}
+      BEGIN
+        SELECT RAISE(ABORT, 'pass58_special_abort');
+      END;
+    `);
+    try {
+      expect(() =>
+        processAndCorrelateParsedLeg({
+          rawRecordId: specialRawId,
+          pbxId: pbx.id,
+          siteId: pbx.site_id,
+          homeAreaCode: pbx.home_area_code,
+          trunkAccessCode: pbx.trunk_access_code,
+          digitInputMode: pbx.digit_input_mode,
+          parsed: {
+            ok: true,
+            recordType: 'clock_malfunction',
+            profileCode: 'special',
+            startedAtIso: '2026-12-15T10:00:00.000Z',
+            callingParty: 'SYSTEM',
+            calledParty: 'EVENT',
+            completionStatus: 'S',
+            fields: [],
+            diagnostics: [specialDiag],
+          },
+        })
+      ).toThrow(/pass58_special_abort/i);
+
+      const legCount = (db.prepare('SELECT COUNT(*) as c FROM call_legs WHERE raw_record_id = ?').get(specialRawId) as { c: number }).c;
+      const alertCount = (db.prepare('SELECT COUNT(*) as c FROM alert_events WHERE details LIKE ?').get(`%${specialDiag}%`) as { c: number }).c;
+      const afterDeliveries = (db.prepare('SELECT COUNT(*) as c FROM notification_deliveries').get() as { c: number }).c;
+      expect(legCount).toBe(0);
+      expect(alertCount).toBe(0);
+      expect(afterDeliveries).toBe(beforeDeliveries);
+    } finally {
+      db.exec(`DROP TRIGGER IF EXISTS ${specialTrigger};`);
+      db.prepare('DELETE FROM alert_events WHERE details LIKE ?').run(`%${specialDiag}%`);
+      db.prepare('DELETE FROM call_legs WHERE raw_record_id = ?').run(specialRawId);
+      db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(specialRawId);
+    }
+
+    // 3. locked_period_held path rolls back atomically when alert_events INSERT fails
+    const periodCode = `P58-LOCK-${suffix}`;
+    const periodId = Number(
+      db
+        .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by) VALUES (?, '2098-03-01', '2098-03-31', 'locked', ?, 'tester')")
+        .run(periodCode, new Date().toISOString()).lastInsertRowid
+    );
+    const holdRawId = Number(
+      db
+        .prepare(
+          "INSERT INTO raw_smdr_records (pbx_id, raw_text, record_length, source_type, source_checksum, parse_status, correlation_status) VALUES (?, ?, ?, 'import', ?, 'parsed', 'pending')"
+        )
+        .run(pbx.id, `HLD-${suffix}`, 12, `p58-hold-${suffix}`).lastInsertRowid
+    );
+    const holdTrigger = `pass58_abort_hold_${suffix}`;
+    db.exec(`
+      CREATE TRIGGER ${holdTrigger}
+      BEFORE INSERT ON alert_events
+      WHEN NEW.title = 'SMDR Record Held — Locked Billing Period'
+      BEGIN
+        SELECT RAISE(ABORT, 'pass58_hold_abort');
+      END;
+    `);
+    try {
+      expect(() =>
+        processAndCorrelateParsedLeg({
+          rawRecordId: holdRawId,
+          pbxId: pbx.id,
+          siteId: pbx.site_id,
+          homeAreaCode: pbx.home_area_code,
+          trunkAccessCode: pbx.trunk_access_code,
+          digitInputMode: pbx.digit_input_mode,
+          parsed: {
+            ok: true,
+            recordType: 'call',
+            profileCode: 'level2_207',
+            startedAtIso: '2098-03-10T10:00:00.000Z',
+            durationSec: 60,
+            callingParty: '2001',
+            calledParty: 'T001',
+            dialedDigits: '09171234567',
+            completionStatus: 'A',
+            callIdentifier: `H${suffix.slice(0, 6)}`,
+            fields: [],
+            diagnostics: [],
+          },
+        })
+      ).toThrow(/pass58_hold_abort/i);
+
+      const rawAfter = db
+        .prepare('SELECT correlation_status, locked_period_id, correlation_error FROM raw_smdr_records WHERE id = ?')
+        .get(holdRawId) as { correlation_status: string; locked_period_id: number | null; correlation_error: string | null };
+      const holdAlertCount = (
+        db.prepare('SELECT COUNT(*) as c FROM alert_events WHERE details LIKE ?').get(`%#${holdRawId}%`) as { c: number }
+      ).c;
+      expect(rawAfter.correlation_status).toBe('pending');
+      expect(rawAfter.locked_period_id).toBeNull();
+      expect(rawAfter.correlation_error).toBeNull();
+      expect(holdAlertCount).toBe(0);
+    } finally {
+      db.exec(`DROP TRIGGER IF EXISTS ${holdTrigger};`);
+      db.prepare('DELETE FROM alert_events WHERE details LIKE ?').run(`%#${holdRawId}%`);
+      db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(holdRawId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+    }
+
+    // 4. Route-level concurrency guard and frontend mount/focus-visibility guards
+    const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+    expect(routesSrc).toContain('if (isDatabaseRestoreInProgress())');
+    expect(routesSrc).toContain('if (err instanceof BackupRestoreInProgressError)');
+    expect(routesSrc).toContain('if (!isDatabaseRestoreInProgress()) {\n          smdrCollector.startAll();');
+
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/AdminLinuxView.tsx'), 'utf8');
+    expect(adminSrc).toMatch(/if\s*\(!mountedRef\.current\)\s*return;\s*if\s*\(res\.token\)\s*\{\s*setAuthToken\(res\.token\);/);
+
+    const inspectorSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/SmdrInspectorView.tsx'), 'utf8');
+    expect(inspectorSrc).toContain('focus-within:ring-2 focus-within:ring-[var(--accent-primary)]');
+    expect(inspectorSrc).toMatch(/accept="\.txt,\.log,\.smdr"[\s\S]{0,120}className="sr-only"/);
+  });
+
+  it('Pass 59: recomputes historical import batch counts idempotently on retry, hardens collector socket teardown/backoff, and resets stale CallDetailDrawer state', async () => {
+    const { importHistoricalSmdrContent } = await import('../src/server/smdr/collector.ts');
+    const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const suffix = crypto.randomBytes(3).toString('hex');
+
+    const line1 = encodeFixedWidthRecord('level2_207', {
+      date: '12/20',
+      start_time: '09:10:00',
+      duration: '00:01:15',
+      calling_party: '2001',
+      called_party: 'T001',
+      dialed_digits: '09175551234',
+      completion_status: 'A',
+      call_identifier: `P${suffix}1`,
+    });
+    const line2 = encodeFixedWidthRecord('level2_207', {
+      date: '12/20',
+      start_time: '09:12:00',
+      duration: '00:00:45',
+      calling_party: '2002',
+      called_party: 'T001',
+      dialed_digits: '09175555678',
+      completion_status: 'A',
+      call_identifier: `P${suffix}2`,
+    });
+    const badLine = 'CORRUPT_SMDR_LINE_PASS59';
+    const content = [line1, line2, badLine].join('\n');
+    const checksum = crypto.createHash('sha256').update(content).digest('hex');
+
+    try {
+      // Seed a partial/failed batch where counters were previously inflated and line 2 is pending retry
+      db.prepare(
+        `INSERT INTO smdr_import_batches (pbx_id, file_name, checksum, total_lines, processed_lines, imported_count, quarantined_count, status)
+         VALUES (?, 'pass59-retry.log', ?, 3, 2, 1, 1, 'failed')`
+      ).run(pbx.id, checksum);
+
+      const line1RawId = Number(
+        db
+          .prepare(
+            `INSERT INTO raw_smdr_records (pbx_id, source_type, source_file, source_checksum, source_line, raw_text, record_length, parse_status, correlation_status)
+             VALUES (?, 'import', 'pass59-retry.log', ?, 1, ?, ?, 'parsed', 'correlated')`
+          )
+          .run(pbx.id, checksum, line1, line1.length).lastInsertRowid
+      );
+      db.prepare(
+        `INSERT INTO raw_smdr_records (pbx_id, source_type, source_file, source_checksum, source_line, raw_text, record_length, parse_status, correlation_status)
+         VALUES (?, 'import', 'pass59-retry.log', ?, 2, ?, ?, 'parsed', 'failed')`
+      ).run(pbx.id, checksum, line2, line2.length);
+      db.prepare(
+        `INSERT INTO raw_smdr_records (pbx_id, source_type, source_file, source_checksum, source_line, raw_text, record_length, parse_status)
+         VALUES (?, 'import', 'pass59-retry.log', ?, 3, ?, ?, 'quarantined')`
+      ).run(pbx.id, checksum, badLine, badLine.length);
+
+      expect(line1RawId).toBeGreaterThan(0);
+
+      // Retry resumes line 2 only; recomputed counters must equal exact distinct row state (3/2/1, never 4)
+      const res = importHistoricalSmdrContent(pbx.id, 'pass59-retry.log', content);
+      expect(res.skippedDuplicateFile).toBe(false);
+      expect(res.imported).toBe(1);
+      expect(res.failed).toBe(0);
+
+      const batch = db
+        .prepare(
+          'SELECT status, total_lines, processed_lines, imported_count, quarantined_count FROM smdr_import_batches WHERE pbx_id = ? AND checksum = ?'
+        )
+        .get(pbx.id, checksum) as {
+        status: string;
+        total_lines: number;
+        processed_lines: number;
+        imported_count: number;
+        quarantined_count: number;
+      };
+      expect(batch.status).toBe('completed');
+      expect(batch.total_lines).toBe(3);
+      expect(batch.processed_lines).toBe(3);
+      expect(batch.imported_count).toBe(2);
+      expect(batch.quarantined_count).toBe(1);
+
+      // Backoff floor and safe socket destroy checks
+      const collectorSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/smdr/collector.ts'), 'utf8');
+      expect(collectorSrc).toContain("conn.socket.removeAllListeners();\n      conn.socket.on('error', () => {});\n      conn.socket.destroy();");
+      expect(collectorSrc).toContain("state.socket.removeAllListeners();\n        state.socket.on('error', () => {});\n        state.socket.destroy();");
+      expect(collectorSrc).toContain('const initialSec = Math.max(');
+      expect(collectorSrc).toContain('const maxSec = Math.max(');
+
+      // CallDetailDrawer clears copyTimerRef and resets stale data when switching callId
+      const drawerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallDetailDrawer.tsx'), 'utf8');
+      expect(drawerSrc).toContain('setData((prev) => (prev && prev.call.id === callId ? prev : null));');
+      expect(drawerSrc).toMatch(/useEffect\(\(\) => \{\s*if \(copyTimerRef\.current\) \{\s*clearTimeout\(copyTimerRef\.current\);\s*copyTimerRef\.current = null;\s*\}/);
+      expect(drawerSrc.indexOf('const copyTimerRef =')).toBeLessThan(drawerSrc.indexOf('if (copyTimerRef.current)'));
+    } finally {
+      const rawIds = db
+        .prepare('SELECT id FROM raw_smdr_records WHERE pbx_id = ? AND source_checksum = ?')
+        .all(pbx.id, checksum) as Array<{ id: number }>;
+      for (const r of rawIds) {
+        const legs = db
+          .prepare('SELECT logical_call_id FROM call_legs WHERE raw_record_id = ?')
+          .all(r.id) as Array<{ logical_call_id: number }>;
+        db.prepare('DELETE FROM call_legs WHERE raw_record_id = ?').run(r.id);
+        for (const l of legs) {
+          db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(l.logical_call_id);
+          db.prepare('DELETE FROM alert_events WHERE logical_call_id = ?').run(l.logical_call_id);
+          db.prepare('DELETE FROM logical_calls WHERE id = ?').run(l.logical_call_id);
+        }
+        db.prepare('DELETE FROM smdr_parse_errors WHERE raw_record_id = ?').run(r.id);
+      }
+      db.prepare('DELETE FROM raw_smdr_records WHERE pbx_id = ? AND source_checksum = ?').run(pbx.id, checksum);
+      db.prepare('DELETE FROM smdr_import_batches WHERE pbx_id = ? AND checksum = ?').run(pbx.id, checksum);
+    }
+  });
+
+  it('isolates fallback trunk group resolution per PBX, guards restore/retention/backup concurrency, and flushes dirty appearance sliders on close (Pass 60)', () => {
+    const site = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
+    const suf = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const pbxAId = Number(
+      db
+        .prepare(
+          "INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, parser_profile, collection_enabled, status) VALUES (?, ?, '127.0.0.1', 11798, ?, 'auto', 0, 'idle')"
+        )
+        .run(site.id, `Pass60 PBX A ${suf}`, `A${suf.slice(-4)}`).lastInsertRowid
+    );
+    const pbxBId = Number(
+      db
+        .prepare(
+          "INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, parser_profile, collection_enabled, status) VALUES (?, ?, '127.0.0.1', 11799, ?, 'auto', 0, 'idle')"
+        )
+        .run(site.id, `Pass60 PBX B ${suf}`, `B${suf.slice(-4)}`).lastInsertRowid
+    );
+    let privTgBId = 0;
+
+    try {
+      privTgBId = Number(
+        db
+          .prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id) VALUES (?, ?, 'Pass60 Private Tie B', 'private', NULL)")
+          .run(pbxBId, `P60B${suf.slice(-4)}`).lastInsertRowid
+      );
+
+      // PBX B's own private trunk group resolves as private tie trunk
+      const ownCtx = resolveTrunkAndPlanForCall({
+        pbxId: pbxBId,
+        trunkNumber: null,
+        trunkGroupId: privTgBId,
+      });
+      expect(ownCtx.isPrivateTieTrunk).toBe(true);
+      expect(ownCtx.trunkGroupId).toBe(privTgBId);
+
+      // PBX A must NOT inherit PBX B's private trunk group classification or ID
+      const crossPbxCtx = resolveTrunkAndPlanForCall({
+        pbxId: pbxAId,
+        trunkNumber: null,
+        trunkGroupId: privTgBId,
+      });
+      expect(crossPbxCtx.isPrivateTieTrunk).toBe(false);
+      expect(crossPbxCtx.trunkGroupId).toBeNull();
+
+      // Retention concurrency helper defaults to false
+      expect(isRetentionInProgress()).toBe(false);
+
+      // Verify retention.ts restore guards and atomic post-purge metadata + audit transaction
+      const retentionSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/retention.ts'), 'utf8');
+      expect(retentionSrc).toContain('export function isRetentionInProgress(): boolean');
+      expect(retentionSrc).toContain("if (isDatabaseRestoreInProgress()) {\n    throw new Error('A database restore is in progress. Please wait before running data retention.');\n  }");
+      expect(retentionSrc).toContain('if (isDatabaseRestoreInProgress()) return;');
+      expect(retentionSrc).toMatch(/db\.transaction\(\(\) => \{\s*saveDataRetentionPolicy\(/);
+
+      // Verify routes.ts guards backup/restore/retention conflicts and scopes fallback trunk_groups lookup by pbx_id
+      const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+      expect(routesSrc).toContain("SELECT trunk_type, tariff_plan_id FROM trunk_groups WHERE id = ? AND pbx_id = ?");
+      expect(routesSrc).toContain('if (isRetentionInProgress())');
+      expect(routesSrc).toContain("msg.includes('restore is in progress')");
+      expect((routesSrc.match(/if \(isDatabaseRestoreInProgress\(\)\)/g) || []).length).toBeGreaterThanOrEqual(4);
+
+      // Verify WorkspaceAppearancePopover flushes pending dirty slider changes on close paths
+      const popoverSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/WorkspaceAppearancePopover.tsx'), 'utf8');
+      expect(popoverSrc).toContain('function flushPendingSliderSave()');
+      expect(popoverSrc).toContain('latestThemeRef.current = next;');
+      expect((popoverSrc.match(/flushPendingSliderSave\(\);/g) || []).length).toBeGreaterThanOrEqual(4);
+    } finally {
+      if (privTgBId) db.prepare('DELETE FROM trunk_groups WHERE id = ?').run(privTgBId);
+      db.prepare('DELETE FROM pbx_systems WHERE id IN (?, ?)').run(pbxAId, pbxBId);
+    }
+  });
+
+  it('keeps drill-down joins consistent, falls back to enterprise timezone for display, preserves trunk group codes on missing legs, and raises reconciliation CSV cap (Pass 61)', () => {
+    const ent = db.prepare('SELECT id, timezone FROM enterprises ORDER BY id ASC LIMIT 1').get() as { id: number; timezone: string | null };
+    const site = db.prepare('SELECT id, timezone FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number; timezone: string | null };
+    const suf = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+
+    const pbxId = Number(
+      db
+        .prepare(
+          "INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, parser_profile, timezone, collection_enabled, status) VALUES (?, ?, '127.0.0.1', 11797, ?, 'auto', '', 0, 'idle')"
+        )
+        .run(site.id, `Pass61 PBX ${suf}`, `C${suf.slice(-4)}`).lastInsertRowid
+    );
+    const tgId = Number(
+      db
+        .prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id) VALUES (?, ?, 'Pass61 SIP Trunk', 'public', NULL)")
+        .run(pbxId, `P61TG${suf.slice(-3)}`).lastInsertRowid
+    );
+
+    let callId = 0;
+    let orphanCallId = 0;
+    const prevSiteTz = site.timezone;
+    const prevEntTz = ent.timezone;
+
+    try {
+      // Blank site timezone and set enterprise timezone to UTC so fallback is observable
+      db.prepare("UPDATE sites SET timezone = '' WHERE id = ?").run(site.id);
+      db.prepare("UPDATE enterprises SET timezone = 'UTC' WHERE id = ?").run(ent.id);
+
+      // 2026-06-15T20:30:00.000Z is 2026-06-15 20:30 in UTC, but 2026-06-16 04:30 in Asia/Manila
+      callId = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+              direction, destination_type, outcome, billing_status, calling_party, called_party,
+              trunk_group_id, trunk_identifier, local_business_date
+            ) VALUES (?, ?, ?, '2026-06-15T20:30:00.000Z', '2026-06-15T20:31:00.000Z', 60, 60,
+                      'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '1001', '09171234567', ?, 'T001', '2026-06-15')`
+          )
+          .run(`p61-call-${suf}`, pbxId, site.id, tgId).lastInsertRowid
+      );
+
+      // Enterprise timezone fallback in call-detail report dataset (F-300)
+      const detailDs = buildReportDataset('outbound_detail', {
+        startDate: '2026-06-15',
+        endDate: '2026-06-15',
+        trunkGroupId: tgId,
+        groupBy: 'call',
+      });
+      expect(detailDs.rows.length).toBeGreaterThanOrEqual(1);
+      const startedCell = String(detailDs.rows[0]?.[0] ?? '');
+      expect(startedCell).toContain('2026-06-15');
+      expect(startedCell).toContain('20:30');
+
+      // Missing-leg trunk concurrency row preserves trunk group code in label (F-301)
+      const tgCode = `P61TG${suf.slice(-3)}`;
+      const concDs = buildReportDataset('trunk_concurrency', {
+        startDate: '2026-06-15',
+        endDate: '2026-06-15',
+        trunkGroupId: tgId,
+      });
+      const serialized = JSON.stringify(concDs.rows);
+      expect(serialized).toContain(`Pass61 SIP Trunk (${tgCode})`);
+
+      // Drill-down includes call even if site_id points to a missing site row (F-299)
+      db.pragma('foreign_keys = OFF');
+      try {
+        orphanCallId = Number(
+          db
+            .prepare(
+              `INSERT INTO logical_calls (
+                correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+                direction, destination_type, outcome, billing_status, calling_party, called_party,
+                trunk_group_id, trunk_identifier, local_business_date
+              ) VALUES (?, ?, 99999999, '2026-06-15T20:40:00.000Z', '2026-06-15T20:41:00.000Z', 60, 60,
+                        'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '1002', '09171234568', ?, 'T001', '2026-06-15')`
+            )
+            .run(`p61-orphan-${suf}`, pbxId, tgId).lastInsertRowid
+        );
+      } finally {
+        db.pragma('foreign_keys = ON');
+      }
+
+      const drill = queryReportDrilldownCalls({
+        reportType: 'outbound_detail',
+        filters: { startDate: '2026-06-15', endDate: '2026-06-15', trunkGroupId: tgId },
+        page: 1,
+        limit: 50,
+      });
+      expect(drill.total).toBe(2);
+      expect(drill.items.length).toBe(2);
+
+      // Verify reconciliation CSV export raised past 50k invoice cap (F-302)
+      const recSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/reconciliation.ts'), 'utf8');
+      expect(recSrc).toContain('limit: 200_000');
+      expect(recSrc).toContain('200_000\n  );');
+
+      // Verify routes.ts aligns LEFT JOINs and enterprise timezone fallback across calls endpoints (F-299, F-300)
+      const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+      const tzFallbacks = routesSrc.match(/COALESCE\(NULLIF\(TRIM\(p\.timezone\), ''\), NULLIF\(TRIM\(s\.timezone\), ''\), NULLIF\(TRIM\(e_tz\.timezone\), ''\), 'Asia\/Manila'\) as pbx_timezone/g) || [];
+      expect(tzFallbacks.length).toBe(3);
+      expect((routesSrc.match(/LEFT JOIN sites s ON s\.id = lc\.site_id/g) || []).length).toBeGreaterThanOrEqual(9);
+
+      // Verify HelpView documents Supervisor fail-closed department scoping (F-303)
+      const helpSrc = fs.readFileSync(path.join(process.cwd(), 'src/views/HelpView.tsx'), 'utf8');
+      expect(helpSrc).toContain('Supervisor');
+      expect(helpSrc).toContain('Fail-Closed Department Scoping:');
+    } finally {
+      db.prepare('UPDATE sites SET timezone = ? WHERE id = ?').run(prevSiteTz, site.id);
+      db.prepare('UPDATE enterprises SET timezone = ? WHERE id = ?').run(prevEntTz, ent.id);
+      if (callId) db.prepare('DELETE FROM logical_calls WHERE id = ?').run(callId);
+      if (orphanCallId) db.prepare('DELETE FROM logical_calls WHERE id = ?').run(orphanCallId);
+      if (tgId) db.prepare('DELETE FROM trunk_groups WHERE id = ?').run(tgId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+  });
+
+  it('Pass 62: guards report scheduler and notification worker against restores, re-checks enabled schedules mid-loop, and preserves PBX timezone fallback', async () => {
+    const suf = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    let orphanPbxId: number | null = null;
+    let schedAId: number | null = null;
+    let schedBId: number | null = null;
+    const createdFiles: string[] = [];
+
+    try {
+      // 1. getControllerTimeZone keeps p.timezone when site row is missing (F-307)
+      db.pragma('foreign_keys = OFF');
+      try {
+        orphanPbxId = Number(
+          db
+            .prepare(
+              `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, timezone, parser_profile, status, collection_enabled)
+               VALUES (99999998, ?, '127.0.0.1', 5152, ?, 'America/New_York', 'auto', 'idle', 0)`
+            )
+            .run(`Pass62 Orphan PBX ${suf}`, `P62${suf.slice(-4)}`).lastInsertRowid
+        );
+      } finally {
+        db.pragma('foreign_keys = ON');
+      }
+      expect(getControllerTimeZone(orphanPbxId)).toBe('America/New_York');
+
+      // 2. processDueReportSchedules re-checks enabled = 1 per schedule inside step 3 loop (F-306)
+      const pastDueIso = '2026-06-01T00:00:00.000Z';
+      schedAId = Number(
+        db
+          .prepare(
+            `INSERT INTO report_schedules (name, report_type, frequency, recipients, format, timezone, enabled, next_run_at, delivery_channel, filters_verified, filters_json)
+             VALUES (?, 'outbound_detail', 'daily 06:00', 'ops@example.com', 'csv', 'UTC', 1, ?, 'email', 1, '{}')`
+          )
+          .run(`Pass62 Sched A ${suf}`, pastDueIso).lastInsertRowid
+      );
+      schedBId = Number(
+        db
+          .prepare(
+            `INSERT INTO report_schedules (name, report_type, frequency, recipients, format, timezone, enabled, next_run_at, delivery_channel, filters_verified, filters_json)
+             VALUES (?, 'outbound_detail', 'daily 06:00', 'ops@example.com', 'csv', 'UTC', 1, ?, 'email', 1, '{}')`
+          )
+          .run(`Pass62 Sched B ${suf}`, pastDueIso).lastInsertRowid
+      );
+
+      const deliveredIds: number[] = [];
+      const res = await processDueReportSchedules({
+        now: new Date('2026-06-02T00:00:00.000Z'),
+        transport: {
+          name: 'pass62_mock',
+          isConfigured: true,
+          async deliver(ctx) {
+            deliveredIds.push(ctx.scheduleId);
+            if (ctx.fileName) createdFiles.push(ctx.fileName);
+            if (ctx.scheduleId === schedAId && schedBId !== null) {
+              db.prepare('UPDATE report_schedules SET enabled = 0 WHERE id = ?').run(schedBId);
+            }
+            return { delivered: true, mode: 'delivered', message: 'ok' };
+          },
+        },
+      });
+      expect(deliveredIds).toContain(schedAId);
+      expect(deliveredIds).not.toContain(schedBId);
+      expect(res.skipped).toBeGreaterThanOrEqual(1);
+
+      // 3. Verify GET /pbx LEFT JOIN + NULLIF(TRIM(...)) and restore guards (F-304, F-305, F-307)
+      const schedulerSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/reportScheduler.ts'), 'utf8');
+      expect(schedulerSrc).toContain('if (tickInFlight || isDatabaseRestoreInProgress()) return;');
+      expect((schedulerSrc.match(/if \(isDatabaseRestoreInProgress\(\)\)/g) || []).length).toBeGreaterThanOrEqual(3);
+
+      const notificationsSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/notifications.ts'), 'utf8');
+      expect(notificationsSrc).toContain('if (workerRunning || isDatabaseRestoreInProgress()) return;');
+      expect((notificationsSrc.match(/if \(isDatabaseRestoreInProgress\(\)\)/g) || []).length).toBeGreaterThanOrEqual(2);
+
+      const routesSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/routes.ts'), 'utf8');
+      expect(routesSrc).toContain("COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e.timezone), ''), 'Asia/Manila') as effective_timezone");
+      expect(routesSrc).toContain('LEFT JOIN sites s ON s.id = p.site_id');
+      expect(routesSrc).toContain('LEFT JOIN enterprises e ON e.id = s.enterprise_id');
+      expect((routesSrc.match(/if \(isDatabaseRestoreInProgress\(\)\)/g) || []).length).toBeGreaterThanOrEqual(5);
+    } finally {
+      for (const f of createdFiles) {
+        try {
+          db.prepare('DELETE FROM report_jobs WHERE file_name = ?').run(f);
+        } catch {
+          // Ignore temp report_jobs cleanup error
+        }
+        try {
+          fs.rmSync(resolveSafeReportPath(f), { force: true });
+        } catch {
+          // Ignore temp report cleanup error
+        }
+      }
+      if (schedAId !== null) {
+        db.prepare('DELETE FROM report_schedule_runs WHERE schedule_id = ?').run(schedAId);
+        db.prepare('DELETE FROM report_schedules WHERE id = ?').run(schedAId);
+      }
+      if (schedBId !== null) {
+        db.prepare('DELETE FROM report_schedule_runs WHERE schedule_id = ?').run(schedBId);
+        db.prepare('DELETE FROM report_schedules WHERE id = ?').run(schedBId);
+      }
+      if (orphanPbxId !== null) {
+        db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(orphanPbxId);
+      }
     }
   });
 });

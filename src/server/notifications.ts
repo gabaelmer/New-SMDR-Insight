@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import nodemailer from 'nodemailer';
-import { DATA_DIR, db, initSchema, REPORTS_DIR } from './db.ts';
+import { DATA_DIR, db, initSchema, isDatabaseRestoreInProgress, REPORTS_DIR } from './db.ts';
 import type { ReportDeliveryContext, ReportDeliveryResult, ReportDeliveryTransport } from './reportScheduler.ts';
 
 export type SmtpSecurityMode = 'starttls' | 'tls' | 'none';
@@ -897,6 +897,9 @@ export async function processNotificationOutbox(options?: {
   now?: Date;
   onlyId?: number;
 }): Promise<{ processed: number; sent: number; retried: number; failed: number }> {
+  if (isDatabaseRestoreInProgress()) {
+    return { processed: 0, sent: 0, retried: 0, failed: 0 };
+  }
   ensureNotificationTables();
   const now = options?.now ?? new Date();
   const nowIso = now.toISOString();
@@ -926,6 +929,9 @@ export async function processNotificationOutbox(options?: {
   let failed = 0;
 
   for (const row of dueRows) {
+    if (isDatabaseRestoreInProgress()) {
+      break;
+    }
     if (inFlightDeliveryIds.has(row.id)) {
       continue;
     }
@@ -1256,7 +1262,7 @@ let workerRunning = false;
 export function startNotificationWorker(intervalMs = 15_000): void {
   if (workerTimer) return;
   workerTimer = setInterval(() => {
-    if (workerRunning) return;
+    if (workerRunning || isDatabaseRestoreInProgress()) return;
     workerRunning = true;
     processNotificationOutbox()
       .catch((err) => {

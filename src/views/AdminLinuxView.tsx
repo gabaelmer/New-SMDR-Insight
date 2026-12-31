@@ -451,10 +451,10 @@ export function AdminLinuxView({
           body: JSON.stringify({ newPassword: resetNewPassword }),
         }
       );
+      if (!mountedRef.current) return;
       if (res.token) {
         setAuthToken(res.token);
       }
-      if (!mountedRef.current) return;
       setNotice(`Password reset for "${res.username}". All prior sessions for this operator have been revoked.`);
       setResetTarget(null);
       setResetNewPassword('');

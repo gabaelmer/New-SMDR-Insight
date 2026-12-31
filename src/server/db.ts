@@ -1202,77 +1202,98 @@ export function validateBackupDatabaseFile(candidatePath: string): void {
   }
 }
 
+export class BackupRestoreInProgressError extends Error {
+  constructor(message = 'A database restore is already in progress. Please wait and try again.') {
+    super(message);
+    this.name = 'BackupRestoreInProgressError';
+  }
+}
+
+let backupRestoreInProgress = false;
+
+export function isDatabaseRestoreInProgress(): boolean {
+  return backupRestoreInProgress;
+}
+
 export async function restoreDatabaseFromBackupFile(candidatePath: string): Promise<{
   preRestoreFileName: string;
   counts: { calls: number; pbxSystems: number; users: number };
 }> {
-  validateBackupDatabaseFile(candidatePath);
-
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const suffix = crypto.randomBytes(3).toString('hex');
-  const preRestoreFileName = `smdr-insight-pre-restore-${stamp}-${suffix}.db`;
-  const preRestorePath = path.resolve(BACKUPS_DIR, preRestoreFileName);
-  if (!preRestorePath.startsWith(BACKUPS_DIR + path.sep)) {
-    throw new Error('Invalid pre-restore backup path.');
+  if (backupRestoreInProgress) {
+    throw new BackupRestoreInProgressError();
   }
-
+  backupRestoreInProgress = true;
   try {
-    await db.backup(preRestorePath);
-  } catch (err) {
+    validateBackupDatabaseFile(candidatePath);
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const suffix = crypto.randomBytes(3).toString('hex');
+    const preRestoreFileName = `smdr-insight-pre-restore-${stamp}-${suffix}.db`;
+    const preRestorePath = path.resolve(BACKUPS_DIR, preRestoreFileName);
+    if (!preRestorePath.startsWith(BACKUPS_DIR + path.sep)) {
+      throw new Error('Invalid pre-restore backup path.');
+    }
+
     try {
-      fs.rmSync(preRestorePath, { force: true });
-    } catch {
-      // Ignore partial snapshot cleanup failure
-    }
-    throw err;
-  }
-
-  try {
-    db.pragma('wal_checkpoint(TRUNCATE)');
-  } catch {
-    // Best-effort WAL flush prior to closing handle
-  }
-  try {
-    db.close();
-  } catch {
-    // Ignore close errors
-  }
-
-  try {
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      const sidecar = `${DB_PATH}${suffix}`;
-      if (fs.existsSync(sidecar)) {
-        fs.rmSync(sidecar, { force: true });
+      await db.backup(preRestorePath);
+    } catch (err) {
+      try {
+        fs.rmSync(preRestorePath, { force: true });
+      } catch {
+        // Ignore partial snapshot cleanup failure
       }
+      throw err;
     }
-    fs.copyFileSync(candidatePath, DB_PATH);
-    db = configureVerifiedDatabase(DB_PATH);
-    initSchema();
-  } catch (err) {
-    // Close any partially reopened handle before cleaning sidecars and rolling back
+
+    try {
+      db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch {
+      // Best-effort WAL flush prior to closing handle
+    }
     try {
       db.close();
     } catch {
-      // Best-effort close before restoring pre-restore snapshot
+      // Ignore close errors
     }
-    // Roll back to pre-restore snapshot if replacement fails
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      try {
-        fs.rmSync(`${DB_PATH}${suffix}`, { force: true });
-      } catch {
-        // Best-effort cleanup before restoring pre-restore snapshot
-      }
-    }
-    fs.copyFileSync(preRestorePath, DB_PATH);
-    db = configureVerifiedDatabase(DB_PATH);
-    initSchema();
-    throw err;
-  }
 
-  const calls = (db.prepare('SELECT COUNT(*) as c FROM logical_calls').get() as { c: number }).c;
-  const pbxSystems = (db.prepare('SELECT COUNT(*) as c FROM pbx_systems').get() as { c: number }).c;
-  const users = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
-  return { preRestoreFileName, counts: { calls, pbxSystems, users } };
+    try {
+      for (const sidecarSuffix of ['-wal', '-shm', '-journal']) {
+        const sidecar = `${DB_PATH}${sidecarSuffix}`;
+        if (fs.existsSync(sidecar)) {
+          fs.rmSync(sidecar, { force: true });
+        }
+      }
+      fs.copyFileSync(candidatePath, DB_PATH);
+      db = configureVerifiedDatabase(DB_PATH);
+      initSchema();
+    } catch (err) {
+      // Close any partially reopened handle before cleaning sidecars and rolling back
+      try {
+        db.close();
+      } catch {
+        // Best-effort close before restoring pre-restore snapshot
+      }
+      // Roll back to pre-restore snapshot if replacement fails
+      for (const sidecarSuffix of ['-wal', '-shm', '-journal']) {
+        try {
+          fs.rmSync(`${DB_PATH}${sidecarSuffix}`, { force: true });
+        } catch {
+          // Best-effort cleanup before restoring pre-restore snapshot
+        }
+      }
+      fs.copyFileSync(preRestorePath, DB_PATH);
+      db = configureVerifiedDatabase(DB_PATH);
+      initSchema();
+      throw err;
+    }
+
+    const calls = (db.prepare('SELECT COUNT(*) as c FROM logical_calls').get() as { c: number }).c;
+    const pbxSystems = (db.prepare('SELECT COUNT(*) as c FROM pbx_systems').get() as { c: number }).c;
+    const users = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+    return { preRestoreFileName, counts: { calls, pbxSystems, users } };
+  } finally {
+    backupRestoreInProgress = false;
+  }
 }
 
 

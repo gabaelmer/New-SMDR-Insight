@@ -512,6 +512,40 @@ export function importHistoricalSmdrContent(
     if (r.source_line !== null) existingByLine.set(r.source_line, r);
   }
 
+  const computeBatchCounts = () => {
+    const row = db
+      .prepare(
+        `SELECT
+           COUNT(DISTINCT CASE
+             WHEN parse_status = 'quarantined'
+               OR (parse_status = 'parsed' AND correlation_status IN ('correlated', 'locked_period_held'))
+             THEN source_line
+           END) AS processed_count,
+           COUNT(DISTINCT CASE
+             WHEN parse_status = 'parsed' AND correlation_status IN ('correlated', 'locked_period_held')
+             THEN source_line
+           END) AS imported_count,
+           COUNT(DISTINCT CASE
+             WHEN parse_status = 'quarantined'
+             THEN source_line
+           END) AS quarantined_count
+         FROM raw_smdr_records
+         WHERE pbx_id = ? AND source_checksum = ? AND source_line IS NOT NULL`
+      )
+      .get(pbxId, checksum) as
+      | {
+          processed_count: number;
+          imported_count: number;
+          quarantined_count: number;
+        }
+      | undefined;
+    return {
+      processed: Number(row?.processed_count ?? 0),
+      imported: Number(row?.imported_count ?? 0),
+      quarantined: Number(row?.quarantined_count ?? 0),
+    };
+  };
+
   if (!existingBatch && existingRows.length > 0) {
     const allCompleted = nonEmptyEntries.every((entry) => {
       const row = existingByLine.get(entry.lineNum);
@@ -523,10 +557,13 @@ export function importHistoricalSmdrContent(
       );
     });
     if (allCompleted) {
+      const counts = computeBatchCounts();
       db.prepare(
-        `INSERT OR IGNORE INTO smdr_import_batches (pbx_id, file_name, checksum, total_lines, processed_lines, status, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'completed', datetime('now'))`
-      ).run(pbxId, fileName, checksum, nonEmptyEntries.length, nonEmptyEntries.length);
+        `INSERT OR IGNORE INTO smdr_import_batches (
+           pbx_id, file_name, checksum, total_lines, processed_lines, imported_count, quarantined_count, status, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', datetime('now'))`
+      ).run(pbxId, fileName, checksum, nonEmptyEntries.length, counts.processed, counts.imported, counts.quarantined);
       return { imported: 0, quarantined: 0, failed: 0, skippedDuplicateFile: true };
     }
   }
@@ -545,7 +582,6 @@ export function importHistoricalSmdrContent(
   let imported = 0;
   let quarantined = 0;
   let failed = 0;
-  let processedNow = 0;
 
   try {
     for (const entry of nonEmptyEntries) {
@@ -561,7 +597,6 @@ export function importHistoricalSmdrContent(
         if (!needsReplay) continue;
 
         const replayRes = replayPendingRawRecordById(existingRow.id);
-        processedNow++;
         if (replayRes.status === 'correlated' || replayRes.status === 'held') imported++;
         else if (replayRes.status === 'quarantined') quarantined++;
         else if (replayRes.status === 'failed') failed++;
@@ -573,7 +608,6 @@ export function importHistoricalSmdrContent(
         sourceChecksum: checksum,
         sourceLine: entry.lineNum,
       });
-      processedNow++;
       if (res.parseStatus === 'parsed') {
         if (res.correlationStatus === 'failed') failed++;
         else imported++;
@@ -582,40 +616,42 @@ export function importHistoricalSmdrContent(
       }
     }
 
+    const counts = computeBatchCounts();
     if (failed === 0) {
       db.prepare(
         `UPDATE smdr_import_batches
          SET status = 'completed',
-             processed_lines = processed_lines + ?,
-             imported_count = imported_count + ?,
-             quarantined_count = quarantined_count + ?,
+             processed_lines = ?,
+             imported_count = ?,
+             quarantined_count = ?,
              updated_at = datetime('now')
          WHERE pbx_id = ? AND checksum = ?`
-      ).run(processedNow, imported, quarantined, pbxId, checksum);
+      ).run(counts.processed, counts.imported, counts.quarantined, pbxId, checksum);
     } else {
       db.prepare(
         `UPDATE smdr_import_batches
          SET status = 'failed',
-             processed_lines = processed_lines + ?,
-             imported_count = imported_count + ?,
-             quarantined_count = quarantined_count + ?,
+             processed_lines = ?,
+             imported_count = ?,
+             quarantined_count = ?,
              last_error = ?,
              updated_at = datetime('now')
          WHERE pbx_id = ? AND checksum = ?`
-      ).run(processedNow, imported, quarantined, `${failed} record(s) failed correlation`, pbxId, checksum);
+      ).run(counts.processed, counts.imported, counts.quarantined, `${failed} record(s) failed correlation`, pbxId, checksum);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const counts = computeBatchCounts();
     db.prepare(
       `UPDATE smdr_import_batches
        SET status = 'failed',
-           processed_lines = processed_lines + ?,
-           imported_count = imported_count + ?,
-           quarantined_count = quarantined_count + ?,
+           processed_lines = ?,
+           imported_count = ?,
+           quarantined_count = ?,
            last_error = ?,
            updated_at = datetime('now')
        WHERE pbx_id = ? AND checksum = ?`
-    ).run(processedNow, imported, quarantined, msg, pbxId, checksum);
+    ).run(counts.processed, counts.imported, counts.quarantined, msg, pbxId, checksum);
     throw err;
   }
 
@@ -827,6 +863,7 @@ class SmdrCollectorManager {
     }
     if (conn.socket) {
       conn.socket.removeAllListeners();
+      conn.socket.on('error', () => {});
       conn.socket.destroy();
       conn.socket = null;
     }
@@ -876,6 +913,7 @@ class SmdrCollectorManager {
 
       if (state.socket) {
         state.socket.removeAllListeners();
+        state.socket.on('error', () => {});
         state.socket.destroy();
         state.socket = null;
       }
@@ -968,10 +1006,15 @@ class SmdrCollectorManager {
           console.error(`[SMDR Collector PBX #${pbxId}] Failed to record disconnect event:`, err);
         }
 
-        const baseDelay = Math.min(
-          latest.max_reconnect_sec,
-          latest.initial_reconnect_sec * Math.pow(2, state.attempt)
+        const initialSec = Math.max(
+          1,
+          Number.isFinite(latest.initial_reconnect_sec) ? latest.initial_reconnect_sec : 5
         );
+        const maxSec = Math.max(
+          initialSec,
+          Number.isFinite(latest.max_reconnect_sec) ? latest.max_reconnect_sec : 60
+        );
+        const baseDelay = Math.min(maxSec, initialSec * Math.pow(2, state.attempt));
         const jitter = Math.random() * 1.5;
         state.attempt = Math.min(state.attempt + 1, 6);
         state.timer = setTimeout(openSocket, (baseDelay + jitter) * 1000);

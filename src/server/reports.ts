@@ -857,7 +857,7 @@ export function queryReportDrilldownCalls(params: {
               (SELECT COALESCE(dp.rate_name, json_extract(ch.trace_json, '$.matchedRateName')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
-       JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN sites s ON s.id = lc.site_id
        LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
@@ -1155,7 +1155,9 @@ function buildTrunkConcurrencyDataset(
           : 'MISSING';
     const trunkLabel =
       ml.trunk_group_id != null
-        ? `${ml.trunk_group_name || `Trunk Group #${ml.trunk_group_id}`}`
+        ? `${ml.trunk_group_name || `Trunk Group #${ml.trunk_group_id}`}${
+            ml.trunk_group_code ? ` (${ml.trunk_group_code})` : ''
+          }`
         : cleanNum
           ? `Trunk ${cleanNum.toUpperCase()}`
           : 'Missing Leg Evidence';
@@ -1377,7 +1379,7 @@ export function buildReportDataset(
     const rawRows = db
       .prepare(
         `SELECT lc.id, lc.pbx_id, lc.started_at, p.name as pbx_name,
-                COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
+                COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila') as pbx_timezone,
                 lc.calling_party, lc.called_party, lc.dialed_digits, lc.normalized_number,
                 lc.extension_number, lc.employee_id,
                 COALESCE(emp.full_name, '') as employee_name,

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import { logAudit } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, isDatabaseRestoreInProgress } from './db.ts';
 import { deriveCallLocalBusinessDate } from './periodLocks.ts';
 
 export interface DataRetentionPolicy {
@@ -611,11 +611,18 @@ function verifySameIdSet(expectedIds: number[], actualRows: Array<{ id?: number 
 
 let retentionRunInProgress = false;
 
+export function isRetentionInProgress(): boolean {
+  return retentionRunInProgress;
+}
+
 export function runDataRetention(options?: {
   triggeredBy?: string;
   policyOverride?: Partial<DataRetentionPolicy>;
   now?: number;
 }): DataRetentionRunResult {
+  if (isDatabaseRestoreInProgress()) {
+    throw new Error('A database restore is in progress. Please wait before running data retention.');
+  }
   if (retentionRunInProgress) {
     throw new Error('A data retention and archival job is already running.');
   }
@@ -836,12 +843,14 @@ export function runDataRetention(options?: {
             archiveFileName ? ` (archived to ${archiveFileName})` : ''
           }.`;
 
-    saveDataRetentionPolicy({
-      lastRunAt: executedAt,
-      lastRunSummary: summary,
-    });
+    db.transaction(() => {
+      saveDataRetentionPolicy({
+        lastRunAt: executedAt,
+        lastRunSummary: summary,
+      });
 
-    logAudit(actor, 'RUN_DATA_RETENTION', 'system_settings', 'data_retention_policy', summary);
+      logAudit(actor, 'RUN_DATA_RETENTION', 'system_settings', 'data_retention_policy', summary);
+    })();
 
     return {
       executedAt,
@@ -874,6 +883,7 @@ export function startRetentionScheduler(): void {
   if (retentionTimer) return;
   const checkAndRun = () => {
     try {
+      if (isDatabaseRestoreInProgress()) return;
       const policy = getDataRetentionPolicy();
       if (!policy.enabled) return;
       if (policy.lastRunAt) {

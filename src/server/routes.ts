@@ -25,7 +25,19 @@ import {
   type UserRole,
 } from './auth.ts';
 import { parseDelimitedRow } from '../lib/csv.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db, DB_PATH, escapeLikePattern, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, SPOOL_DIR } from './db.ts';
+import {
+  ARCHIVES_DIR,
+  BACKUPS_DIR,
+  BackupRestoreInProgressError,
+  db,
+  DB_PATH,
+  escapeLikePattern,
+  IMPORTS_DIR,
+  isDatabaseRestoreInProgress,
+  REPORTS_DIR,
+  restoreDatabaseFromBackupFile,
+  SPOOL_DIR,
+} from './db.ts';
 import {
   assignExtensionToEmployee,
   batchResolveCallParties,
@@ -71,6 +83,7 @@ import {
 } from './reconciliation.ts';
 import {
   getDataRetentionPolicy,
+  isRetentionInProgress,
   listArchiveFiles,
   previewDataRetention,
   runDataRetention,
@@ -1769,7 +1782,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   const rawItems = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
-              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
+              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila') as pbx_timezone,
               emp.full_name as employee_name, d.name as department_name,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable,
@@ -1779,8 +1792,9 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
               (SELECT COALESCE(dp.rate_name, json_extract(ch.trace_json, '$.matchedRateName')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name,
               (SELECT COALESCE(dp.pattern, json_extract(ch.trace_json, '$.matchedPattern')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_pattern
        FROM logical_calls lc
-       JOIN pbx_systems p ON p.id = lc.pbx_id
-       JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
@@ -1853,13 +1867,14 @@ apiRouter.get('/calls/export', requireAuth, (req, res) => {
             lc.calling_party, lc.called_party, lc.dialed_digits, lc.normalized_number, lc.extension_number,
             lc.employee_id, emp.full_name as employee_name, d.name as department_name,
             s.name as site_name, p.name as pbx_name,
-            COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
+            COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila') as pbx_timezone,
             lc.total_duration_sec, lc.outcome, lc.billing_status,
             lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos,
             lc.account_code, lc.call_identifier, lc.has_transfer
      FROM logical_calls lc
-     JOIN pbx_systems p ON p.id = lc.pbx_id
-     JOIN sites s ON s.id = lc.site_id
+     LEFT JOIN pbx_systems p ON p.id = lc.pbx_id
+     LEFT JOIN sites s ON s.id = lc.site_id
+     LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
      LEFT JOIN employees emp ON emp.id = lc.employee_id
      LEFT JOIN departments d ON d.id = lc.department_id
      WHERE ${whereSql}
@@ -2130,7 +2145,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 MAX(lc.started_at) as lastSeenAt
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
-         JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN sites s ON s.id = lc.site_id
          WHERE ${whereSql}
          GROUP BY lc.pbx_id, ${callExtExpr}, exceptionCode
          ORDER BY callCount DESC, lastSeenAt DESC
@@ -2155,7 +2170,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                  ORDER BY ea2.effective_from DESC LIMIT 1) as nearest_assignment
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
-         JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN sites s ON s.id = lc.site_id
          LEFT JOIN employees emp ON emp.id = lc.employee_id
          LEFT JOIN departments d ON d.id = lc.department_id
          LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
@@ -2335,7 +2350,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 COALESCE(SUM(lc.subscriber_charge_centavos + lc.tax_centavos), 0) as totalChargeCentavos
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
-         JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN sites s ON s.id = lc.site_id
          WHERE ${whereSql}`
       )
       .get(...trunkParams) as {
@@ -2359,7 +2374,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 COALESCE(SUM(lc.subscriber_charge_centavos + lc.tax_centavos), 0) as totalChargeCentavos
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
-         JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN sites s ON s.id = lc.site_id
          WHERE ${whereSql}
          GROUP BY lc.pbx_id, UPPER(TRIM(lc.trunk_identifier))
          ORDER BY totalCallCount DESC, lastSeenAt DESC
@@ -2426,7 +2441,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
                 COALESCE(SUM(lc.subscriber_charge_centavos + lc.tax_centavos), 0) as totalChargeCentavos
          FROM logical_calls lc
-         JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN sites s ON s.id = lc.site_id
          WHERE ${whereSql}`
       )
       .get(...acParams) as {
@@ -2446,7 +2461,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 COALESCE(SUM(lc.subscriber_charge_centavos + lc.tax_centavos), 0) as totalChargeCentavos,
                 GROUP_CONCAT(DISTINCT s.name) as siteNames
          FROM logical_calls lc
-         JOIN sites s ON s.id = lc.site_id
+         LEFT JOIN sites s ON s.id = lc.site_id
          WHERE ${whereSql}
          GROUP BY LOWER(TRIM(lc.account_code))
          ORDER BY totalCallCount DESC, lastSeenAt DESC
@@ -2793,13 +2808,14 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
   const call = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, p.parser_profile, s.name as site_name,
-              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), 'Asia/Manila') as pbx_timezone,
+              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e_tz.timezone), ''), 'Asia/Manila') as pbx_timezone,
               emp.full_name as employee_name, d.name as department_name, cc.code as cost_center_code,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable
        FROM logical_calls lc
-       JOIN pbx_systems p ON p.id = lc.pbx_id
-       JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN pbx_systems p ON p.id = lc.pbx_id
+       LEFT JOIN sites s ON s.id = lc.site_id
+       LEFT JOIN enterprises e_tz ON e_tz.id = s.enterprise_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN cost_centers cc ON cc.id = lc.cost_center_id
@@ -3236,15 +3252,15 @@ apiRouter.get('/pbx', requireAuth, (_req, res) => {
     .prepare(
       `SELECT p.*, s.name as site_name, s.home_area_code as site_home_area_code,
               s.timezone as site_timezone, s.site_code as site_code,
-              COALESCE(p.timezone, s.timezone, e.timezone, 'Asia/Manila') as effective_timezone,
+              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e.timezone), ''), 'Asia/Manila') as effective_timezone,
               tp.name as tariff_plan_name,
               ac.area_name as home_area_name, ac.region as home_area_region,
               (SELECT r.detected_profile FROM raw_smdr_records r
                WHERE r.pbx_id = p.id AND r.parse_status = 'parsed' AND r.detected_profile IS NOT NULL
                ORDER BY r.id DESC LIMIT 1) as last_detected_profile
        FROM pbx_systems p
-       JOIN sites s ON s.id = p.site_id
-       JOIN enterprises e ON e.id = s.enterprise_id
+       LEFT JOIN sites s ON s.id = p.site_id
+       LEFT JOIN enterprises e ON e.id = s.enterprise_id
        LEFT JOIN tariff_plans tp ON tp.id = p.default_tariff_plan_id
        LEFT JOIN area_codes ac ON ac.area_code = p.home_area_code`
     )
@@ -4610,10 +4626,14 @@ function resolveTrunkAndPlanForCall(
     }
   } else if (effectiveTrunkGroupId) {
     const tg = db
-      .prepare('SELECT trunk_type, tariff_plan_id FROM trunk_groups WHERE id = ?')
-      .get(effectiveTrunkGroupId) as { trunk_type: string; tariff_plan_id: number | null } | undefined;
-    isPrivateTieTrunk = tg?.trunk_type === 'private';
-    planId = tg?.tariff_plan_id ?? null;
+      .prepare('SELECT trunk_type, tariff_plan_id FROM trunk_groups WHERE id = ? AND pbx_id = ?')
+      .get(effectiveTrunkGroupId, c.pbx_id) as { trunk_type: string; tariff_plan_id: number | null } | undefined;
+    if (tg) {
+      isPrivateTieTrunk = tg.trunk_type === 'private';
+      planId = tg.tariff_plan_id ?? null;
+    } else {
+      effectiveTrunkGroupId = null;
+    }
   }
 
   if (isPrivateTieTrunk) {
@@ -8672,6 +8692,10 @@ apiRouter.post(
   requireAuth,
   requireRole('System Administrator', 'Billing Administrator'),
   asyncHandler(async (req, res) => {
+    if (isDatabaseRestoreInProgress()) {
+      res.status(409).json({ error: 'A database restore is in progress. Please wait and try again.' });
+      return;
+    }
     const id = parsePositiveInt(req.params.id);
     if (!id) {
       res.status(400).json({ error: 'Invalid schedule ID.' });
@@ -9603,6 +9627,14 @@ function buildBackupFileName(prefix = 'smdr-insight-backup'): string {
 }
 
 apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+  if (isDatabaseRestoreInProgress()) {
+    res.status(409).json({ error: 'A database restore is in progress. Please wait and try again.' });
+    return;
+  }
+  if (isRetentionInProgress()) {
+    res.status(409).json({ error: 'A data retention job is currently running. Please wait and try again.' });
+    return;
+  }
   const fileName = buildBackupFileName();
   const dest = path.resolve(BACKUPS_DIR, fileName);
   if (!dest.startsWith(BACKUPS_DIR + path.sep)) {
@@ -9624,6 +9656,14 @@ apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator')
 }));
 
 apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+  if (isDatabaseRestoreInProgress()) {
+    res.status(409).json({ error: 'A database restore is in progress. Please wait and try again.' });
+    return;
+  }
+  if (isRetentionInProgress()) {
+    res.status(409).json({ error: 'A data retention job is currently running. Please wait and try again.' });
+    return;
+  }
   const fileName = buildBackupFileName();
   const dest = path.resolve(BACKUPS_DIR, fileName);
   if (!dest.startsWith(BACKUPS_DIR + path.sep)) {
@@ -9689,6 +9729,15 @@ apiRouter.post(
         return;
       }
 
+      if (isDatabaseRestoreInProgress()) {
+        res.status(409).json({ error: 'A database restore is already in progress. Please wait and try again.' });
+        return;
+      }
+      if (isRetentionInProgress()) {
+        res.status(409).json({ error: 'A data retention job is currently running. Please wait and try again.' });
+        return;
+      }
+
       smdrCollector.stopAll();
       try {
         const result = await restoreDatabaseFromBackupFile(resolvedUpload);
@@ -9706,6 +9755,10 @@ apiRouter.post(
           counts: result.counts,
         });
       } catch (err) {
+        if (err instanceof BackupRestoreInProgressError) {
+          res.status(409).json({ error: err.message });
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Unable to restore uploaded database backup.';
         const isValidationErr =
           msg.includes('not a valid SQLite') ||
@@ -9718,7 +9771,9 @@ apiRouter.post(
           .status(isValidationErr ? 400 : 500)
           .json({ error: isValidationErr ? msg : 'Unable to restore uploaded database backup.' });
       } finally {
-        smdrCollector.startAll();
+        if (!isDatabaseRestoreInProgress()) {
+          smdrCollector.startAll();
+        }
       }
     } finally {
       if (fs.existsSync(resolvedUpload)) {
@@ -9913,6 +9968,10 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid retention run configuration', issues: parsed.error.issues });
     return;
   }
+  if (isDatabaseRestoreInProgress()) {
+    res.status(409).json({ error: 'A database restore is in progress. Please wait before running data retention.' });
+    return;
+  }
   try {
     const result = runDataRetention({
       triggeredBy: req.user!.username,
@@ -9926,7 +9985,10 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Data retention job failed.';
-    const isConflict = msg.includes('already running') || msg.includes('eligibility changed');
+    const isConflict =
+      msg.includes('already running') ||
+      msg.includes('eligibility changed') ||
+      msg.includes('restore is in progress');
     const isSafeClientErr = isConflict || msg.includes('Archive verification failed');
     if (!isSafeClientErr) {
       console.error('[Retention] Manual run failed:', err);

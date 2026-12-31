@@ -1,14 +1,8 @@
 import { db } from './db.ts';
 import { deriveCallLocalBusinessDate, getLockedPeriodForDate } from './periodLocks.ts';
-import { getControllerTimeZone, utcIsoToLocalDate } from './smdr/timezone.ts';
+import { getControllerTimeZone, isValidCalendarIsoDate, utcIsoToLocalDate } from './smdr/timezone.ts';
 
-export function isValidCalendarIsoDate(val: unknown): val is string {
-  if (typeof val !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
-    return false;
-  }
-  const dt = new Date(`${val}T00:00:00Z`);
-  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === val;
-}
+export { isValidCalendarIsoDate };
 
 export function getPbxTodayIso(pbxId: number, referenceNow: Date = new Date()): string {
   return utcIsoToLocalDate(referenceNow, getControllerTimeZone(pbxId));

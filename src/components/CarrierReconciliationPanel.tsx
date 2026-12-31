@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import type { UserRole } from '../types/smdr.ts';
 import { Notice } from './Notice.tsx';
 
@@ -904,6 +905,17 @@ export function CarrierReconciliationPanel({
                 className="glass-seg flex-wrap"
                 role="tablist"
                 aria-label="Reconciliation item status filter"
+                onKeyDown={(e) =>
+                  handleTabListKeyDown(
+                    e,
+                    ['all', 'variance', 'unmatched_invoice', 'unmatched_smdr', 'matched'] as const,
+                    statusFilter,
+                    (next) => {
+                      setStatusFilter(next);
+                      setOffset(0);
+                    }
+                  )
+                }
               >
                 {(
                   [
@@ -919,6 +931,7 @@ export function CarrierReconciliationPanel({
                     type="button"
                     role="tab"
                     aria-selected={statusFilter === key}
+                    tabIndex={statusFilter === key ? 0 : -1}
                     onClick={() => {
                       setStatusFilter(key);
                       setOffset(0);

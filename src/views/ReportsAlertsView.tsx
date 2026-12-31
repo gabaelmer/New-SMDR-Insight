@@ -10,6 +10,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import type { CallFilterPreset, CallRecordRow, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface ReportItem {
@@ -1169,11 +1170,17 @@ export function ReportsAlertsView({
                 <span>{ackingAll ? 'Acknowledging...' : 'Acknowledge all open'}</span>
               </button>
             )}
-            <div className="glass-seg max-w-full overflow-x-auto flex-nowrap" role="tablist" aria-label="Alerts workspace view">
+            <div
+              className="glass-seg max-w-full overflow-x-auto flex-nowrap"
+              role="tablist"
+              aria-label="Alerts workspace view"
+              onKeyDown={(e) => handleTabListKeyDown(e, ['feed', 'rules', 'delivery'] as const, alertTab, setAlertTab)}
+            >
               <button
                 type="button"
                 role="tab"
                 aria-selected={alertTab === 'feed'}
+                tabIndex={alertTab === 'feed' ? 0 : -1}
                 onClick={() => setAlertTab('feed')}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
@@ -1183,6 +1190,7 @@ export function ReportsAlertsView({
                 type="button"
                 role="tab"
                 aria-selected={alertTab === 'rules'}
+                tabIndex={alertTab === 'rules' ? 0 : -1}
                 onClick={() => setAlertTab('rules')}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
@@ -1192,6 +1200,7 @@ export function ReportsAlertsView({
                 type="button"
                 role="tab"
                 aria-selected={alertTab === 'delivery'}
+                tabIndex={alertTab === 'delivery' ? 0 : -1}
                 onClick={() => setAlertTab('delivery')}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >
@@ -2013,7 +2022,17 @@ export function ReportsAlertsView({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="glass-seg" role="tablist" aria-label="Report reconciliation view">
+                <div
+                  className="glass-seg"
+                  role="tablist"
+                  aria-label="Report reconciliation view"
+                  onKeyDown={(e) =>
+                    handleTabListKeyDown(e, ['standard', 'usage', 'cost'] as const, viewMode, (next) => {
+                      setViewMode(next);
+                      loadPreview(selectedReport, { viewMode: next });
+                    })
+                  }
+                >
                   {(
                     [
                       ['standard', 'Summary'],
@@ -2026,6 +2045,7 @@ export function ReportsAlertsView({
                       type="button"
                       role="tab"
                       aria-selected={viewMode === id}
+                      tabIndex={viewMode === id ? 0 : -1}
                       onClick={() => {
                         setViewMode(id);
                         loadPreview(selectedReport, { viewMode: id });

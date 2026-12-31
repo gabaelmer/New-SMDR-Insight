@@ -32,6 +32,7 @@ import {
 import { Notice } from '../components/Notice.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp, getDefaultTimeZone, getLocalIsoDate } from '../lib/api.ts';
 import { escapeCsvCell, escapeTsvCell } from '../lib/csv.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import { getAccentHex } from '../lib/theme.ts';
 import type {
   CallDirectionBucket,
@@ -1011,7 +1012,22 @@ export function CallRecordsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
-          <div className="glass-seg max-w-full overflow-x-auto flex-nowrap" role="tablist" aria-label="Call Records views">
+          <div
+            className="glass-seg max-w-full overflow-x-auto flex-nowrap"
+            role="tablist"
+            aria-label="Call Records views"
+            onKeyDown={(e) =>
+              handleTabListKeyDown(
+                e,
+                ['calls', 'unknown_extensions', 'unknown_trunks', 'unknown_account_codes', 'zero_usage'] as const,
+                viewMode,
+                (next) => {
+                  if (next !== viewMode) setUnknownNotice('');
+                  setViewMode(next);
+                }
+              )
+            }
+          >
             {(
               [
                 ['calls', 'All Calls'],
@@ -1026,6 +1042,7 @@ export function CallRecordsView({
                 type="button"
                 role="tab"
                 aria-selected={viewMode === id}
+                tabIndex={viewMode === id ? 0 : -1}
                 onClick={() => {
                   if (id !== viewMode) setUnknownNotice('');
                   setViewMode(id);

@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
-import { db, SPOOL_DIR } from '../db.ts';
+import { db, isDatabaseRestoreInProgress, SPOOL_DIR } from '../db.ts';
 import { processAndCorrelateParsedLeg } from './correlator.ts';
 import { cleanTelnetAndLineEndings, parseSmdrRecord, type ParsedSmdrResult } from './parser.ts';
 import { getControllerTimeZone } from './timezone.ts';
@@ -768,6 +768,22 @@ export async function testTcpConnectivity(
   });
 }
 
+export function splitSmdrStreamChunk(
+  prevBuffer: string,
+  prevPendingTrailingCr: boolean,
+  chunkText: string
+): { lines: string[]; buffer: string; pendingTrailingCr: boolean } {
+  let text = (prevPendingTrailingCr ? '\r' : '') + chunkText;
+  let pendingTrailingCr = false;
+  if (text.endsWith('\r')) {
+    pendingTrailingCr = true;
+    text = text.slice(0, -1);
+  }
+  const parts = (prevBuffer + text).split(/\r\n|\n|\r/);
+  const buffer = parts.pop() ?? '';
+  return { lines: parts, buffer, pendingTrailingCr };
+}
+
 interface ActiveConnection {
   socket: net.Socket | null;
   buffer: string;
@@ -786,7 +802,7 @@ class SmdrCollectorManager {
     state.pendingTrailingCr = false;
 
     const cleaned = cleanTelnetAndLineEndings(combined);
-    if (!db.open || cleaned.trim().length === 0) return;
+    if (!db.open || isDatabaseRestoreInProgress() || cleaned.trim().length === 0) return;
 
     const truncated = cleaned.slice(0, 512);
     const nowIso = new Date().toISOString();
@@ -826,6 +842,7 @@ class SmdrCollectorManager {
   }
 
   startAll(): void {
+    if (!db.open || isDatabaseRestoreInProgress()) return;
     // Recover any interrupted pending/failed raw SMDR records cleanly on boot
     try {
       replayPendingRawRecords();
@@ -868,7 +885,7 @@ class SmdrCollectorManager {
       conn.socket = null;
     }
     this.connections.delete(pbxId);
-    if (db.open) {
+    if (db.open && !isDatabaseRestoreInProgress()) {
       try {
         db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
       } catch {
@@ -879,7 +896,7 @@ class SmdrCollectorManager {
 
   connectController(pbxId: number): void {
     this.disconnectController(pbxId);
-    if (!db.open) return;
+    if (!db.open || isDatabaseRestoreInProgress()) return;
     const pbx = db
       .prepare(
         'SELECT id, name, ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec FROM pbx_systems WHERE id = ?'
@@ -902,7 +919,7 @@ class SmdrCollectorManager {
         clearTimeout(state.timer);
         state.timer = null;
       }
-      if (state.stopped || !db.open) return;
+      if (state.stopped || !db.open || isDatabaseRestoreInProgress()) return;
       const latest = db
         .prepare('SELECT ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec FROM pbx_systems WHERE id = ?')
         .get(pbxId) as PbxRow | undefined;
@@ -926,7 +943,7 @@ class SmdrCollectorManager {
       let reconnectScheduled = false;
 
       socket.on('connect', () => {
-        if (state.stopped || !db.open) {
+        if (state.stopped || !db.open || isDatabaseRestoreInProgress()) {
           socket.destroy();
           return;
         }
@@ -951,17 +968,15 @@ class SmdrCollectorManager {
       });
 
       socket.on('data', (chunk: Buffer) => {
-        if (state.stopped || !db.open) return;
-        let text = (state.pendingTrailingCr ? '\r' : '') + chunk.toString('latin1');
-        state.pendingTrailingCr = false;
-        if (text.endsWith('\r')) {
-          state.pendingTrailingCr = true;
-          text = text.slice(0, -1);
-        }
-
-        state.buffer += text;
-        const lines = state.buffer.split(/\r?\n/);
-        state.buffer = lines.pop() ?? '';
+        if (state.stopped || !db.open || isDatabaseRestoreInProgress()) return;
+        const framed = splitSmdrStreamChunk(
+          state.buffer,
+          state.pendingTrailingCr,
+          chunk.toString('latin1')
+        );
+        state.buffer = framed.buffer;
+        state.pendingTrailingCr = framed.pendingTrailingCr;
+        const lines = framed.lines;
 
         for (const line of lines) {
           if (Buffer.byteLength(line, 'latin1') > MAX_FRAME_BUFFER_BYTES) {
@@ -985,7 +1000,7 @@ class SmdrCollectorManager {
 
       const scheduleReconnect = (reason: string) => {
         this.recordFrameDiagnosticAndClear(pbxId, state, 'INCOMPLETE_FRAME_ON_DISCONNECT', reason);
-        if (reconnectScheduled || state.stopped || !db.open) return;
+        if (reconnectScheduled || state.stopped || !db.open || isDatabaseRestoreInProgress()) return;
         reconnectScheduled = true;
         if (state.timer) {
           clearTimeout(state.timer);

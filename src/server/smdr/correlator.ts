@@ -337,6 +337,10 @@ export function processAndCorrelateParsedLeg(params: {
     const maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
     const newTotalDuration = logicalCall.total_duration_sec + durationSec;
     const minStartLocalDate = utcIsoToLocalDate(minStart, controllerTz);
+    const updatedBillingPeriodId =
+      minStartLocalDate !== logicalCall.local_business_date
+        ? getBillingPeriodForDate(minStartLocalDate)?.id ?? null
+        : logicalCall.billing_period_id;
 
     // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE
     const shouldUpgradeFromTransferLeg =
@@ -346,7 +350,7 @@ export function processAndCorrelateParsedLeg(params: {
     if (shouldUpgradeFromTransferLeg) {
       db.prepare(
         `UPDATE logical_calls
-         SET started_at = ?, ended_at = ?, local_business_date = ?, total_duration_sec = ?, billable_duration_sec = ?,
+         SET started_at = ?, ended_at = ?, local_business_date = ?, billing_period_id = ?, total_duration_sec = ?, billable_duration_sec = ?,
              leg_count = ?, has_transfer = ?, has_conference = ?,
              correlation_ambiguous = CASE WHEN ? = 1 THEN 1 ELSE correlation_ambiguous END,
              direction = ?, destination_type = ?, outcome = ?, billing_status = ?,
@@ -365,6 +369,7 @@ export function processAndCorrelateParsedLeg(params: {
         minStart,
         maxEnd,
         minStartLocalDate,
+        updatedBillingPeriodId,
         newTotalDuration,
         durationSec,
         newLegCount,
@@ -426,7 +431,7 @@ export function processAndCorrelateParsedLeg(params: {
     } else {
       db.prepare(
         `UPDATE logical_calls
-         SET started_at = ?, ended_at = ?, local_business_date = ?, total_duration_sec = ?,
+         SET started_at = ?, ended_at = ?, local_business_date = ?, billing_period_id = ?, total_duration_sec = ?,
              leg_count = ?, has_transfer = ?, has_conference = ?,
              correlation_ambiguous = CASE WHEN ? = 1 THEN 1 ELSE correlation_ambiguous END,
              dialed_digits = COALESCE(dialed_digits, ?),
@@ -443,6 +448,7 @@ export function processAndCorrelateParsedLeg(params: {
         minStart,
         maxEnd,
         minStartLocalDate,
+        updatedBillingPeriodId,
         newTotalDuration,
         newLegCount,
         logicalCall.has_transfer || (isTransfer ? 1 : 0),

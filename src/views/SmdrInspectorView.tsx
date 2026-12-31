@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Notice } from '../components/Notice.tsx';
 import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import type { UserRole } from '../types/smdr.ts';
 
 interface QuarantineError {
@@ -512,11 +513,26 @@ export function SmdrInspectorView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-seg" role="tablist" aria-label="SMDR Inspector sections">
+          <div
+            className="glass-seg"
+            role="tablist"
+            aria-label="SMDR Inspector sections"
+            onKeyDown={(e) =>
+              handleTabListKeyDown(
+                e,
+                canManageSmdr
+                  ? (['raw', 'quarantine', 'stream', 'import', 'map'] as const)
+                  : (['raw', 'quarantine', 'stream', 'map'] as const),
+                subTab,
+                setSubTab
+              )
+            }
+          >
             <button
               type="button"
               role="tab"
               aria-selected={subTab === 'raw'}
+              tabIndex={subTab === 'raw' ? 0 : -1}
               onClick={() => setSubTab('raw')}
               className="glass-seg-btn text-slate-700 dark:text-slate-300"
             >
@@ -526,6 +542,7 @@ export function SmdrInspectorView({
               type="button"
               role="tab"
               aria-selected={subTab === 'quarantine'}
+              tabIndex={subTab === 'quarantine' ? 0 : -1}
               onClick={() => setSubTab('quarantine')}
               className="glass-seg-btn text-slate-700 dark:text-slate-300"
             >
@@ -535,6 +552,7 @@ export function SmdrInspectorView({
               type="button"
               role="tab"
               aria-selected={subTab === 'stream'}
+              tabIndex={subTab === 'stream' ? 0 : -1}
               onClick={() => setSubTab('stream')}
               className="glass-seg-btn text-slate-700 dark:text-slate-300"
             >
@@ -545,6 +563,7 @@ export function SmdrInspectorView({
                 type="button"
                 role="tab"
                 aria-selected={subTab === 'import'}
+                tabIndex={subTab === 'import' ? 0 : -1}
                 onClick={() => setSubTab('import')}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300"
               >
@@ -555,6 +574,7 @@ export function SmdrInspectorView({
               type="button"
               role="tab"
               aria-selected={subTab === 'map'}
+              tabIndex={subTab === 'map' ? 0 : -1}
               onClick={() => setSubTab('map')}
               className="glass-seg-btn text-slate-700 dark:text-slate-300"
             >

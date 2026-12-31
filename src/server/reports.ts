@@ -168,7 +168,10 @@ export interface ReportDatasetResult {
 }
 
 function formatPhp(centavos: number): string {
-  return `₱${(centavos / 100).toLocaleString('en-PH', {
+  const safe = Number.isFinite(centavos) ? centavos : 0;
+  const rounded = Math.round(safe);
+  const sign = rounded < 0 ? '-' : '';
+  return `${sign}₱${(Math.abs(rounded) / 100).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;

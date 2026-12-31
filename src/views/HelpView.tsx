@@ -232,11 +232,11 @@ const MODULE_GUIDE: Array<{
     title: 'Call Records',
     icon: PhoneCall,
     roles: 'All signed-in roles (Department Manager & Employee scoped to own department)',
-    subTabs: ['All Calls', 'Unknown Extensions', 'Zero Usage'],
+    subTabs: ['All Calls', 'Unknown Extensions', 'Unknown Trunks', 'Unknown Codes', 'Zero Usage'],
     description:
-      'High-density correlated call log with Inbound/Outbound/Internal cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
+      'High-density correlated call log with Inbound/Outbound/Internal cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions, Unknown Trunks, Unknown Codes & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
     keyActions: [
-      'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions and distinguish collection gaps from genuine zero usage.',
+      'Switch to Unknown Extensions, Unknown Trunks, or Unknown Codes to catch and tag unregistered or unassigned extensions, trunks, and account codes on the call date, or Zero Usage to find quiet assigned extensions and distinguish collection gaps from genuine zero usage.',
       'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and multi-operator text search.',
       'Click any row to open the Call Detail Drawer with all correlated SMDR legs, fixed-width fields, Tariff Version, Matched Rule, and step-by-step Charge Calculation.',
     ],
@@ -246,12 +246,13 @@ const MODULE_GUIDE: Array<{
     title: 'Call Accounting',
     icon: Calculator,
     roles: 'Read: All · Write Periods / Adjustments / Markup: Super Admin & Billing Admin',
+    subTabs: ['Chargebacks & Periods', 'Carrier Reconciliation'],
     description:
-      'Departmental chargeback ledger, monthly accounting period control, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
+      'Departmental chargeback ledger, monthly accounting period control, cost-center billing, manual adjustments, subscriber markup modeling, carrier invoice CSV reconciliation, and direct drill-through to exact underlying calls.',
     keyActions: [
       'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
-      'Preview markup percentage changes per call category before applying updates to open-period calls.',
+      'Preview markup percentage changes per call category before applying updates to open-period calls, or switch to Carrier Reconciliation to compare carrier invoices against rated calls and export variance CSVs.',
     ],
   },
   {
@@ -314,12 +315,13 @@ const MODULE_GUIDE: Array<{
     title: 'Alerts',
     icon: ShieldAlert,
     roles: 'View: All · Acknowledge: Super/System/Billing Admin, Dept Manager & Supervisor (own dept) · Edit Rules: Super/System/Billing Admin',
+    subTabs: ['Alert Feed', 'Call Accounting Rules', 'Delivery Log & Retries'],
     description:
-      'Automated toll-fraud and telephony anomaly detection evaluating live SMDR streams and historical open-period metrics.',
+      'Automated toll-fraud and telephony anomaly detection evaluating live SMDR streams and historical open-period metrics, with webhook/email delivery logs and retry controls.',
     keyActions: [
       'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, and Department Spend Limit.',
       'Jump directly from any alert rule or event to the matching filtered Call Records.',
-      'Acknowledge individual events or clear all open alerts for a site.',
+      'Acknowledge individual events, clear all open alerts for a site, or inspect and retry failed notifications inside Delivery Log & Retries.',
     ],
   },
   {
@@ -327,13 +329,13 @@ const MODULE_GUIDE: Array<{
     title: 'SMDR Inspector',
     icon: Terminal,
     roles: 'View: Super/System/Billing Admin & Auditor · Import & Reprocess Quarantine: Super Admin & System Admin',
-    subTabs: ['Raw Records', 'Quarantine Queue', 'Collector Stream', 'Historical Import', 'Profile Offset Map'],
+    subTabs: ['Raw vs Parsed', 'Quarantine', 'Collector Stream', 'Import Capture', 'Field Offset Map'],
     description:
       'Low-level fixed-width SMDR diagnostic workbench for inspecting raw ASCII records, byte offsets, live TCP stream lines, and malformed record recovery.',
     keyActions: [
       'Inspect any captured line against an interactive character ruler to highlight exact MiVB field offsets.',
-      'Review quarantined lines in Quarantine Queue, switch to Auto-Detect or a target profile, and batch reprocess them into rated calls.',
-      'Import historical MiVB SMDR logs via file upload or pasted capture.',
+      'Review quarantined lines in Quarantine, switch to Auto-Detect or a target profile, and batch reprocess them into rated calls.',
+      'Import historical MiVB SMDR logs via file upload or pasted capture in Import Capture.',
     ],
   },
   {
@@ -913,7 +915,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       Calendar Validation &amp; Quarantine Recovery
                     </div>
                     <p className="leading-relaxed text-slate-600 dark:text-slate-400">
-                      Every incoming record undergoes strict date validation (rejecting impossible calendar dates such as <span className="font-mono">02/30</span> or non-leap <span className="font-mono">02/29</span>) and duplicate checksum protection. Malformed lines land in the Quarantine Queue inside SMDR Inspector where you can inspect field byte positions and batch reprocess them once fixed.
+                      Every incoming record undergoes strict date validation (rejecting impossible calendar dates such as <span className="font-mono">02/30</span> or non-leap <span className="font-mono">02/29</span>) and duplicate checksum protection. Malformed lines land in Quarantine inside SMDR Inspector where you can inspect field byte positions and batch reprocess them once fixed.
                     </p>
                   </div>
                 </div>

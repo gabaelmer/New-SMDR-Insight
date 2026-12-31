@@ -18,6 +18,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiFetch, formatPhp, getLocalIsoDate, getLocalYearMonth } from '../lib/api.ts';
 import { IDD_COUNTRY_PRESETS } from '../lib/iddCountries.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface TariffPlan {
@@ -1555,11 +1556,19 @@ export function AccountingTariffsView({
         <div className="flex flex-wrap items-center gap-2">
           {mode === 'accounting' ? (
             <>
-              <div className="glass-seg max-w-full overflow-x-auto" role="tablist" aria-label="Call accounting sections">
+              <div
+                className="glass-seg max-w-full overflow-x-auto"
+                role="tablist"
+                aria-label="Call accounting sections"
+                onKeyDown={(e) =>
+                  handleTabListKeyDown(e, ['periods', 'reconciliation'] as const, accountingTab, setAccountingTab)
+                }
+              >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={accountingTab === 'periods'}
+                  tabIndex={accountingTab === 'periods' ? 0 : -1}
                   onClick={() => setAccountingTab('periods')}
                   className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
                 >
@@ -1569,6 +1578,7 @@ export function AccountingTariffsView({
                   type="button"
                   role="tab"
                   aria-selected={accountingTab === 'reconciliation'}
+                  tabIndex={accountingTab === 'reconciliation' ? 0 : -1}
                   onClick={() => setAccountingTab('reconciliation')}
                   className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
                 >
@@ -1577,13 +1587,30 @@ export function AccountingTariffsView({
               </div>
               {accountingTab === 'periods' && (
                 <>
-                  <div className="glass-seg" role="tablist" aria-label="Billing periods">
+                  <div
+                    className="glass-seg"
+                    role="tablist"
+                    aria-label="Billing periods"
+                    onKeyDown={(e) =>
+                      handleTabListKeyDown(
+                        e,
+                        data.periods.map((p) => p.id),
+                        currentPeriod?.id,
+                        (nextId) => {
+                          setSelectedPeriodId(nextId);
+                          setConfirmLockId(null);
+                          setStatementDeptId(null);
+                        }
+                      )
+                    }
+                  >
                     {data.periods.map((p) => (
                       <button
                         key={p.id}
                         type="button"
                         role="tab"
                         aria-selected={currentPeriod?.id === p.id}
+                        tabIndex={currentPeriod?.id === p.id ? 0 : -1}
                         onClick={() => {
                           setSelectedPeriodId(p.id);
                           setConfirmLockId(null);
@@ -2649,7 +2676,12 @@ export function AccountingTariffsView({
         <div className="space-y-5">
           {/* Sub-tab bar + Plan settings toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="glass-seg max-w-full overflow-x-auto" role="tablist" aria-label="Tariffs sections">
+            <div
+              className="glass-seg max-w-full overflow-x-auto"
+              role="tablist"
+              aria-label="Tariffs sections"
+              onKeyDown={(e) => handleTabListKeyDown(e, ['rates', 'cls', 'sim'] as const, tariffTab, setTariffTab)}
+            >
               {(
                 [
                   ['rates', 'Rates and markup'],
@@ -2662,6 +2694,7 @@ export function AccountingTariffsView({
                   type="button"
                   role="tab"
                   aria-selected={tariffTab === tabId}
+                  tabIndex={tariffTab === tabId ? 0 : -1}
                   onClick={() => setTariffTab(tabId)}
                   className="glass-seg-btn text-slate-700 dark:text-slate-300"
                 >

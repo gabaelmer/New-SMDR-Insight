@@ -16,6 +16,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { Notice } from '../components/Notice.tsx';
 import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import type { UserRole } from '../types/smdr.ts';
 
 interface PbxController {
@@ -2797,7 +2798,19 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         </div>
       ) : (
         <div className="space-y-5">
-          <div className="glass-seg overflow-x-auto flex-nowrap max-w-full" role="tablist" aria-label="Organization workspace tabs">
+          <div
+            className="glass-seg overflow-x-auto flex-nowrap max-w-full"
+            role="tablist"
+            aria-label="Organization workspace tabs"
+            onKeyDown={(e) =>
+              handleTabListKeyDown(
+                e,
+                ['structure', 'employees', 'extensions', 'numbering', 'trunks'] as const,
+                orgTab,
+                setOrgTab
+              )
+            }
+          >
             {(
               [
                 ['structure', 'Structure & Sites'],
@@ -2812,6 +2825,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 type="button"
                 role="tab"
                 aria-selected={orgTab === id}
+                tabIndex={orgTab === id ? 0 : -1}
                 onClick={() => setOrgTab(id)}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >

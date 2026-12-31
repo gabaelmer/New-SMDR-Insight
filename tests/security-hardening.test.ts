@@ -36,8 +36,9 @@ import {
   SPOOL_DIR,
   validateBackupDatabaseFile,
 } from '../src/server/db.ts';
-import { formatTimestamp } from '../src/lib/api.ts';
+import { formatPhp, formatTimestamp } from '../src/lib/api.ts';
 import { escapeTsvCell, parseDelimitedRow } from '../src/lib/csv.ts';
+import { handleTabListKeyDown } from '../src/lib/tabNav.ts';
 import {
   dispatchSmtpEmail,
   getRawNotificationSettings,
@@ -45,7 +46,7 @@ import {
   updateNotificationSettings,
   validateWebhookUrl,
 } from '../src/server/notifications.ts';
-import { hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked, OPEN_PERIOD_CALL_PREDICATE } from '../src/server/periodLocks.ts';
+import { deriveCallLocalBusinessDate, hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked, OPEN_PERIOD_CALL_PREDICATE } from '../src/server/periodLocks.ts';
 import { assignExtensionToEmployee, ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
 import { parseCsvTable, parseInvoiceDate, runCarrierReconciliation } from '../src/server/reconciliation.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, queryReportDrilldownCalls, writeReportExportFile } from '../src/server/reports.ts';
@@ -55,11 +56,12 @@ import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt, resolv
 import { seedInitialData } from '../src/server/seed.ts';
 import { classifyCallLeg } from '../src/server/smdr/classifier.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
-import { appendToDiskSpool, smdrCollector } from '../src/server/smdr/collector.ts';
+import { appendToDiskSpool, smdrCollector, splitSmdrStreamChunk } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
-import { resolveTrunkAndPlanForCall } from '../src/server/smdr/tariffResolver.ts';
-import { getControllerTimeZone } from '../src/server/smdr/timezone.ts';
+import { fmtPhpCentavos } from '../src/server/smdr/rating.ts';
+import { resolveTariffContextForCall, resolveTrunkAndPlanForCall } from '../src/server/smdr/tariffResolver.ts';
+import { getControllerTimeZone, isValidCalendarIsoDate } from '../src/server/smdr/timezone.ts';
 import { getUiThemeSettings, saveUiThemeSettings } from '../src/server/theme.ts';
 
 afterAll(() => {
@@ -7732,6 +7734,258 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
         db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(orphanPbxId);
       }
     }
+  });
+
+  it('Pass 63: enforces tablist keyboard navigation, negative PHP formatting, calendar ISO validation, and correlator billing_period_id sync (F-308..F-311)', () => {
+    // 1. formatPhp negative sign placement & finite normalization (F-311)
+    expect(formatPhp(-12550)).toBe('-₱125.50');
+    expect(formatPhp(-1)).toBe('-₱0.01');
+    expect(formatPhp(-0)).toBe('₱0.00');
+    expect(formatPhp(0)).toBe('₱0.00');
+    expect(formatPhp(Number.NaN)).toBe('₱0.00');
+    expect(formatPhp(Number.POSITIVE_INFINITY)).toBe('₱0.00');
+    const reportsSrc = fs.readFileSync(path.join(process.cwd(), 'src/server/reports.ts'), 'utf8');
+    expect(reportsSrc).toContain("const sign = rounded < 0 ? '-' : '';");
+    expect(reportsSrc).toContain('Number.isFinite(centavos)');
+
+    // 2. Shared trim-aware calendar ISO date validation (F-310)
+    expect(isValidCalendarIsoDate('2026-04-10')).toBe(true);
+    expect(isValidCalendarIsoDate('  2026-04-10  ')).toBe(true);
+    expect(isValidCalendarIsoDate('2026-02-31')).toBe(false);
+    expect(isValidCalendarIsoDate('2026-13-01')).toBe(false);
+
+    const pbxRow = db.prepare('SELECT id, site_id FROM pbx_systems ORDER BY id LIMIT 1').get() as {
+      id: number;
+      site_id: number;
+    };
+    expect(deriveCallLocalBusinessDate(pbxRow.id, '2026-04-10T16:30:00.000Z', ' 2026-04-10 ')).toBe('2026-04-10');
+    expect(deriveCallLocalBusinessDate(pbxRow.id, '2026-04-10T16:30:00.000Z', '2026-02-31')).toBe('2026-04-11');
+
+    const validTrimmedCtx = resolveTariffContextForCall({
+      pbxId: pbxRow.id,
+      callStartedAtIso: '2026-04-10T16:30:00.000Z',
+      callLocalDate: ' 2026-04-10 ',
+    });
+    expect(validTrimmedCtx.callLocalDate).toBe('2026-04-10');
+
+    const invalidDateCtx = resolveTariffContextForCall({
+      pbxId: pbxRow.id,
+      callStartedAtIso: '2026-04-10T16:30:00.000Z',
+      callLocalDate: '2026-02-31',
+    });
+    expect(invalidDateCtx.callLocalDate).toBe('2026-04-11');
+
+    // 3. handleTabListKeyDown behavior + full tablist audit across src/ (F-308)
+    const focused: number[] = [];
+    const selected: string[] = [];
+    const fakeButtons = [0, 1, 2].map((i) => ({ focus: () => focused.push(i) }));
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { activeElement: fakeButtons[0] };
+    try {
+      const makeEvent = (key: string) => {
+        let prevented = false;
+        return {
+          key,
+          preventDefault: () => {
+            prevented = true;
+          },
+          get prevented() {
+            return prevented;
+          },
+          currentTarget: {
+            querySelectorAll: () => fakeButtons,
+          },
+        } as unknown as Parameters<typeof handleTabListKeyDown<string>>[0];
+      };
+      const order = ['a', 'b', 'c'] as const;
+      handleTabListKeyDown(makeEvent('ArrowRight'), order, 'a', (v) => selected.push(v));
+      handleTabListKeyDown(makeEvent('ArrowLeft'), order, 'a', (v) => selected.push(v));
+      handleTabListKeyDown(makeEvent('End'), order, 'a', (v) => selected.push(v));
+      handleTabListKeyDown(makeEvent('Home'), order, 'c', (v) => selected.push(v));
+      handleTabListKeyDown(makeEvent('ArrowRight'), [], undefined, (v) => selected.push(v));
+      expect(selected).toEqual(['b', 'c', 'c', 'a']);
+      expect(focused).toEqual([1, 2, 2, 0]);
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
+
+    const tablistFiles = [
+      'src/components/CallDetailDrawer.tsx',
+      'src/components/CarrierReconciliationPanel.tsx',
+      'src/views/SmdrInspectorView.tsx',
+      'src/views/AdminLinuxView.tsx',
+      'src/views/PbxOrganizationView.tsx',
+      'src/views/AccountingTariffsView.tsx',
+      'src/views/CallRecordsView.tsx',
+      'src/views/ReportsAlertsView.tsx',
+    ];
+    for (const rel of tablistFiles) {
+      const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+      const tablistCount = (src.match(/role="tablist"/g) || []).length;
+      const keyDownCount = (src.match(/onKeyDown=/g) || []).length;
+      expect(tablistCount).toBeGreaterThanOrEqual(1);
+      expect(keyDownCount).toBeGreaterThanOrEqual(tablistCount);
+      expect(src).toContain('tabIndex=');
+    }
+
+    // 4. Correlator refreshes billing_period_id when earlier leg crosses a billing period boundary (F-309)
+    let periodMayId: number | null = null;
+    let periodJuneId: number | null = null;
+    let raw1Id: number | null = null;
+    let raw2Id: number | null = null;
+    let logicalCallId: number | null = null;
+    const callIdent = `P63-${Date.now()}`;
+    try {
+      periodMayId = Number(
+        db
+          .prepare(
+            "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2029-05', '2029-05-01', '2029-05-31', 'open')"
+          )
+          .run().lastInsertRowid
+      );
+      periodJuneId = Number(
+        db
+          .prepare(
+            "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2029-06', '2029-06-01', '2029-06-30', 'open')"
+          )
+          .run().lastInsertRowid
+      );
+
+      raw1Id = Number(
+        db
+          .prepare(
+            `INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, parse_status)
+             VALUES (?, 'tcp', 'P63_LEG1', 8, 'parsed')`
+          )
+          .run(pbxRow.id).lastInsertRowid
+      );
+      raw2Id = Number(
+        db
+          .prepare(
+            `INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, parse_status)
+             VALUES (?, 'tcp', 'P63_LEG2', 8, 'parsed')`
+          )
+          .run(pbxRow.id).lastInsertRowid
+      );
+
+      // Leg 1 arrives first in 2029-06 (2029-06-01 00:05 Asia/Manila)
+      const leg1Res = processAndCorrelateParsedLeg({
+        rawRecordId: raw1Id,
+        pbxId: pbxRow.id,
+        siteId: pbxRow.site_id,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        parsed: {
+          ok: true,
+          profileCode: 'mivb_ext',
+          recordType: 'call',
+          startedAtIso: '2029-05-31T16:05:00.000Z',
+          durationSec: 60,
+          callingParty: '2001',
+          calledParty: '2002',
+          completionStatus: 'A',
+          callIdentifier: callIdent,
+          diagnostics: [],
+        },
+      });
+      logicalCallId = leg1Res.logicalCallId;
+      expect(logicalCallId).not.toBeNull();
+      const beforeRow = db
+        .prepare('SELECT local_business_date, billing_period_id FROM logical_calls WHERE id = ?')
+        .get(logicalCallId) as { local_business_date: string; billing_period_id: number | null };
+      expect(beforeRow.local_business_date).toBe('2029-06-01');
+      expect(beforeRow.billing_period_id).toBe(periodJuneId);
+
+      // Leg 2 arrives later with an earlier start in 2029-05 (2029-05-31 23:55 Asia/Manila)
+      const leg2Res = processAndCorrelateParsedLeg({
+        rawRecordId: raw2Id,
+        pbxId: pbxRow.id,
+        siteId: pbxRow.site_id,
+        homeAreaCode: '02',
+        trunkAccessCode: '9',
+        digitInputMode: 'smdr',
+        parsed: {
+          ok: true,
+          profileCode: 'mivb_ext',
+          recordType: 'call',
+          startedAtIso: '2029-05-31T15:55:00.000Z',
+          durationSec: 120,
+          callingParty: '2001',
+          calledParty: '2002',
+          completionStatus: 'A',
+          callIdentifier: callIdent,
+          diagnostics: [],
+        },
+      });
+      expect(leg2Res.logicalCallId).toBe(logicalCallId);
+      const afterRow = db
+        .prepare('SELECT local_business_date, billing_period_id FROM logical_calls WHERE id = ?')
+        .get(logicalCallId) as { local_business_date: string; billing_period_id: number | null };
+      expect(afterRow.local_business_date).toBe('2029-05-31');
+      expect(afterRow.billing_period_id).toBe(periodMayId);
+    } finally {
+      if (logicalCallId !== null) {
+        db.prepare('DELETE FROM call_charges WHERE logical_call_id = ?').run(logicalCallId);
+        db.prepare('DELETE FROM call_legs WHERE logical_call_id = ?').run(logicalCallId);
+        db.prepare('DELETE FROM logical_calls WHERE id = ?').run(logicalCallId);
+      }
+      if (raw1Id !== null) db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(raw1Id);
+      if (raw2Id !== null) db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(raw2Id);
+      if (periodMayId !== null) db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodMayId);
+      if (periodJuneId !== null) db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodJuneId);
+    }
+  });
+
+  it('Pass 64 (F-312..F-315): handles standalone CR framing, guards collector during DB restore, syncs HelpView tab docs, and hardens fmtPhpCentavos', () => {
+    // F-312: splitSmdrStreamChunk handles standalone CR, CRLF, LF, and chunked CRLF
+    const cr1 = splitSmdrStreamChunk('', false, 'recA\rrecB\r');
+    expect(cr1.lines).toEqual(['recA']);
+    expect(cr1.buffer).toBe('recB');
+    expect(cr1.pendingTrailingCr).toBe(true);
+
+    const cr2 = splitSmdrStreamChunk(cr1.buffer, cr1.pendingTrailingCr, 'recC\r\n');
+    expect(cr2.lines).toEqual(['recB', 'recC']);
+    expect(cr2.buffer).toBe('');
+    expect(cr2.pendingTrailingCr).toBe(false);
+
+    const splitCrlf1 = splitSmdrStreamChunk('', false, 'first\r');
+    expect(splitCrlf1).toEqual({ lines: [], buffer: 'first', pendingTrailingCr: true });
+    const splitCrlf2 = splitSmdrStreamChunk(
+      splitCrlf1.buffer,
+      splitCrlf1.pendingTrailingCr,
+      '\nsecondHalf'
+    );
+    expect(splitCrlf2).toEqual({ lines: ['first'], buffer: 'secondHalf', pendingTrailingCr: false });
+
+    const lf = splitSmdrStreamChunk('', false, 'one\ntwo\n');
+    expect(lf).toEqual({ lines: ['one', 'two'], buffer: '', pendingTrailingCr: false });
+
+    const doubleCr = splitSmdrStreamChunk('', false, 'a\r\rb\r\n');
+    expect(doubleCr).toEqual({ lines: ['a', '', 'b'], buffer: '', pendingTrailingCr: false });
+
+    // F-313: collector guards all DB-touching lifecycle and socket paths during restore
+    const collectorSrc = fs.readFileSync(path.resolve('src/server/smdr/collector.ts'), 'utf8');
+    expect(collectorSrc).toContain("import { db, isDatabaseRestoreInProgress, SPOOL_DIR } from '../db.ts';");
+    expect((collectorSrc.match(/isDatabaseRestoreInProgress\(\)/g) || []).length).toBeGreaterThanOrEqual(8);
+    expect(collectorSrc).toContain('splitSmdrStreamChunk(');
+
+    // F-314: HelpView MODULE_GUIDE sub-tabs match actual UI tabs and remove stale wording
+    const helpSrc = fs.readFileSync(path.resolve('src/views/HelpView.tsx'), 'utf8');
+    expect(helpSrc).toContain("subTabs: ['All Calls', 'Unknown Extensions', 'Unknown Trunks', 'Unknown Codes', 'Zero Usage']");
+    expect(helpSrc).toContain("subTabs: ['Chargebacks & Periods', 'Carrier Reconciliation']");
+    expect(helpSrc).toContain("subTabs: ['Alert Feed', 'Call Accounting Rules', 'Delivery Log & Retries']");
+    expect(helpSrc).toContain("subTabs: ['Raw vs Parsed', 'Quarantine', 'Collector Stream', 'Import Capture', 'Field Offset Map']");
+    expect(helpSrc).not.toContain('Quarantine Queue');
+
+    // F-315: fmtPhpCentavos formats negative, -0, rounding, and non-finite inputs cleanly
+    expect(fmtPhpCentavos(0)).toBe('₱0.00');
+    expect(fmtPhpCentavos(-0)).toBe('₱0.00');
+    expect(fmtPhpCentavos(-12550)).toBe('-₱125.50');
+    expect(fmtPhpCentavos(12550.4)).toBe('₱125.50');
+    expect(fmtPhpCentavos(-0.4)).toBe('₱0.00');
+    expect(fmtPhpCentavos(Number.NaN)).toBe('₱0.00');
+    expect(fmtPhpCentavos(Number.POSITIVE_INFINITY)).toBe('₱0.00');
   });
 });
 

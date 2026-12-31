@@ -12,6 +12,14 @@ export function isValidIanaTimeZone(tz: string | null | undefined): tz is string
   }
 }
 
+export function isValidCalendarIsoDate(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const dt = new Date(`${trimmed}T00:00:00Z`);
+  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === trimmed;
+}
+
 export function getControllerTimeZone(pbxId: number): string {
   try {
     const row = db

@@ -68,8 +68,11 @@ export interface RatingTrace {
   traceSteps?: Array<[string, string]>;
 }
 
-function fmtPhpCentavos(centavos: number): string {
-  return `₱${(centavos / 100).toFixed(2)}`;
+export function fmtPhpCentavos(centavos: number): string {
+  const safe = Number.isFinite(centavos) ? centavos : 0;
+  const rounded = Math.round(safe);
+  const sign = rounded < 0 ? '-' : '';
+  return `${sign}₱${(Math.abs(rounded) / 100).toFixed(2)}`;
 }
 
 function toExactDecimalFraction(value: number): { numerator: bigint; denominator: bigint } {

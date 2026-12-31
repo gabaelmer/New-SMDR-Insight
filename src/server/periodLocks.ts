@@ -1,5 +1,5 @@
 import { db } from './db.ts';
-import { getControllerTimeZone, utcIsoToLocalDate } from './smdr/timezone.ts';
+import { getControllerTimeZone, isValidCalendarIsoDate, utcIsoToLocalDate } from './smdr/timezone.ts';
 
 export interface BillingPeriodSummary {
   id: number;
@@ -50,8 +50,9 @@ export const OPEN_PERIOD_CALL_PREDICATE = `
 `;
 
 export function deriveCallLocalBusinessDate(pbxId: number, startedAtIso: string, storedLocalDate?: string | null): string {
-  if (storedLocalDate && /^\d{4}-\d{2}-\d{2}$/.test(storedLocalDate)) {
-    return storedLocalDate;
+  const trimmed = storedLocalDate?.trim();
+  if (trimmed && isValidCalendarIsoDate(trimmed)) {
+    return trimmed;
   }
   const tz = getControllerTimeZone(pbxId);
   return utcIsoToLocalDate(startedAtIso, tz);

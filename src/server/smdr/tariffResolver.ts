@@ -1,6 +1,6 @@
 import { db } from '../db.ts';
 import type { RatingPatternRule } from './rating.ts';
-import { getControllerTimeZone, utcIsoToLocalDate } from './timezone.ts';
+import { getControllerTimeZone, isValidCalendarIsoDate, utcIsoToLocalDate } from './timezone.ts';
 
 export interface EffectiveRateVersionRow {
   id: number;
@@ -147,9 +147,10 @@ export function resolveTariffContextForCall(params: {
   callLocalDate?: string | null;
 }): ResolvedTariffContext {
   const tz = getControllerTimeZone(params.pbxId);
+  const trimmedLocalDate = params.callLocalDate?.trim();
   const callLocalDate =
-    params.callLocalDate && /^\d{4}-\d{2}-\d{2}$/.test(params.callLocalDate)
-      ? params.callLocalDate
+    trimmedLocalDate && isValidCalendarIsoDate(trimmedLocalDate)
+      ? trimmedLocalDate
       : utcIsoToLocalDate(params.callStartedAtIso, tz);
 
   const trunkCtx = resolveTrunkAndPlanForCall({

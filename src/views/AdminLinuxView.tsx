@@ -22,6 +22,7 @@ import { Notice } from '../components/Notice.tsx';
 import { useUrlState } from '../hooks/useUrlState.ts';
 import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import { normalizeUiTheme } from '../lib/theme.ts';
 import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -627,7 +628,14 @@ export function AdminLinuxView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
-          <div className="glass-seg overflow-x-auto flex-nowrap max-w-full min-w-0" role="tablist" aria-label="Administration sections">
+          <div
+            className="glass-seg overflow-x-auto flex-nowrap max-w-full min-w-0"
+            role="tablist"
+            aria-label="Administration sections"
+            onKeyDown={(e) =>
+              handleTabListKeyDown(e, ['users', 'system', 'backups', 'commissioning'] as const, subTab, setSubTab)
+            }
+          >
             {(
               [
                 ['users', 'Users & Access'],
@@ -641,6 +649,7 @@ export function AdminLinuxView({
                 type="button"
                 role="tab"
                 aria-selected={subTab === id}
+                tabIndex={subTab === id ? 0 : -1}
                 onClick={() => setSubTab(id)}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
               >

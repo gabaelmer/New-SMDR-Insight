@@ -79,7 +79,9 @@ export function getLocalYearMonth(date = new Date()): string {
 
 export function formatPhp(centavos: number): string {
   const safe = Number.isFinite(centavos) ? centavos : 0;
-  return `₱${(safe / 100).toLocaleString('en-PH', {
+  const rounded = Math.round(safe);
+  const sign = rounded < 0 ? '-' : '';
+  return `${sign}₱${(Math.abs(rounded) / 100).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;

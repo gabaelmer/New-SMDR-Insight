@@ -47,7 +47,7 @@ import {
   validateWebhookUrl,
 } from '../src/server/notifications.ts';
 import { deriveCallLocalBusinessDate, hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked, OPEN_PERIOD_CALL_PREDICATE } from '../src/server/periodLocks.ts';
-import { assignExtensionToEmployee, ExtensionAssignmentConflictError, unassignExtension } from '../src/server/extensionResolver.ts';
+import { assignExtensionToEmployee, ExtensionAssignmentConflictError, getActiveExtensionAssignment, resolveExtensionOwner, unassignExtension } from '../src/server/extensionResolver.ts';
 import { parseCsvTable, parseInvoiceDate, runCarrierReconciliation } from '../src/server/reconciliation.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, queryReportDrilldownCalls, writeReportExportFile } from '../src/server/reports.ts';
 import { processDueReportSchedules, resolveSafeReportPath } from '../src/server/reportScheduler.ts';
@@ -7986,6 +7986,188 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(fmtPhpCentavos(-0.4)).toBe('₱0.00');
     expect(fmtPhpCentavos(Number.NaN)).toBe('₱0.00');
     expect(fmtPhpCentavos(Number.POSITIVE_INFINITY)).toBe('₱0.00');
+  });
+
+  it('Pass 65 (F-316..F-320): normalizes UTC timestamps in extensionResolver, deduplicates locked-period hold alerts, tightens trunk token parsing, fixes slider ref race, and reuses tabNav', () => {
+    const pbxRow = db.prepare('SELECT id, site_id FROM pbx_systems ORDER BY id ASC LIMIT 1').get() as {
+      id: number;
+      site_id: number;
+    };
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const extNum = `9${Math.floor(1000 + Math.random() * 8999)}`;
+    let empId: number | null = null;
+    let extId: number | null = null;
+    let periodId: number | null = null;
+    let rawId1: number | null = null;
+    let rawId10: number | null = null;
+
+    try {
+      // F-316: resolveExtensionOwner converts UTC ISO timestamps to controller local date (Asia/Manila)
+      // and getActiveExtensionAssignment trims whitespace-padded YYYY-MM-DD dates.
+      const empInfo = db
+        .prepare('INSERT INTO employees (employee_code, full_name) VALUES (?, ?)')
+        .run(`EMP-P65-${stamp}`, `Pass65 Owner ${stamp}`);
+      empId = Number(empInfo.lastInsertRowid);
+
+      const extInfo = db
+        .prepare('INSERT INTO extensions (pbx_id, extension_number) VALUES (?, ?)')
+        .run(pbxRow.id, extNum);
+      extId = Number(extInfo.lastInsertRowid);
+
+      db.prepare(
+        'INSERT INTO extension_assignments (extension_id, employee_id, effective_from, effective_to) VALUES (?, ?, ?, ?)'
+      ).run(extId, empId, '2029-06-01', '2029-06-30');
+
+      // 2029-05-31T22:00:00.000Z is 2029-06-01 06:00 in Asia/Manila
+      const resolvedCrossMidnight = resolveExtensionOwner(pbxRow.id, extNum, '2029-05-31T22:00:00.000Z');
+      expect(resolvedCrossMidnight?.employeeId).toBe(empId);
+      // 2029-05-31T15:59:00.000Z is 2029-05-31 23:59 in Asia/Manila (before effective_from)
+      expect(resolveExtensionOwner(pbxRow.id, extNum, '2029-05-31T15:59:00.000Z')).toBeNull();
+      // Whitespace-padded YYYY-MM-DD dates are trimmed cleanly
+      expect(resolveExtensionOwner(pbxRow.id, extNum, '  2029-06-15  ')?.employeeId).toBe(empId);
+      expect(getActiveExtensionAssignment(pbxRow.id, extNum, '  2029-06-15  ')?.employeeId).toBe(empId);
+
+      // F-317: locked_period_held deduplicates alert_events per exact rawRecordId without prefix collisions
+      const pCode = `2029-08-${stamp.slice(-4)}`;
+      const periodInfo = db
+        .prepare(
+          `INSERT INTO billing_periods (period_code, start_date, end_date, status)
+           VALUES (?, '2029-08-01', '2029-08-31', 'locked')`
+        )
+        .run(pCode);
+      periodId = Number(periodInfo.lastInsertRowid);
+
+      const rawText1 = `PASS65-LOCK-1-${stamp}`;
+      const raw1Info = db
+        .prepare(
+          `INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, parse_status)
+           VALUES (?, 'import', ?, ?, 'parsed')`
+        )
+        .run(pbxRow.id, rawText1, rawText1.length);
+      rawId1 = Number(raw1Info.lastInsertRowid);
+
+      const rawText10 = `PASS65-LOCK-10-${stamp}`;
+      const raw10Info = db
+        .prepare(
+          `INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, parse_status)
+           VALUES (?, 'import', ?, ?, 'parsed')`
+        )
+        .run(pbxRow.id, rawText10, rawText10.length);
+      rawId10 = Number(raw10Info.lastInsertRowid);
+
+      const runHold = (rawRecordId: number) =>
+        processAndCorrelateParsedLeg({
+          rawRecordId,
+          pbxId: pbxRow.id,
+          siteId: pbxRow.site_id,
+          homeAreaCode: '02',
+          trunkAccessCode: '9',
+          digitInputMode: 'smdr',
+          parsed: {
+            ok: true,
+            profileCode: 'mivb_ext',
+            recordType: 'call',
+            startedAtIso: '2029-08-10T04:00:00.000Z',
+            durationSec: 45,
+            callingParty: extNum,
+            calledParty: '2002',
+            completionStatus: 'A',
+            callIdentifier: `P65-${stamp}-${rawRecordId}`,
+            diagnostics: [],
+          },
+        });
+
+      expect(runHold(rawId1).heldReason).toBe('locked_period');
+      expect(runHold(rawId1).heldReason).toBe('locked_period');
+      expect(runHold(rawId10).heldReason).toBe('locked_period');
+
+      const alerts1 = db
+        .prepare(
+          "SELECT COUNT(*) as cnt FROM alert_events WHERE pbx_id = ? AND title = 'SMDR Record Held — Locked Billing Period' AND details LIKE ?"
+        )
+        .get(pbxRow.id, `Held raw SMDR #${rawId1} (%`) as { cnt: number };
+      const alerts10 = db
+        .prepare(
+          "SELECT COUNT(*) as cnt FROM alert_events WHERE pbx_id = ? AND title = 'SMDR Record Held — Locked Billing Period' AND details LIKE ?"
+        )
+        .get(pbxRow.id, `Held raw SMDR #${rawId10} (%`) as { cnt: number };
+      expect(alerts1.cnt).toBe(1);
+      expect(alerts10.cnt).toBe(1);
+
+      const correlatorSrc = fs.readFileSync(path.resolve('src/server/smdr/correlator.ts'), 'utf8');
+      expect(correlatorSrc).toContain('fmtPhpCentavos(chargeCentavos)');
+      expect(correlatorSrc).toContain('fmtPhpCentavos(r.threshold_value)');
+
+      // F-318: isTrunkToken does not classify alphabetic labels as trunk identifiers
+      const refDate = new Date('2029-06-15T09:00:00Z');
+      const confLine = encodeFixedWidthRecord('level2_207', {
+        date: '06/15',
+        start_time: '09:00:00',
+        duration: '00:01:00',
+        calling_party: '2001',
+        called_party: 'CONF',
+        completion_status: 'A',
+      });
+      const parsedConf = parseSmdrRecord(confLine, 'level2_207', refDate);
+      expect(parsedConf.ok).toBe(true);
+      expect(parsedConf.trunkNumber).toBeNull();
+
+      const tempLine = encodeFixedWidthRecord('level2_207', {
+        date: '06/15',
+        start_time: '09:01:00',
+        duration: '00:01:00',
+        calling_party: '2001',
+        called_party: 'TEMP',
+        completion_status: 'A',
+      });
+      const parsedTemp = parseSmdrRecord(tempLine, 'level2_207', refDate);
+      expect(parsedTemp.ok).toBe(true);
+      expect(parsedTemp.trunkNumber).toBeNull();
+
+      for (const validTrunk of ['T001', 'X010', 'CO12']) {
+        const trunkLine = encodeFixedWidthRecord('level2_207', {
+          date: '06/15',
+          start_time: '09:02:00',
+          duration: '00:01:00',
+          calling_party: '2001',
+          called_party: validTrunk,
+          completion_status: 'A',
+        });
+        const parsedTrunk = parseSmdrRecord(trunkLine, 'level2_207', refDate);
+        expect(parsedTrunk.ok).toBe(true);
+        expect(parsedTrunk.trunkNumber).toBe(validTrunk);
+      }
+
+      // F-319: WorkspaceAppearancePopover slider persist handlers spread latestThemeRef.current
+      const popSrc = fs.readFileSync(path.resolve('src/components/WorkspaceAppearancePopover.tsx'), 'utf8');
+      expect(popSrc).toContain('persistTheme({ ...latestThemeRef.current, glassBlurPx:');
+      expect(popSrc).toContain('persistTheme({ ...latestThemeRef.current, glassTintPct:');
+      expect(popSrc).not.toContain('persistTheme({ ...uiTheme, glassBlurPx:');
+      expect(popSrc).not.toContain('persistTheme({ ...uiTheme, glassTintPct:');
+
+      // F-320: CallDetailDrawer reuses handleTabListKeyDown; LoginForm uses Users & Access label
+      const drawerSrc = fs.readFileSync(path.resolve('src/components/CallDetailDrawer.tsx'), 'utf8');
+      expect(drawerSrc).toContain("import { handleTabListKeyDown } from '../lib/tabNav.ts';");
+      expect(drawerSrc).toContain('handleTabListKeyDown(e, order, tab, setTab);');
+
+      const loginSrc = fs.readFileSync(path.resolve('src/components/login/LoginForm.tsx'), 'utf8');
+      expect(loginSrc).toContain('Administration → Users &amp; Access');
+    } finally {
+      if (rawId1 !== null) {
+        db.prepare('DELETE FROM alert_events WHERE details LIKE ?').run(`Held raw SMDR #${rawId1} (%`);
+        db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(rawId1);
+      }
+      if (rawId10 !== null) {
+        db.prepare('DELETE FROM alert_events WHERE details LIKE ?').run(`Held raw SMDR #${rawId10} (%`);
+        db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(rawId10);
+      }
+      if (periodId !== null) db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      if (extId !== null) {
+        db.prepare('DELETE FROM extension_assignments WHERE extension_id = ?').run(extId);
+        db.prepare('DELETE FROM extensions WHERE id = ?').run(extId);
+      }
+      if (empId !== null) db.prepare('DELETE FROM employees WHERE id = ?').run(empId);
+    }
   });
 });
 

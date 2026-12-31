@@ -96,7 +96,16 @@ export function resolveExtensionOwner(
   if (!extNum || /^[TXC]\d+$/i.test(extNum) || SYSTEM_TOKENS.has(extNum.toUpperCase())) {
     return null;
   }
-  const datePart = callDateIso.slice(0, 10);
+  const trimmedDate = callDateIso.trim();
+  let datePart: string;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+    datePart = trimmedDate;
+  } else {
+    const parsedDt = new Date(trimmedDate);
+    datePart = Number.isNaN(parsedDt.getTime())
+      ? trimmedDate.slice(0, 10)
+      : utcIsoToLocalDate(trimmedDate, getControllerTimeZone(pbxId));
+  }
   const row = db
     .prepare(
       `SELECT ext.id as extension_id,
@@ -153,7 +162,8 @@ export function getActiveExtensionAssignment(
   extensionNumber: string,
   asOfDateIso?: string
 ): { extensionId: number; employeeId: number; employeeName: string; effectiveFrom: string; effectiveTo: string | null } | null {
-  const asOf = asOfDateIso && isValidCalendarIsoDate(asOfDateIso) ? asOfDateIso : getPbxTodayIso(pbxId);
+  const trimmedAsOf = asOfDateIso?.trim();
+  const asOf = trimmedAsOf && isValidCalendarIsoDate(trimmedAsOf) ? trimmedAsOf : getPbxTodayIso(pbxId);
   const row = db
     .prepare(
       `SELECT ext.id as extension_id, ea.employee_id, emp.full_name as employee_name, ea.effective_from, ea.effective_to
@@ -663,13 +673,14 @@ export function unassignExtension(params: {
     throw new ExtensionValidationError('Extension not found.');
   }
 
-  if (params.effectiveTo !== undefined && !isValidCalendarIsoDate(params.effectiveTo)) {
+  const trimmedEffectiveTo = params.effectiveTo !== undefined ? params.effectiveTo.trim() : undefined;
+  if (trimmedEffectiveTo !== undefined && !isValidCalendarIsoDate(trimmedEffectiveTo)) {
     throw new ExtensionValidationError(`Invalid calendar date "${params.effectiveTo}". Expected valid YYYY-MM-DD.`);
   }
 
   const pbxToday = getPbxTodayIso(ext.pbx_id);
   // If explicit last active day given, close at effectiveTo; if unassigned immediately, close as of yesterday (pbxToday - 1)
-  const closeDate = params.effectiveTo ?? subtractOneIsoDay(pbxToday);
+  const closeDate = trimmedEffectiveTo ?? subtractOneIsoDay(pbxToday);
 
   return db.transaction(() => {
     const activeRows = db
@@ -683,11 +694,11 @@ export function unassignExtension(params: {
       )
       .all(ext.id, pbxToday, pbxToday) as Array<{ id: number; effective_from: string }>;
 
-    if (params.effectiveTo !== undefined) {
+    if (trimmedEffectiveTo !== undefined) {
       for (const row of activeRows) {
-        if (params.effectiveTo < row.effective_from) {
+        if (trimmedEffectiveTo < row.effective_from) {
           throw new ExtensionAssignmentConflictError(
-            `Unassignment date ${params.effectiveTo} cannot be earlier than assignment start date (${row.effective_from}).`
+            `Unassignment date ${trimmedEffectiveTo} cannot be earlier than assignment start date (${row.effective_from}).`
           );
         }
       }
@@ -932,7 +943,7 @@ export function batchResolveCallParties<T extends ResolvableCallInput>(
   return rows.map((row) => {
     const callDate =
       typeof row.local_business_date === 'string' && isValidCalendarIsoDate(row.local_business_date)
-        ? row.local_business_date
+        ? row.local_business_date.trim()
         : row.started_at
           ? utcIsoToLocalDate(row.started_at, tzByPbx.get(row.pbx_id) ?? 'Asia/Manila')
           : '';

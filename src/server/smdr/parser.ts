@@ -460,7 +460,7 @@ export function parseSmdrRecord(
   }
 
   // Determine trunk identifier from called, calling, or transfer third party (e.g. T001, X002, CO12)
-  const isTrunkToken = (v: string) => /^[TXC]/i.test(v);
+  const isTrunkToken = (v: string) => /^(?:CO|[TXC])\d+$/i.test(v);
   let trunkNumber: string | null = null;
   if (isTrunkToken(fieldMap.called_party ?? '')) trunkNumber = fieldMap.called_party;
   else if (isTrunkToken(fieldMap.calling_party ?? '')) trunkNumber = fieldMap.calling_party;

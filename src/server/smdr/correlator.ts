@@ -8,7 +8,7 @@ import {
 } from '../periodLocks.ts';
 import { classifyCallLeg, extractInboundDnisFromDialedDigits, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
-import { rateClassifiedCall } from './rating.ts';
+import { fmtPhpCentavos, rateClassifiedCall } from './rating.ts';
 import { resolveTariffContextForCall } from './tariffResolver.ts';
 import { getControllerTimeZone, getZonedParts, isAfterHoursIso, utcIsoToLocalDate } from './timezone.ts';
 
@@ -250,6 +250,20 @@ export function processAndCorrelateParsedLeg(params: {
          WHERE id = ?`
       ).run(parsed.profileCode, holdMsg, lockedPeriodId, params.rawRecordId);
 
+      const existingHoldAlert = db
+        .prepare(
+          `SELECT id
+           FROM alert_events
+           WHERE pbx_id = ?
+             AND title = 'SMDR Record Held — Locked Billing Period'
+             AND details LIKE ?
+           LIMIT 1`
+        )
+        .get(params.pbxId, `Held raw SMDR #${params.rawRecordId} (%`) as { id: number } | undefined;
+      if (existingHoldAlert) {
+        return null;
+      }
+
       const holdEvInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
         params.pbxId,
         'warning',
@@ -258,7 +272,9 @@ export function processAndCorrelateParsedLeg(params: {
       );
       return Number(holdEvInfo.lastInsertRowid);
     })();
-    enqueueAlertNotification(holdAlertEventId);
+    if (holdAlertEventId !== null) {
+      enqueueAlertNotification(holdAlertEventId);
+    }
 
     return {
       logicalCallId: null,
@@ -674,7 +690,7 @@ function evaluateAlertsForCall(
         logicalCallId,
         r.severity,
         r.name,
-        `Call #${logicalCallId} subscriber charge ₱${(chargeCentavos / 100).toFixed(2)} exceeded threshold ₱${(r.threshold_value / 100).toFixed(2)}.`
+        `Call #${logicalCallId} subscriber charge ${fmtPhpCentavos(chargeCentavos)} exceeded threshold ${fmtPhpCentavos(r.threshold_value)}.`
       );
       queueAlert(Number(evInfo.lastInsertRowid));
     } else if (r.rule_type === 'long_duration_sec' && durationSec >= r.threshold_value) {

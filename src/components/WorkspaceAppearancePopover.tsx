@@ -302,17 +302,17 @@ export function WorkspaceAppearancePopover({
                 onPointerUp={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
                   sliderDirtyRef.current = false;
-                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false);
+                  void persistTheme({ ...latestThemeRef.current, glassBlurPx: Number(e.currentTarget.value) }, false);
                 }}
                 onKeyUp={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
                   sliderDirtyRef.current = false;
-                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false);
+                  void persistTheme({ ...latestThemeRef.current, glassBlurPx: Number(e.currentTarget.value) }, false);
                 }}
                 onBlur={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
                   sliderDirtyRef.current = false;
-                  void persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false);
+                  void persistTheme({ ...latestThemeRef.current, glassBlurPx: Number(e.currentTarget.value) }, false);
                 }}
                 className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
               />
@@ -348,17 +348,17 @@ export function WorkspaceAppearancePopover({
                 onPointerUp={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
                   sliderDirtyRef.current = false;
-                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);
+                  void persistTheme({ ...latestThemeRef.current, glassTintPct: Number(e.currentTarget.value) }, false);
                 }}
                 onKeyUp={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
                   sliderDirtyRef.current = false;
-                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);
+                  void persistTheme({ ...latestThemeRef.current, glassTintPct: Number(e.currentTarget.value) }, false);
                 }}
                 onBlur={(e) => {
                   if (!canPersistServer || !sliderDirtyRef.current) return;
                   sliderDirtyRef.current = false;
-                  void persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false);
+                  void persistTheme({ ...latestThemeRef.current, glassTintPct: Number(e.currentTarget.value) }, false);
                 }}
                 className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
               />

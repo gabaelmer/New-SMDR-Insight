@@ -554,7 +554,7 @@ export function LoginForm({
             <span>
               Contact your SMDR Insight Super Administrator to reset your credentials under{' '}
               <strong className="font-semibold text-slate-900 dark:text-slate-100">
-                Administration → Users
+                Administration → Users &amp; Access
               </strong>
               .
             </span>

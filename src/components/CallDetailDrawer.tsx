@@ -2,6 +2,7 @@ import { Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { handleTabListKeyDown } from '../lib/tabNav.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 
 interface CallDetailDrawerProps {
@@ -280,18 +281,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
             aria-label="Call record sections"
             onKeyDown={(e) => {
               const order = ['overview', 'timeline', 'accounting', 'raw', 'fields', 'diagnostics', 'lifecycle'] as const;
-              const idx = order.indexOf(tab);
-              let nextIdx = -1;
-              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
-              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
-              else if (e.key === 'Home') nextIdx = 0;
-              else if (e.key === 'End') nextIdx = order.length - 1;
-              if (nextIdx >= 0) {
-                e.preventDefault();
-                setTab(order[nextIdx]);
-                const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                btns[nextIdx]?.focus();
-              }
+              handleTabListKeyDown(e, order, tab, setTab);
             }}
           >
             {(

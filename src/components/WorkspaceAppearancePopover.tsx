@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../lib/api.ts';
 import { saveStoredColorMode } from '../lib/theme.ts';
 import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
+import { useToast } from './ui/ToastRegion.tsx';
 
 interface WorkspaceAppearancePopoverProps {
   uiTheme: UiThemeSettings;
@@ -30,9 +31,9 @@ export function WorkspaceAppearancePopover({
 }: WorkspaceAppearancePopoverProps) {
   const canPersistServer =
     userRole === 'Super Administrator' || userRole === 'System Administrator';
+  const toast = useToast();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -100,13 +101,12 @@ export function WorkspaceAppearancePopover({
     if (!canPersistServer) {
       if (announce) {
         setErrorMsg('');
-        setStatusMsg('Color mode saved to this browser.');
+        toast.success('Color mode saved to this browser.');
       }
       return;
     }
     setSaving(true);
     setErrorMsg('');
-    if (announce) setStatusMsg('');
     try {
       const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>(
         '/api/v1/system/theme',
@@ -132,7 +132,7 @@ export function WorkspaceAppearancePopover({
       sliderDirtyRef.current = false;
       onThemeChange(savedTheme);
       if (announce) {
-        setStatusMsg('Saved to workspace.');
+        toast.success('Saved to workspace.');
       }
     } catch (err) {
       if (!mountedRef.current || seq !== persistSeqRef.current) return;
@@ -155,7 +155,6 @@ export function WorkspaceAppearancePopover({
         ref={triggerRef}
         type="button"
         onClick={() => {
-          setStatusMsg('');
           setErrorMsg('');
           if (open) flushPendingSliderSave();
           setOpen((v) => !v);
@@ -258,12 +257,15 @@ export function WorkspaceAppearancePopover({
                   >
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <span
-                        className="w-3 h-3 rounded-full shrink-0 border border-black/10"
+                        data-swatch={opt.id}
+                        aria-hidden="true"
+                        className="w-6 h-5 rounded-[6px] shrink-0 inline-flex items-center justify-center text-white"
                         style={{ backgroundColor: opt.swatch }}
-                      />
+                      >
+                        {selected && <Check className="w-3 h-3 shrink-0 drop-shadow-xs" />}
+                      </span>
                       <span className="truncate">{opt.label}</span>
                     </span>
-                    {selected && <Check className="w-3 h-3 shrink-0" />}
                   </button>
                 );
               })}
@@ -365,18 +367,11 @@ export function WorkspaceAppearancePopover({
             </div>
           </div>
 
-          <div aria-live="polite" className="empty:hidden space-y-1">
-            {statusMsg && (
-              <div role="status" className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
-                {statusMsg}
-              </div>
-            )}
-            {errorMsg && (
-              <div role="alert" className="text-[11px] text-red-700 dark:text-red-400 font-medium">
-                {errorMsg}
-              </div>
-            )}
-          </div>
+          {errorMsg && (
+            <div role="alert" className="text-[11px] text-red-700 dark:text-red-400 font-medium">
+              {errorMsg}
+            </div>
+          )}
         </div>
       )}
     </div>

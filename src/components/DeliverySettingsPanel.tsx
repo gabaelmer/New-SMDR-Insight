@@ -181,9 +181,6 @@ export function DeliverySettingsPanel({
       if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
       setSummary(deliveriesRes.summary);
       setDeliveries(deliveriesRes.deliveries || []);
-      if (!options?.preserveError) {
-        setErrorMsg('');
-      }
     } catch (err) {
       if (!mountedRef.current || seq !== deliveriesSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Unable to load delivery history.';
@@ -322,15 +319,25 @@ export function DeliverySettingsPanel({
     setNotice('');
     setErrorMsg('');
     try {
-      const res = await apiFetch<{ ok: boolean; result: { sent: number; failed: number } }>(
-        `/api/v1/notifications/deliveries/${id}/retry`,
-        { method: 'POST' }
-      );
+      const res = await apiFetch<{
+        ok: boolean;
+        result: { sent: number; retried?: number; failed: number };
+        delivery?: { status?: string; last_error?: string | null };
+      }>(`/api/v1/notifications/deliveries/${id}/retry`, { method: 'POST' });
       if (!mountedRef.current) return;
       if (res.ok) {
         setNotice(`Delivery #${id} sent successfully.`);
       } else {
-        setErrorMsg(`Delivery #${id} retry queued or failed — check status below.`);
+        const detailErr = res.delivery?.last_error?.trim();
+        const statusLabel =
+          res.delivery?.status === 'retry_pending'
+            ? 'queued for automatic retry'
+            : 'failed';
+        setErrorMsg(
+          detailErr
+            ? `Delivery #${id} ${statusLabel}: ${detailErr}`
+            : `Delivery #${id} ${statusLabel}. Check the delivery status below.`
+        );
       }
       await loadDeliveries({ preserveError: !res.ok });
     } catch (err) {

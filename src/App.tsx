@@ -11,6 +11,8 @@ import {
   type ScreenRectSnapshot,
 } from './components/login/LoginDashboardTransition.tsx';
 import { ConfirmDialog } from './components/ConfirmDialog.tsx';
+import { ToastProvider } from './components/ui/ToastRegion.tsx';
+import { ViewErrorBoundary } from './components/ui/ViewErrorBoundary.tsx';
 import { useDialogFocus } from './hooks/useDialogFocus.ts';
 import { useReducedMotion } from './hooks/useReducedMotion.ts';
 import { apiFetch, setAuthToken, setDefaultTimeZone, setUnauthorizedHandler } from './lib/api.ts';
@@ -620,7 +622,7 @@ export default function App() {
   }
 
   return (
-    <>
+    <ToastProvider>
       {user && activeNav && (
         <motion.div
           initial={
@@ -859,7 +861,8 @@ export default function App() {
                   </button>
                 </div>
               ) : (
-                <Suspense fallback={<ViewLoadingFallback />}>
+                <ViewErrorBoundary viewKey={activeTab}>
+                  <Suspense fallback={<ViewLoadingFallback />}>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   siteFilter={siteFilter}
@@ -886,6 +889,7 @@ export default function App() {
                   darkMode={darkMode}
                   accentHue={uiTheme.accentHue}
                   userRole={user.role}
+                  userDepartmentId={user.departmentId}
                   onNavigateCalls={(preset) => navigateToModule('calls', preset)}
                 />
               )}
@@ -956,7 +960,8 @@ export default function App() {
                   onNavigate={(target) => navigateToModule(target)}
                 />
               )}
-                </Suspense>
+                  </Suspense>
+                </ViewErrorBoundary>
               )}
             </div>
             </div>
@@ -1036,6 +1041,6 @@ export default function App() {
           onComplete={handleTransitionComplete}
         />
       )}
-    </>
+    </ToastProvider>
   );
 }

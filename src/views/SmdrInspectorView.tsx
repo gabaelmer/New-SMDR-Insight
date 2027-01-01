@@ -128,6 +128,7 @@ export function SmdrInspectorView({
   const loadDataSeqRef = useRef<number>(0);
   const streamBoxRef = useRef<HTMLDivElement | null>(null);
   const streamErrorRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
     if (!canManageSmdr && subTab === 'import') {
@@ -184,7 +185,6 @@ export function SmdrInspectorView({
   const streamGenRef = useRef<number>(0);
   const activeStreamFilterRef = useRef<string>(streamPbxFilter);
   activeStreamFilterRef.current = streamPbxFilter;
-  const mountedRef = useRef<boolean>(true);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyRawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -227,16 +227,22 @@ export function SmdrInspectorView({
       }
       if (incremental) {
         if (res.lines.length > 0) {
+          const el = streamBoxRef.current;
+          const shouldStickToBottom = el
+            ? el.scrollHeight - el.scrollTop - el.clientHeight < 64
+            : true;
           setStreamLines((prev) => {
             const seen = new Set(prev.map((l) => l.id));
             const merged = [...prev, ...res.lines.filter((l) => !seen.has(l.id))];
             return merged.slice(-120);
           });
-          requestAnimationFrame(() => {
-            if (streamBoxRef.current) {
-              streamBoxRef.current.scrollTop = streamBoxRef.current.scrollHeight;
-            }
-          });
+          if (shouldStickToBottom) {
+            requestAnimationFrame(() => {
+              if (streamBoxRef.current) {
+                streamBoxRef.current.scrollTop = streamBoxRef.current.scrollHeight;
+              }
+            });
+          }
         }
       } else {
         latestStreamIdRef.current = res.latestId;

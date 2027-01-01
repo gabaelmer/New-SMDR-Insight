@@ -282,11 +282,15 @@ export function classifyPhilippineNumber(input: DialingClassificationInput): Num
   };
 }
 
+export function isTrunkIdentifier(value: string | null | undefined): boolean {
+  return /^(?:CO|[TXC])\d+$/i.test((value ?? '').trim());
+}
+
 function extractOutboundDialedDigits(dialedDigits: string, callingParty: string): string {
   const trimmed = dialedDigits.trim();
   const tokens = trimmed.split(/\s+/).filter(Boolean);
   const caller = callingParty.trim();
-  if (tokens.length >= 2 && caller && tokens[0] === caller && !/^[TXC]/i.test(tokens[0])) {
+  if (tokens.length >= 2 && caller && tokens[0] === caller && !isTrunkIdentifier(tokens[0])) {
     return tokens.slice(1).join('');
   }
   return trimmed;
@@ -320,9 +324,8 @@ export function classifyCallLeg(params: {
   areaCodes: AreaCodeRule[];
   isPrivateTieTrunk?: boolean;
 }): FullCallClassification {
-  const isTrunk = (p: string) => /^[TXC]/i.test(p.trim());
-  const callingIsTrunk = isTrunk(params.callingParty);
-  const calledIsTrunk = isTrunk(params.calledParty);
+  const callingIsTrunk = isTrunkIdentifier(params.callingParty);
+  const calledIsTrunk = isTrunkIdentifier(params.calledParty);
 
   // Outcome from SMDR completion flag + duration
   let outcome: CallOutcome = 'ANSWERED';

@@ -48,10 +48,13 @@ export function getUiThemeSettings(): UiThemeSettings {
 
   const designStyle: UiDesignStyle = 'glass';
   const colorMode = map.get('ui_color_mode')?.value === 'dark' ? 'dark' : 'light';
-  const rawBlur = Number(map.get('ui_glass_blur')?.value);
-  const glassBlurPx = Number.isFinite(rawBlur) ? Math.min(32, Math.max(8, Math.round(rawBlur))) : DEFAULT_UI_THEME.glassBlurPx;
-  const rawTint = Number(map.get('ui_glass_tint')?.value);
-  const glassTintPct = Number.isFinite(rawTint) ? Math.min(92, Math.max(45, Math.round(rawTint))) : DEFAULT_UI_THEME.glassTintPct;
+  const parseClampedSetting = (raw: string | undefined, min: number, max: number, fallback: number): number => {
+    if (typeof raw !== 'string' || !raw.trim()) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+  };
+  const glassBlurPx = parseClampedSetting(map.get('ui_glass_blur')?.value, 8, 32, DEFAULT_UI_THEME.glassBlurPx);
+  const glassTintPct = parseClampedSetting(map.get('ui_glass_tint')?.value, 45, 92, DEFAULT_UI_THEME.glassTintPct);
   const hueVal = map.get('ui_accent_hue')?.value;
   const accentHue: UiAccentHue =
     hueVal === 'indigo'

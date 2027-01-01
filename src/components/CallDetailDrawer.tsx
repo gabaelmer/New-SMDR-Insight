@@ -117,6 +117,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const [data, setData] = useState<{ call: CallRecordRow; legs: CallLegItem[]; charges: ChargeItem[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   const [highlightField, setHighlightField] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [copyFailedId, setCopyFailedId] = useState<number | null>(null);
@@ -159,7 +160,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     return () => {
       cancelled = true;
     };
-  }, [callId, initialTab]);
+  }, [callId, initialTab, retryTick]);
 
   useDialogFocus({
     containerRef: drawerRef,
@@ -316,9 +317,16 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
           {errorMsg ? (
             <div
               role="alert"
-              className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm"
+              className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm flex items-center justify-between gap-3"
             >
-              {errorMsg}
+              <span className="min-w-0 break-words">{errorMsg}</span>
+              <button
+                type="button"
+                onClick={() => setRetryTick((n) => n + 1)}
+                className="glass-btn-secondary px-3 py-1.5 min-h-[36px] sm:min-h-0 rounded-[10px] text-xs font-medium whitespace-nowrap text-slate-900 dark:text-slate-100 shrink-0"
+              >
+                Retry
+              </button>
             </div>
           ) : loading || !data ? (
             <div className="text-sm text-slate-600 dark:text-slate-400">Loading correlated call record...</div>

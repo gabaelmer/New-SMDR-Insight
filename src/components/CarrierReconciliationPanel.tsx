@@ -376,11 +376,13 @@ export function CarrierReconciliationPanel({
       setAppliedSearch('');
       setOffset(0);
       const isSameSelected = selectedBatchId === res.batch.id;
+      const isDefaultQuery =
+        statusFilter === 'all' && appliedSearch === '' && offset === 0;
       setShowImportForm(false);
       await loadBatches(res.batch.id);
       if (!mountedRef.current) return;
       setSelectedBatchId(res.batch.id);
-      if (isSameSelected) {
+      if (isSameSelected && isDefaultQuery) {
         await loadBatchDetail(res.batch.id, 'all', '', 0);
       }
     } catch (err) {
@@ -425,6 +427,9 @@ export function CarrierReconciliationPanel({
       await apiFetch(`/api/v1/accounting/reconciliation/${batchId}`, { method: 'DELETE' });
       if (!mountedRef.current) return;
       setConfirmDeleteId(null);
+      if (selectedBatchId === batchId) {
+        setDetail(null);
+      }
       setNotice('Reconciliation batch deleted. Historical SMDR calls and billing periods were unchanged.');
       await loadBatches(null);
     } catch (err) {
@@ -751,6 +756,7 @@ export function CarrierReconciliationPanel({
                   const raw = e.target.value;
                   const id = raw ? Number(raw) : NaN;
                   setSelectedBatchId(Number.isFinite(id) && id > 0 ? id : null);
+                  setErrorMsg('');
                   setDetail(null);
                   setStatusFilter('all');
                   setSearchInput('');

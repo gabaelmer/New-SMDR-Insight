@@ -95,24 +95,26 @@ select option {
 }
 
 @layer components {
-  /* Atmospheric backdrop giving depth behind translucent glass planes */
+  /* Atmospheric backdrop giving depth behind translucent glass planes (Mitel-inspired porcelain & midnight navy) */
   .glass-canvas {
-    background-color: #ebf2f7;
+    background-color: #f4f7fa;
     background-image:
       radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1) 0px, transparent 62%),
       radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2) 0px, transparent 62%),
       radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3) 0px, transparent 62%),
-      radial-gradient(46vmax 42vmax at -4% 96%, rgba(148, 163, 184, 0.16) 0px, transparent 62%);
+      radial-gradient(46vmax 42vmax at -4% 96%, rgba(21, 50, 95, 0.06) 0px, transparent 62%),
+      linear-gradient(160deg, #ffffff 0%, #f4f7fa 50%, #ebf2f9 100%);
     background-attachment: fixed;
   }
 
   .dark .glass-canvas {
-    background-color: #060b14;
+    background-color: #030a24;
     background-image:
       radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1) 0px, transparent 62%),
       radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2) 0px, transparent 62%),
       radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3) 0px, transparent 62%),
-      radial-gradient(46vmax 42vmax at -4% 96%, rgba(15, 23, 42, 0.45) 0px, transparent 62%);
+      radial-gradient(46vmax 42vmax at -4% 96%, rgba(11, 31, 71, 0.52) 0px, transparent 62%),
+      linear-gradient(160deg, #030a24 0%, #071535 52%, #040d29 100%);
     background-attachment: fixed;
   }
 
@@ -480,9 +482,28 @@ select option {
     background-color: rgba(15, 23, 42, 0.86);
   }
 
+  /* Accent texture patterns imported from MiCAS for palette swatches and subtle primary CTA depth */
+  :root[data-accent="teal"], [data-swatch="teal"] { --accent-pattern: url('/accents/teal.svg'); }
+  :root[data-accent="sky"], [data-swatch="sky"] { --accent-pattern: url('/accents/sky.svg'); }
+  :root[data-accent="purple"], [data-swatch="purple"] { --accent-pattern: url('/accents/purple.svg'); }
+  :root[data-accent="emerald"], [data-swatch="emerald"] { --accent-pattern: url('/accents/emerald.svg'); }
+  :root[data-accent="wood"], [data-swatch="wood"] { --accent-pattern: url('/wood-grain.svg'); }
+  :root[data-accent="burgundy"], [data-swatch="burgundy"] { --accent-pattern: url('/accents/burgundy.svg'); }
+
+  [data-swatch] {
+    background-image: var(--accent-pattern);
+    background-size: auto 100%;
+    background-position: center;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  }
+
   /* Primary glossy glass CTA button honoring selected accent */
   .glass-btn-primary {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--accent-primary) 86%, #ffffff), var(--accent-primary));
+    background-color: var(--accent-primary);
+    background-image:
+      var(--accent-pattern, none),
+      linear-gradient(180deg, color-mix(in srgb, var(--accent-primary) 86%, #ffffff), var(--accent-primary));
+    background-size: auto 100%, 100% 100%;
     border: 1px solid color-mix(in srgb, var(--accent-primary) 82%, #000000);
     border-radius: 11px;
     color: #ffffff;
@@ -539,6 +560,39 @@ select option {
     border: 1px solid var(--accent-soft-border);
     box-shadow: inset 0 1px 0 var(--glass-hi);
     animation: ui-notice-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  /* Glass floating toast region for non-blocking action feedback */
+  .ui-toast-region {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: min(22rem, calc(100vw - 2rem));
+    pointer-events: none;
+  }
+
+  .ui-toast-item {
+    pointer-events: auto;
+    background-color: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(18px) saturate(165%);
+    -webkit-backdrop-filter: blur(18px) saturate(165%);
+    border: 1px solid var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      0 12px 32px rgba(15, 23, 42, 0.16);
+    animation: ui-card-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .dark .ui-toast-item {
+    background-color: rgba(15, 23, 42, 0.88);
+    border-color: var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      0 16px 38px rgba(0, 0, 0, 0.55);
   }
 
   /* Sunken progress & bar tracks */

@@ -195,7 +195,9 @@ test.describe('Finance, Call Accounting & Delivery Workflows', () => {
     await page.locator('#recon-batch-name').fill(batchName);
     await page.getByRole('button', { name: 'Run Reconciliation' }).click();
 
-    await expect(page.getByRole('status')).toContainText(`Reconciled "${batchName}"`);
+    await expect(
+      page.getByRole('status').filter({ hasText: `Reconciled "${batchName}"` })
+    ).toBeVisible();
     await expect(page.getByText('Invoice Total')).toBeVisible();
     await expect(page.getByText('SMDR Base Cost')).toBeVisible();
     await expect(page.getByText('Net Variance (Invoice − SMDR)')).toBeVisible();
@@ -211,6 +213,8 @@ test.describe('Finance, Call Accounting & Delivery Workflows', () => {
 
     await page.getByRole('button', { name: 'Delete reconciliation batch' }).click();
     await page.getByRole('button', { name: 'Confirm Delete' }).click();
-    await expect(page.getByRole('status')).toContainText('Reconciliation batch deleted');
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Reconciliation batch deleted' })
+    ).toBeVisible();
   });
 });

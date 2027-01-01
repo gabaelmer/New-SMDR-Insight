@@ -191,6 +191,11 @@ export function verifyToken(token: string): SessionUser | null {
     if (
       !parsed ||
       typeof parsed.sub !== 'number' ||
+      !Number.isSafeInteger(parsed.sub) ||
+      parsed.sub <= 0 ||
+      typeof parsed.tv !== 'number' ||
+      !Number.isSafeInteger(parsed.tv) ||
+      parsed.tv < 1 ||
       typeof parsed.exp !== 'number' ||
       !Number.isFinite(parsed.exp) ||
       parsed.exp < Date.now()

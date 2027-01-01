@@ -343,9 +343,16 @@ export function CallRecordsView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      loadSeqRef.current += 1;
       if (copyNoticeTimerRef.current) clearTimeout(copyNoticeTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (calls.length === 0 && exportOpen) {
+      setExportOpen(false);
+    }
+  }, [calls.length, exportOpen]);
 
   async function loadCalls(targetPage = page) {
     const seq = ++loadSeqRef.current;
@@ -400,7 +407,7 @@ export function CallRecordsView({
         directionCounts?: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number };
         directionSummary?: CallDirectionSummary;
       }>(`/api/v1/calls?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setCalls(res.items);
       setTotal(res.total);
       setPage(res.page);
@@ -419,10 +426,10 @@ export function CallRecordsView({
       }
       setSummaryLoaded(true);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (mountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
       }
     }
@@ -467,7 +474,7 @@ export function CallRecordsView({
         total: number;
         page: number;
       }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setUnknownSummary(res.summary);
       setUnknownRegistrySummary(
         res.registrySummary ?? {
@@ -482,10 +489,10 @@ export function CallRecordsView({
       setUnknownTotal(res.total);
       setUnknownPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown extension exceptions');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }
 
@@ -543,16 +550,16 @@ export function CallRecordsView({
         total: number;
         page: number;
       }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setUnknownTrunksSummary(res.summary);
       setUnknownTrunks(res.items ?? []);
       setUnknownTrunksTotal(res.total ?? 0);
       setUnknownTrunksPage(res.page ?? 1);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown trunks');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }
 
@@ -586,16 +593,16 @@ export function CallRecordsView({
         total: number;
         page: number;
       }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setUnknownAccountCodesSummary(res.summary);
       setUnknownAccountCodes(res.items ?? []);
       setUnknownAccountCodesTotal(res.total ?? 0);
       setUnknownAccountCodesPage(res.page ?? 1);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown account codes');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }
 
@@ -684,7 +691,7 @@ export function CallRecordsView({
         total: number;
         page: number;
       }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setZeroPeriod({ start: res.periodStart, end: res.periodEnd });
       setZeroSummary(res.summary);
       setZeroSiteGaps(res.siteGaps ?? []);
@@ -692,10 +699,10 @@ export function CallRecordsView({
       setZeroTotal(res.total);
       setZeroPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load zero usage inventory');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }
 
@@ -1127,7 +1134,7 @@ export function CallRecordsView({
         </div>
       )}
 
-      {viewMode === 'calls' && exportOpen && (
+      {viewMode === 'calls' && exportOpen && calls.length > 0 && (
         <div className="glass-panel p-3.5 flex flex-wrap items-center justify-between gap-3 ui-notice-enter">
           <div className="text-xs text-slate-700 dark:text-slate-300">
             Export {calls.length} visible row(s) on page {page}, or all {total.toLocaleString()} filtered calls:

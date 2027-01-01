@@ -965,12 +965,16 @@ export async function processDueReportSchedules(options?: {
       } else {
         const anchor = normalizeSqlTimestampToDate(schedule.last_run_at || schedule.created_at, now);
         dueUtc = computeNextRunAfter(parsedFreq, tz, anchor, false);
-        db.prepare('UPDATE report_schedules SET next_run_at = ? WHERE id = ?').run(dueUtc.toISOString(), schedule.id);
+        const dueIso = dueUtc.toISOString();
+        db.prepare('UPDATE report_schedules SET next_run_at = ? WHERE id = ?').run(dueIso, schedule.id);
+        schedule.next_run_at = dueIso;
       }
     } else {
       const anchor = normalizeSqlTimestampToDate(schedule.last_run_at || schedule.created_at, now);
       dueUtc = computeNextRunAfter(parsedFreq, tz, anchor, false);
-      db.prepare('UPDATE report_schedules SET next_run_at = ? WHERE id = ?').run(dueUtc.toISOString(), schedule.id);
+      const dueIso = dueUtc.toISOString();
+      db.prepare('UPDATE report_schedules SET next_run_at = ? WHERE id = ?').run(dueIso, schedule.id);
+      schedule.next_run_at = dueIso;
     }
 
     if (dueUtc.getTime() > now.getTime()) {
@@ -1022,6 +1026,7 @@ export async function processDueReportSchedules(options?: {
         if (adv.changes > 0 && candidate.getTime() <= now.getTime()) {
           activeDueUtc = candidate;
           activeDueIso = reconciledNextIso;
+          schedule.next_run_at = reconciledNextIso;
           idempotencyKey = computeDueWindow(parsedFreq, tz, activeDueUtc).idempotencyKey;
           insertClaim = claimStmt.run(schedule.id, idempotencyKey, activeDueIso, nowIso);
         }
@@ -1076,6 +1081,9 @@ export async function runReportScheduleNow(
   rowCount?: number;
   message: string;
 }> {
+  if (isDatabaseRestoreInProgress()) {
+    throw new Error('Database restore in progress. Retry manual report run once restore completes.');
+  }
   ensureReportSchedulerSchema();
   const schedule = db
     .prepare('SELECT * FROM report_schedules WHERE id = ?')

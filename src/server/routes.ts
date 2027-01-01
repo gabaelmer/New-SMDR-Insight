@@ -4035,6 +4035,10 @@ apiRouter.get(
 });
 
 apiRouter.post('/smdr/replay', requireAuth, requireRole('System Administrator'), (req, res) => {
+  if (isDatabaseRestoreInProgress()) {
+    res.status(503).json({ error: 'Database restore in progress. Retry pending SMDR replay once restore completes.' });
+    return;
+  }
   const schema = z.object({ pbxId: z.number().int().positive('PBX controller ID must be a positive integer.').optional() });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -4053,6 +4057,10 @@ apiRouter.post('/smdr/replay', requireAuth, requireRole('System Administrator'),
 });
 
 apiRouter.post('/smdr/locked-held/:id/reprocess', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {
+  if (isDatabaseRestoreInProgress()) {
+    res.status(503).json({ error: 'Database restore in progress. Retry reprocessing once restore completes.' });
+    return;
+  }
   const id = parsePositiveInt(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Invalid raw SMDR record ID.' });
@@ -5546,6 +5554,515 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
     `Set ${callType} markup to ${newMarkupPct}% (${patternsUpdated} rule(s) updated, ${rerated} open-period call(s) re-rated).`
   );
   res.json({ ok: true, callType, newMarkupPct, patternsUpdated, rerated });
+});
+
+// Call Volume Trends: hourly & per-extension aggregations with billable vs non-billable splits
+apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
+  type PeriodRow = {
+    id: number;
+    period_code: string;
+    start_date: string;
+    end_date: string;
+    status: string;
+    locked_at: string | null;
+    locked_by: string | null;
+  };
+  let periodRow: PeriodRow | undefined;
+
+  if (req.query.periodId !== undefined && req.query.periodId !== '') {
+    const periodId = parsePositiveInt(req.query.periodId);
+    if (!periodId) {
+      res.status(400).json({ error: 'Invalid periodId query parameter.' });
+      return;
+    }
+    periodRow = db.prepare('SELECT * FROM billing_periods WHERE id = ?').get(periodId) as PeriodRow | undefined;
+    if (!periodRow) {
+      res.status(404).json({ error: 'Billing period not found.' });
+      return;
+    }
+  } else {
+    periodRow = db
+      .prepare(
+        "SELECT * FROM billing_periods ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, period_code DESC LIMIT 1"
+      )
+      .get() as PeriodRow | undefined;
+  }
+
+  for (const key of ['departmentId', 'extension', 'metric'] as const) {
+    if (req.query[key] !== undefined && typeof req.query[key] !== 'string') {
+      res.status(400).json({ error: 'Supply a single department, extension, and metric.' });
+      return;
+    }
+  }
+
+  const rawMetric =
+    typeof req.query.metric === 'string' && req.query.metric.trim() !== ''
+      ? req.query.metric.trim().toLowerCase()
+      : 'calls';
+  if (rawMetric !== 'calls' && rawMetric !== 'minutes' && rawMetric !== 'charge') {
+    res.status(400).json({ error: 'Invalid metric query parameter (expected calls, minutes, or charge).' });
+    return;
+  }
+  const activeMetric: 'calls' | 'minutes' | 'charge' = rawMetric;
+
+  const rawExt = typeof req.query.extension === 'string' ? req.query.extension.trim() : '';
+  if (rawExt.length > 64) {
+    res.status(400).json({ error: 'Invalid extension query parameter.' });
+    return;
+  }
+  const activeExtension = rawExt !== '' ? rawExt : null;
+
+  const deptScope = getDepartmentScope(req.user);
+  let activeDeptId: number | 'unassigned' | null = null;
+  const rawDeptParam = typeof req.query.departmentId === 'string' ? req.query.departmentId.trim() : '';
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (deptScope.scoped) {
+    if (!deptScope.departmentId) {
+      where.push('1 = 0');
+    } else {
+      if (rawDeptParam !== '' && rawDeptParam !== String(deptScope.departmentId)) {
+        res.status(403).json({ error: 'Access denied for the requested department.' });
+        return;
+      }
+      activeDeptId = deptScope.departmentId;
+      where.push('lc.department_id = ?');
+      params.push(deptScope.departmentId);
+    }
+  } else if (rawDeptParam !== '') {
+    if (rawDeptParam === 'unassigned') {
+      activeDeptId = 'unassigned';
+      where.push('lc.department_id IS NULL');
+    } else {
+      const parsedDeptId = parsePositiveInt(rawDeptParam);
+      if (!parsedDeptId) {
+        res.status(400).json({ error: 'Invalid departmentId query parameter.' });
+        return;
+      }
+      activeDeptId = parsedDeptId;
+      where.push('lc.department_id = ?');
+      params.push(parsedDeptId);
+    }
+  }
+
+  if (!periodRow) {
+    res.json({
+      period: null,
+      filters: { departmentId: activeDeptId, extension: activeExtension, metric: activeMetric },
+      summary: {
+        totalCalls: 0,
+        billableCalls: 0,
+        answeredCalls: 0,
+        unansweredCalls: 0,
+        totalDurationSec: 0,
+        billableDurationSec: 0,
+        nonBillableDurationSec: 0,
+        baseCostCentavos: 0,
+        subscriberChargeCentavos: 0,
+        billableChargeCentavos: 0,
+        nonBillableChargeCentavos: 0,
+        activeExtensions: 0,
+        peakHour: null,
+        peakHourCalls: 0,
+        peakHourValue: 0,
+        busiestExtension: null,
+        busiestExtensionCalls: 0,
+        busiestExtensionValue: 0,
+      },
+      topSeries: [],
+      hourly: [],
+      extensions: [],
+    });
+    return;
+  }
+
+  where.unshift(
+    '(lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) >= ? AND COALESCE(lc.local_business_date, substr(lc.started_at, 1, 10)) <= ?))'
+  );
+  params.unshift(periodRow.id, periodRow.start_date, periodRow.end_date);
+
+  const pbxTzRows = db
+    .prepare(
+      `SELECT p.id,
+              COALESCE(NULLIF(TRIM(p.timezone), ''), NULLIF(TRIM(s.timezone), ''), NULLIF(TRIM(e.timezone), ''), 'Asia/Manila') as effective_timezone
+       FROM pbx_systems p
+       LEFT JOIN sites s ON s.id = p.site_id
+       LEFT JOIN enterprises e ON e.id = s.enterprise_id`
+    )
+    .all() as Array<{ id: number; effective_timezone: string }>;
+  const tzByPbx = new Map<number, string>();
+  for (const row of pbxTzRows) {
+    tzByPbx.set(row.id, isValidIanaTimeZone(row.effective_timezone) ? row.effective_timezone : 'Asia/Manila');
+  }
+
+  const periodIsOpen = periodRow.status === 'open';
+  const callRows = db
+    .prepare(
+      `SELECT lc.id,
+              lc.pbx_id,
+              lc.started_at,
+              COALESCE(NULLIF(TRIM(lc.extension_number), ''), 'Unassigned') as extension,
+              lc.employee_id,
+              lc.department_id,
+              emp.full_name as employee_name,
+              ext.label as ext_label,
+              dep.name as department_name,
+              lc.billing_status,
+              lc.outcome,
+              lc.total_duration_sec,
+              lc.billable_duration_sec,
+              lc.base_cost_centavos,
+              lc.subscriber_charge_centavos
+       FROM logical_calls lc
+       LEFT JOIN extensions ext ON ext.pbx_id = lc.pbx_id AND ext.extension_number = lc.extension_number
+       LEFT JOIN employees emp ON emp.id = lc.employee_id
+       LEFT JOIN departments dep ON dep.id = lc.department_id
+       WHERE ${where.join(' AND ')}`
+    )
+    .all(...params) as Array<{
+    id: number;
+    pbx_id: number;
+    started_at: string;
+    extension: string;
+    employee_id: number | null;
+    department_id: number | null;
+    employee_name: string | null;
+    ext_label: string | null;
+    department_name: string | null;
+    billing_status: string;
+    outcome: string;
+    total_duration_sec: number;
+    billable_duration_sec: number;
+    base_cost_centavos: number;
+    subscriber_charge_centavos: number;
+  }>;
+
+  type ExtAgg = {
+    extension: string;
+    empIds: Set<number>;
+    pbxIds: Set<number>;
+    deptIds: Set<number>;
+    singleLabel: string | null;
+    singleDept: string;
+    totalCalls: number;
+    billableCalls: number;
+    answeredCalls: number;
+    unansweredCalls: number;
+    totalDurationSec: number;
+    billableDurationSec: number;
+    nonBillableDurationSec: number;
+    baseCostCentavos: number;
+    subscriberChargeCentavos: number;
+    hourMetric: number[];
+  };
+
+  const extMap = new Map<string, ExtAgg>();
+  const callHours: Array<{ row: (typeof callRows)[number]; hour: number }> = [];
+
+  for (const row of callRows) {
+    const tz = tzByPbx.get(row.pbx_id) ?? 'Asia/Manila';
+    const { hour } = utcIsoToLocalDateHour(row.started_at, tz);
+    const safeHour = hour >= 0 && hour <= 23 ? hour : 0;
+    callHours.push({ row, hour: safeHour });
+
+    const isBillable = row.billing_status === 'RATED';
+    const isAnswered = row.outcome === 'ANSWERED';
+    const billedSec = isBillable ? row.billable_duration_sec : 0;
+    const nonBilledSec = Math.max(0, row.total_duration_sec - billedSec);
+    const metricAdd =
+      activeMetric === 'minutes'
+        ? row.total_duration_sec
+        : activeMetric === 'charge'
+          ? row.subscriber_charge_centavos
+          : 1;
+
+    let agg = extMap.get(row.extension);
+    if (!agg) {
+      agg = {
+        extension: row.extension,
+        empIds: new Set(),
+        pbxIds: new Set(),
+        deptIds: new Set(),
+        singleLabel: null,
+        singleDept: 'Unassigned',
+        totalCalls: 0,
+        billableCalls: 0,
+        answeredCalls: 0,
+        unansweredCalls: 0,
+        totalDurationSec: 0,
+        billableDurationSec: 0,
+        nonBillableDurationSec: 0,
+        baseCostCentavos: 0,
+        subscriberChargeCentavos: 0,
+        hourMetric: new Array<number>(24).fill(0),
+      };
+      extMap.set(row.extension, agg);
+    }
+    agg.empIds.add(row.employee_id ?? -1);
+    agg.pbxIds.add(row.pbx_id);
+    agg.deptIds.add(row.department_id ?? -1);
+    const candidateLabel = (row.employee_name ?? (periodIsOpen ? row.ext_label : null) ?? '').trim();
+    if (candidateLabel && !agg.singleLabel) agg.singleLabel = candidateLabel;
+    if (row.department_name) agg.singleDept = row.department_name;
+    agg.totalCalls += 1;
+    if (isBillable) agg.billableCalls += 1;
+    if (isAnswered) agg.answeredCalls += 1;
+    else agg.unansweredCalls += 1;
+    agg.totalDurationSec += row.total_duration_sec;
+    agg.billableDurationSec += billedSec;
+    agg.nonBillableDurationSec += nonBilledSec;
+    agg.baseCostCentavos += row.base_cost_centavos;
+    agg.subscriberChargeCentavos += row.subscriber_charge_centavos;
+    agg.hourMetric[safeHour] += metricAdd;
+  }
+
+  const extensions = Array.from(extMap.values())
+    .map((agg) => {
+      let peakHour: number | null = null;
+      let peakVal = 0;
+      for (let h = 0; h < 24; h++) {
+        if (agg.hourMetric[h] > peakVal) {
+          peakVal = agg.hourMetric[h];
+          peakHour = h;
+        }
+      }
+      const label =
+        agg.empIds.size > 1
+          ? 'Multiple owners'
+          : agg.pbxIds.size > 1 && agg.empIds.size === 1 && agg.empIds.has(-1)
+            ? 'Multiple controllers'
+            : agg.singleLabel;
+      const departmentName = agg.deptIds.size > 1 ? 'Multiple departments' : agg.singleDept;
+      return {
+        extension: agg.extension,
+        label,
+        departmentName,
+        totalCalls: agg.totalCalls,
+        billableCalls: agg.billableCalls,
+        answeredCalls: agg.answeredCalls,
+        unansweredCalls: agg.unansweredCalls,
+        totalDurationSec: agg.totalDurationSec,
+        billableDurationSec: agg.billableDurationSec,
+        nonBillableDurationSec: agg.nonBillableDurationSec,
+        durationMinutes: agg.totalDurationSec / 60,
+        baseCostCentavos: agg.baseCostCentavos,
+        subscriberChargeCentavos: agg.subscriberChargeCentavos,
+        subscriberChargePhp: Math.round(agg.subscriberChargeCentavos) / 100,
+        peakHour,
+      };
+    })
+    .sort((a, b) => {
+      if (activeMetric === 'minutes') {
+        return (
+          b.totalDurationSec - a.totalDurationSec ||
+          b.totalCalls - a.totalCalls ||
+          b.subscriberChargeCentavos - a.subscriberChargeCentavos ||
+          a.extension.localeCompare(b.extension)
+        );
+      }
+      if (activeMetric === 'charge') {
+        return (
+          b.subscriberChargeCentavos - a.subscriberChargeCentavos ||
+          b.totalDurationSec - a.totalDurationSec ||
+          b.totalCalls - a.totalCalls ||
+          a.extension.localeCompare(b.extension)
+        );
+      }
+      return (
+        b.totalCalls - a.totalCalls ||
+        b.subscriberChargeCentavos - a.subscriberChargeCentavos ||
+        a.extension.localeCompare(b.extension)
+      );
+    });
+
+  const seriesSource =
+    activeExtension !== null ? extensions.filter((e) => e.extension === activeExtension) : extensions.slice(0, 5);
+  const extKeyMap = new Map<string, string>();
+  const topSeries = seriesSource.map((item, idx) => {
+    const key = `ext_${idx}`;
+    extKeyMap.set(item.extension, key);
+    return {
+      key,
+      extension: item.extension,
+      label: item.label,
+      totalCalls: item.totalCalls,
+      totalDurationSec: item.totalDurationSec,
+      subscriberChargeCentavos: item.subscriberChargeCentavos,
+    };
+  });
+
+  const hasOtherSeries = activeExtension === null && extensions.length > 5;
+  if (hasOtherSeries) {
+    const otherSlice = extensions.slice(5);
+    const otherCalls = otherSlice.reduce((sum, e) => sum + e.totalCalls, 0);
+    if (otherCalls > 0) {
+      topSeries.push({
+        key: 'ext_other',
+        extension: 'Other',
+        label: `${otherSlice.length} other extension(s)`,
+        totalCalls: otherCalls,
+        totalDurationSec: otherSlice.reduce((sum, e) => sum + e.totalDurationSec, 0),
+        subscriberChargeCentavos: otherSlice.reduce((sum, e) => sum + e.subscriberChargeCentavos, 0),
+      });
+    }
+  }
+
+  const hourly: Array<Record<string, number | string>> = Array.from({ length: 24 }, (_, hour) => {
+    const bucket: Record<string, number | string> = {
+      hour,
+      label: `${String(hour).padStart(2, '0')}:00`,
+      totalCalls: 0,
+      billableCalls: 0,
+      nonBillableCalls: 0,
+      answeredCalls: 0,
+      unansweredCalls: 0,
+      totalDurationSec: 0,
+      durationMinutes: 0,
+      billableDurationSec: 0,
+      nonBillableDurationSec: 0,
+      billableDurationMinutes: 0,
+      nonBillableDurationMinutes: 0,
+      baseCostCentavos: 0,
+      subscriberChargeCentavos: 0,
+      subscriberChargePhp: 0,
+      billableChargeCentavos: 0,
+      nonBillableChargeCentavos: 0,
+      billableChargePhp: 0,
+      nonBillableChargePhp: 0,
+    };
+    for (const s of topSeries) {
+      bucket[s.key] = 0;
+      bucket[`${s.key}_min`] = 0;
+      bucket[`${s.key}_php`] = 0;
+    }
+    return bucket;
+  });
+
+  const rawExtByHour = Array.from(
+    { length: 24 },
+    () => new Map<string, { calls: number; durationSec: number; chargeCentavos: number }>()
+  );
+
+  for (const { row, hour } of callHours) {
+    if (activeExtension !== null && row.extension !== activeExtension) continue;
+    const isBillable = row.billing_status === 'RATED';
+    const billedSec = isBillable ? row.billable_duration_sec : 0;
+    const nonBilledSec = Math.max(0, row.total_duration_sec - billedSec);
+    const b = hourly[hour];
+    b.totalCalls = Number(b.totalCalls) + 1;
+    if (isBillable) b.billableCalls = Number(b.billableCalls) + 1;
+    else b.nonBillableCalls = Number(b.nonBillableCalls) + 1;
+    if (row.outcome === 'ANSWERED') b.answeredCalls = Number(b.answeredCalls) + 1;
+    else b.unansweredCalls = Number(b.unansweredCalls) + 1;
+    b.totalDurationSec = Number(b.totalDurationSec) + row.total_duration_sec;
+    b.billableDurationSec = Number(b.billableDurationSec) + billedSec;
+    b.nonBillableDurationSec = Number(b.nonBillableDurationSec) + nonBilledSec;
+    b.baseCostCentavos = Number(b.baseCostCentavos) + row.base_cost_centavos;
+    b.subscriberChargeCentavos = Number(b.subscriberChargeCentavos) + row.subscriber_charge_centavos;
+    if (isBillable) b.billableChargeCentavos = Number(b.billableChargeCentavos) + row.subscriber_charge_centavos;
+    else b.nonBillableChargeCentavos = Number(b.nonBillableChargeCentavos) + row.subscriber_charge_centavos;
+
+    const key = extKeyMap.get(row.extension) ?? (hasOtherSeries ? 'ext_other' : null);
+    if (key) {
+      const m = rawExtByHour[hour];
+      const cur = m.get(key) ?? { calls: 0, durationSec: 0, chargeCentavos: 0 };
+      cur.calls += 1;
+      cur.durationSec += row.total_duration_sec;
+      cur.chargeCentavos += row.subscriber_charge_centavos;
+      m.set(key, cur);
+    }
+  }
+
+  let totalCalls = 0;
+  let billableCalls = 0;
+  let answeredCalls = 0;
+  let unansweredCalls = 0;
+  let totalDurationSec = 0;
+  let billableDurationSec = 0;
+  let nonBillableDurationSec = 0;
+  let baseCostCentavos = 0;
+  let subscriberChargeCentavos = 0;
+  let billableChargeCentavos = 0;
+  let nonBillableChargeCentavos = 0;
+  let peakHour: number | null = null;
+  let peakHourCalls = 0;
+  let peakHourValue = 0;
+
+  for (let hour = 0; hour < 24; hour++) {
+    const b = hourly[hour];
+    b.durationMinutes = Number(b.totalDurationSec) / 60;
+    b.billableDurationMinutes = Number(b.billableDurationSec) / 60;
+    b.nonBillableDurationMinutes = Number(b.nonBillableDurationSec) / 60;
+    b.subscriberChargePhp = Math.round(Number(b.subscriberChargeCentavos)) / 100;
+    b.billableChargePhp = Math.round(Number(b.billableChargeCentavos)) / 100;
+    b.nonBillableChargePhp = Math.round(Number(b.nonBillableChargeCentavos)) / 100;
+    for (const [key, tot] of rawExtByHour[hour]) {
+      b[key] = tot.calls;
+      b[`${key}_min`] = tot.durationSec / 60;
+      b[`${key}_php`] = Math.round(tot.chargeCentavos) / 100;
+    }
+
+    const calls = Number(b.totalCalls);
+    const dur = Number(b.totalDurationSec);
+    const charge = Number(b.subscriberChargeCentavos);
+    totalCalls += calls;
+    billableCalls += Number(b.billableCalls);
+    answeredCalls += Number(b.answeredCalls);
+    unansweredCalls += Number(b.unansweredCalls);
+    totalDurationSec += dur;
+    billableDurationSec += Number(b.billableDurationSec);
+    nonBillableDurationSec += Number(b.nonBillableDurationSec);
+    baseCostCentavos += Number(b.baseCostCentavos);
+    subscriberChargeCentavos += charge;
+    billableChargeCentavos += Number(b.billableChargeCentavos);
+    nonBillableChargeCentavos += Number(b.nonBillableChargeCentavos);
+
+    const candidate = activeMetric === 'minutes' ? dur : activeMetric === 'charge' ? charge : calls;
+    if (candidate > 0 && candidate > peakHourValue) {
+      peakHourValue = candidate;
+      peakHourCalls = calls;
+      peakHour = hour;
+    }
+  }
+
+  const busiest =
+    activeExtension !== null ? extensions.find((e) => e.extension === activeExtension) ?? null : extensions[0] ?? null;
+  const busiestValue = !busiest
+    ? 0
+    : activeMetric === 'minutes'
+      ? busiest.totalDurationSec
+      : activeMetric === 'charge'
+        ? busiest.subscriberChargeCentavos
+        : busiest.totalCalls;
+
+  res.json({
+    period: periodRow,
+    filters: { departmentId: activeDeptId, extension: activeExtension, metric: activeMetric },
+    summary: {
+      totalCalls,
+      billableCalls,
+      answeredCalls,
+      unansweredCalls,
+      totalDurationSec,
+      billableDurationSec,
+      nonBillableDurationSec,
+      baseCostCentavos,
+      subscriberChargeCentavos,
+      billableChargeCentavos,
+      nonBillableChargeCentavos,
+      activeExtensions: extensions.length,
+      peakHour,
+      peakHourCalls,
+      peakHourValue: peakHour === null ? 0 : peakHourValue,
+      busiestExtension: busiest?.extension ?? null,
+      busiestExtensionCalls: busiest?.totalCalls ?? 0,
+      busiestExtensionValue: busiestValue,
+    },
+    topSeries,
+    hourly,
+    extensions,
+  });
 });
 
 // Carrier Invoice Import & Variance Reconciliation
@@ -9299,6 +9816,10 @@ apiRouter.post(
   requireAuth,
   requireRole('System Administrator', 'Billing Administrator'),
   asyncHandler(async (req, res) => {
+    if (isDatabaseRestoreInProgress()) {
+      res.status(503).json({ error: 'Database restore in progress. Retry this delivery once restore completes.' });
+      return;
+    }
     const id = parsePositiveInt(req.params.id);
     if (!id) {
       res.status(400).json({ error: 'Invalid delivery ID.' });

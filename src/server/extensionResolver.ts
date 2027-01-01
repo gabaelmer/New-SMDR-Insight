@@ -1,5 +1,6 @@
 import { db } from './db.ts';
 import { deriveCallLocalBusinessDate, getLockedPeriodForDate } from './periodLocks.ts';
+import { isTrunkIdentifier } from './smdr/classifier.ts';
 import { getControllerTimeZone, isValidCalendarIsoDate, utcIsoToLocalDate } from './smdr/timezone.ts';
 
 export { isValidCalendarIsoDate };
@@ -43,7 +44,7 @@ const SYSTEM_TOKENS = new Set(['SYSTEM', 'UNKNOWN', 'EVENT', 'NONE', '-', '—']
 
 /**
  * Determines whether a party token represents an internal PBX extension rather
- * than a trunk identifier (T001, X010, C1), system label, or external PSTN/mobile number.
+ * than a trunk identifier (T001, X010, CO12, C1), system label, or external PSTN/mobile number.
  */
 export function isInternalExtensionToken(
   rawValue: string | null | undefined,
@@ -54,7 +55,7 @@ export function isInternalExtensionToken(
   if (!val) return false;
   const upper = val.toUpperCase();
   if (SYSTEM_TOKENS.has(upper)) return false;
-  if (/^[TXC]\d+$/i.test(val)) return false;
+  if (isTrunkIdentifier(val)) return false;
   if (val.includes('@') || /^sip:/i.test(val)) return false;
   if (knownExtensionSet?.has(val)) return true;
   if (/^\+/.test(val) || /^00\d+/.test(val)) return false;
@@ -93,7 +94,7 @@ export function resolveExtensionOwner(
   callDateIso: string
 ): ExtensionOwnerMatch | null {
   const extNum = (extensionNumber ?? '').trim();
-  if (!extNum || /^[TXC]\d+$/i.test(extNum) || SYSTEM_TOKENS.has(extNum.toUpperCase())) {
+  if (!extNum || isTrunkIdentifier(extNum) || SYSTEM_TOKENS.has(extNum.toUpperCase())) {
     return null;
   }
   const trimmedDate = callDateIso.trim();

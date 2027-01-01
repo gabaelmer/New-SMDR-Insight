@@ -577,7 +577,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         .then((res) => {
           if (!cancelled) setTestResult(res);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) setTestResult(null);
+        });
     }, 150);
     return () => {
       cancelled = true;

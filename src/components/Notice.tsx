@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
+import { useToastContext } from './ui/ToastRegion.tsx';
 
 export interface NoticeProps {
   variant: 'success' | 'error' | 'info';
@@ -9,8 +10,30 @@ export interface NoticeProps {
 }
 
 export function Notice({ variant, onDismiss, className = '', children }: NoticeProps) {
-  if (!children) return null;
+  const toast = useToastContext();
   const isError = variant === 'error';
+  const textChild = typeof children === 'string' ? children.trim() : '';
+  const shouldToast = Boolean(toast && variant === 'success' && onDismiss && textChild);
+  const onDismissRef = useRef(onDismiss);
+  const lastToastedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => {
+    if (!shouldToast || !toast) {
+      lastToastedRef.current = null;
+      return;
+    }
+    if (lastToastedRef.current === textChild) return;
+    lastToastedRef.current = textChild;
+    toast.success(textChild);
+    onDismissRef.current?.();
+  }, [shouldToast, toast, textChild]);
+
+  if (!children || shouldToast) return null;
+
   return (
     <div
       role={isError ? 'alert' : 'status'}
@@ -26,7 +49,7 @@ export function Notice({ variant, onDismiss, className = '', children }: NoticeP
           type="button"
           onClick={onDismiss}
           aria-label={isError ? 'Dismiss error' : 'Dismiss message'}
-          className={`p-1 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md shrink-0 ${
+          className={`p-1 min-w-[36px] min-h-[36px] sm:min-w-[28px] sm:min-h-[28px] inline-flex items-center justify-center rounded-md shrink-0 ${
             isError
               ? 'text-red-800 hover:text-red-950 dark:text-red-200 dark:hover:text-white'
               : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'

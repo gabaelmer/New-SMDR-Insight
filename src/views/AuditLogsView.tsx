@@ -69,6 +69,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      loadSeqRef.current += 1;
     };
   }, []);
 
@@ -119,6 +120,8 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   }
 
   const invalidDateRange = Boolean(startDate && endDate && startDate > endDate);
+  const invalidDateRangeRef = useRef(invalidDateRange);
+  invalidDateRangeRef.current = invalidDateRange;
 
   useEffect(() => {
     if (invalidDateRange) {
@@ -139,7 +142,9 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       const stamp = getLocalIsoDate();
       await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
       if (!mountedRef.current) return;
-      await loadAuditLogs(page);
+      if (!invalidDateRangeRef.current) {
+        await loadAuditLogs(page);
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to export audit logs');
@@ -471,6 +476,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           tabIndex={0}
           role="region"
           aria-label="Security and configuration audit log table"
+          aria-busy={loading}
         >
           <table className="w-full text-xs">
             <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">

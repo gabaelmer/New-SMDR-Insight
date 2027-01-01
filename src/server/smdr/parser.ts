@@ -1,3 +1,4 @@
+import { isTrunkIdentifier } from './classifier.ts';
 import { AUTO_DETECT_PROFILE_CODE, SMDR_PROFILES, type SmdrProfileDefinition } from './profiles.ts';
 import { getZonedParts, zonedWallClockToUtcDate } from './timezone.ts';
 
@@ -460,11 +461,10 @@ export function parseSmdrRecord(
   }
 
   // Determine trunk identifier from called, calling, or transfer third party (e.g. T001, X002, CO12)
-  const isTrunkToken = (v: string) => /^(?:CO|[TXC])\d+$/i.test(v);
   let trunkNumber: string | null = null;
-  if (isTrunkToken(fieldMap.called_party ?? '')) trunkNumber = fieldMap.called_party;
-  else if (isTrunkToken(fieldMap.calling_party ?? '')) trunkNumber = fieldMap.calling_party;
-  else if (isTrunkToken(fieldMap.third_party ?? '')) trunkNumber = fieldMap.third_party;
+  if (isTrunkIdentifier(fieldMap.called_party)) trunkNumber = fieldMap.called_party;
+  else if (isTrunkIdentifier(fieldMap.calling_party)) trunkNumber = fieldMap.calling_party;
+  else if (isTrunkIdentifier(fieldMap.third_party)) trunkNumber = fieldMap.third_party;
 
   return {
     ok: true,

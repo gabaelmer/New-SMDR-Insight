@@ -246,13 +246,13 @@ const MODULE_GUIDE: Array<{
     title: 'Call Accounting',
     icon: Calculator,
     roles: 'Read: All · Write Periods / Adjustments / Markup: Super Admin & Billing Admin',
-    subTabs: ['Chargebacks & Periods', 'Carrier Reconciliation'],
+    subTabs: ['Chargebacks & Periods', 'Carrier Reconciliation', 'Volume Trends'],
     description:
-      'Departmental chargeback ledger, monthly accounting period control, cost-center billing, manual adjustments, subscriber markup modeling, carrier invoice CSV reconciliation, and direct drill-through to exact underlying calls.',
+      'Departmental chargeback ledger, monthly accounting period control, cost-center billing, manual adjustments, subscriber markup modeling, carrier invoice CSV reconciliation, hourly call volume trends, and direct drill-through to exact underlying calls.',
     keyActions: [
       'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
-      'Preview markup percentage changes per call category before applying updates to open-period calls, or switch to Carrier Reconciliation to compare carrier invoices against rated calls and export variance CSVs.',
+      'Preview markup percentage changes per call category before applying updates to open-period calls, switch to Carrier Reconciliation to compare carrier invoices against rated calls, or open Volume Trends for hourly traffic and extension rankings.',
     ],
   },
   {

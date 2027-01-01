@@ -137,13 +137,19 @@ describe('Application audit regression fixes', () => {
         .run('local-date-boundary-pht', primaryPbxId, primarySiteId).lastInsertRowid
     );
 
-    const periodId = Number(
-      db
-        .prepare(
-          "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2027-01', '2027-01-01', '2027-01-31', 'open')"
-        )
-        .run().lastInsertRowid
-    );
+    const existingPeriod = db
+      .prepare("SELECT id FROM billing_periods WHERE period_code = '2027-01'")
+      .get() as { id: number } | undefined;
+    const createdPeriod = !existingPeriod;
+    const periodId = existingPeriod
+      ? existingPeriod.id
+      : Number(
+          db
+            .prepare(
+              "INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2027-01', '2027-01-01', '2027-01-31', 'open')"
+            )
+            .run().lastInsertRowid
+        );
 
     try {
       const dashJan01 = (await (
@@ -191,7 +197,9 @@ describe('Application audit regression fixes', () => {
       expect(previewJson.callCount).toBe(1);
     } finally {
       db.prepare('DELETE FROM logical_calls WHERE id = ?').run(earlyMorningPhtId);
-      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      if (createdPeriod) {
+        db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      }
     }
   });
 

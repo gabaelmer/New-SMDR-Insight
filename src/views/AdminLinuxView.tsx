@@ -171,6 +171,8 @@ export function AdminLinuxView({
     acceptance: Record<string, boolean>;
     updatedAt?: string;
   }>({ wizard: {}, acceptance: {} });
+  const commissioningRef = useRef(commissioning);
+  commissioningRef.current = commissioning;
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -248,6 +250,7 @@ export function AdminLinuxView({
       if (!mountedRef.current || seq !== overviewSeqRef.current) return;
       setErrorMsg('');
       setData(res);
+      commissioningRef.current = comm;
       setCommissioning(comm);
       if (ret) {
         setRetentionPolicy(ret.policy);
@@ -569,25 +572,32 @@ export function AdminLinuxView({
   async function toggleCommissioning(kind: 'wizard' | 'acceptance', key: string) {
     if (isAuditor) return;
     setErrorMsg('');
-    const previousCommissioning = commissioning;
+    const previousCommissioning = commissioningRef.current;
     const nextState = {
-      wizard: kind === 'wizard' ? { ...commissioning.wizard, [key]: !commissioning.wizard[key] } : commissioning.wizard,
+      wizard:
+        kind === 'wizard'
+          ? { ...previousCommissioning.wizard, [key]: !previousCommissioning.wizard[key] }
+          : previousCommissioning.wizard,
       acceptance:
         kind === 'acceptance'
-          ? { ...commissioning.acceptance, [key]: !commissioning.acceptance[key] }
-          : commissioning.acceptance,
+          ? { ...previousCommissioning.acceptance, [key]: !previousCommissioning.acceptance[key] }
+          : previousCommissioning.acceptance,
     };
+    const optimistic = { ...previousCommissioning, ...nextState };
+    commissioningRef.current = optimistic;
     const seq = ++commissioningSeqRef.current;
-    setCommissioning((prev) => ({ ...prev, ...nextState }));
+    setCommissioning(optimistic);
     try {
       const saved = await apiFetch<typeof commissioning>('/api/v1/admin/commissioning', {
         method: 'PUT',
         body: JSON.stringify(nextState),
       });
       if (!mountedRef.current || seq !== commissioningSeqRef.current) return;
+      commissioningRef.current = saved;
       setCommissioning(saved);
     } catch (err) {
       if (!mountedRef.current || seq !== commissioningSeqRef.current) return;
+      commissioningRef.current = previousCommissioning;
       setCommissioning(previousCommissioning);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save commissioning checklist');
     }
@@ -613,7 +623,13 @@ export function AdminLinuxView({
     );
   }
 
-  if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading administration panel...</div>;
+  if (!data) {
+    return (
+      <div role="status" className="text-xs text-slate-600 dark:text-slate-400">
+        Loading administration panel...
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

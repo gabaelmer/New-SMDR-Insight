@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { InteractiveRingDonut, type DonutSliceItem } from '../components/AnalyticsCharts.tsx';
+import { CallVolumeTrendsPanel } from '../components/CallVolumeTrendsPanel.tsx';
 import { CarrierReconciliationPanel } from '../components/CarrierReconciliationPanel.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { buildBarChartLayout, EChartPanel, escapeHtml, getChartTokens, hexToRgba } from '../components/EChartPanel.tsx';
@@ -550,6 +551,7 @@ export interface AccountingTariffsViewProps {
   darkMode?: boolean;
   accentHue?: UiThemeSettings['accentHue'];
   userRole?: UserRole;
+  userDepartmentId?: number | null;
   simulatorPreset?: {
     dialedNumber?: string;
     durationSec?: number;
@@ -572,6 +574,7 @@ export function AccountingTariffsView({
   darkMode = false,
   accentHue = 'teal',
   userRole,
+  userDepartmentId = null,
   simulatorPreset,
   onClearSimulatorPreset,
   onOpenSimulator: _onOpenSimulator,
@@ -636,7 +639,7 @@ export function AccountingTariffsView({
   const [newAreaDigits, setNewAreaDigits] = useState('7');
 
   // Accounting period, chargeback, statement, adjustments & markup preview state
-  const [accountingTab, setAccountingTab] = useUrlState<'periods' | 'reconciliation'>('view', 'periods', ['periods', 'reconciliation']);
+  const [accountingTab, setAccountingTab] = useUrlState<'periods' | 'trends' | 'reconciliation'>('view', 'periods', ['periods', 'trends', 'reconciliation']);
   const [selectedPeriodId, setSelectedPeriodId] = useState<number | null>(null);
   const [confirmLockId, setConfirmLockId] = useState<number | null>(null);
   const [showOpenMonthForm, setShowOpenMonthForm] = useState(false);
@@ -931,7 +934,9 @@ export function AccountingTariffsView({
         .then((res) => {
           if (!cancelled) setMarkupPreview(res);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) setMarkupPreview(null);
+        });
     }, 150);
     return () => {
       cancelled = true;
@@ -1025,7 +1030,9 @@ export function AccountingTariffsView({
         .then((res) => {
           if (!cancelled) setClsResult(res);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) setClsResult(null);
+        });
     }, 100);
     return () => {
       cancelled = true;
@@ -1088,7 +1095,9 @@ export function AccountingTariffsView({
         .then((res) => {
           if (!cancelled) setSimResult(res);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) setSimResult(null);
+        });
     }, 80);
     return () => {
       cancelled = true;
@@ -1561,7 +1570,7 @@ export function AccountingTariffsView({
                 role="tablist"
                 aria-label="Call accounting sections"
                 onKeyDown={(e) =>
-                  handleTabListKeyDown(e, ['periods', 'reconciliation'] as const, accountingTab, setAccountingTab)
+                  handleTabListKeyDown(e, ['periods', 'trends', 'reconciliation'] as const, accountingTab, setAccountingTab)
                 }
               >
                 <button
@@ -1577,6 +1586,16 @@ export function AccountingTariffsView({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={accountingTab === 'trends'}
+                  tabIndex={accountingTab === 'trends' ? 0 : -1}
+                  onClick={() => setAccountingTab('trends')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                >
+                  Volume Trends
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={accountingTab === 'reconciliation'}
                   tabIndex={accountingTab === 'reconciliation' ? 0 : -1}
                   onClick={() => setAccountingTab('reconciliation')}
@@ -1585,7 +1604,7 @@ export function AccountingTariffsView({
                   Carrier Reconciliation
                 </button>
               </div>
-              {accountingTab === 'periods' && (
+              {(accountingTab === 'periods' || accountingTab === 'trends') && (
                 <>
                   <div
                     className="glass-seg"
@@ -1716,6 +1735,24 @@ export function AccountingTariffsView({
             userRole={userRole}
             defaultPeriodId={currentPeriod?.id ?? null}
           />
+        ) : accountingTab === 'trends' ? (
+          currentPeriod ? (
+            <CallVolumeTrendsPanel
+              periodId={currentPeriod.id}
+              periodLabel={formatPeriodLabel(currentPeriod.period_code)}
+              refreshVersion={data.periods.length + (chargeback?.totals?.totalCalls ?? 0)}
+              departments={departments}
+              darkMode={darkMode}
+              accentHue={accentHue}
+              userRole={userRole}
+              userDepartmentId={userDepartmentId}
+              onNavigateCalls={onNavigateCalls}
+            />
+          ) : (
+            <div className="glass-panel rounded-[18px] p-8 text-center text-xs text-slate-600 dark:text-slate-400">
+              No billing periods exist yet. Open a monthly period to explore call volume trends.
+            </div>
+          )
         ) : (
         <div className="space-y-5">
           {/* Optional Open New Billing Period Form */}

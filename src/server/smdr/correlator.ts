@@ -6,7 +6,7 @@ import {
   getLockedPeriodForDate,
   isLogicalCallLocked,
 } from '../periodLocks.ts';
-import { classifyCallLeg, extractInboundDnisFromDialedDigits, type AreaCodeRule } from './classifier.ts';
+import { classifyCallLeg, extractInboundDnisFromDialedDigits, isTrunkIdentifier, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
 import { fmtPhpCentavos, rateClassifiedCall } from './rating.ts';
 import { resolveTariffContextForCall } from './tariffResolver.ts';
@@ -313,8 +313,8 @@ export function processAndCorrelateParsedLeg(params: {
 
   const primaryExt =
     classification.direction === 'INBOUND'
-      ? (!/^[TXC]/i.test(parsed.calledParty ?? '') ? parsed.calledParty : effectiveDnis) ?? ''
-      : /^[TXC]/i.test(parsed.callingParty ?? '')
+      ? (!isTrunkIdentifier(parsed.calledParty) ? parsed.calledParty : effectiveDnis) ?? ''
+      : isTrunkIdentifier(parsed.callingParty)
       ? parsed.thirdParty || parsed.calledParty || ''
       : parsed.callingParty ?? '';
 

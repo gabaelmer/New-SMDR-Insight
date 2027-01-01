@@ -2,6 +2,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowDownRight,
+  ArrowRight,
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
@@ -219,9 +220,18 @@ function formatCompactPhp(centavos: number): string {
 }
 
 function formatSignedDelta(delta: number | null | undefined, suffix = '%'): string | null {
-  if (delta === null || delta === undefined || Number.isNaN(delta)) return null;
-  const sign = delta > 0 ? '+' : '';
-  return `${sign}${delta.toFixed(1)}${suffix}`;
+  if (delta === null || delta === undefined || !Number.isFinite(delta)) return null;
+  const rounded = Math.round(delta * 10) / 10;
+  if (rounded === 0) return `0.0${suffix}`;
+  const sign = rounded > 0 ? '+' : '';
+  return `${sign}${rounded.toFixed(1)}${suffix}`;
+}
+
+function getDeltaDirection(formatted: string | null): 'up' | 'down' | 'flat' | undefined {
+  if (!formatted) return undefined;
+  if (formatted.startsWith('+')) return 'up';
+  if (formatted.startsWith('-')) return 'down';
+  return 'flat';
 }
 
 export function DashboardView({
@@ -246,7 +256,10 @@ export function DashboardView({
   const [errorMsg, setErrorMsg] = useState('');
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string>('');
   const loadSeqRef = useRef(0);
+  const dashboardMountedRef = useRef(true);
+  const burstRefreshTimerRef = useRef<number | null>(null);
   const simMenuRef = useRef<HTMLDivElement | null>(null);
+  const simTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const loadDashboard = useCallback(
     async (silent = false) => {
@@ -339,18 +352,18 @@ export function DashboardView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSimMenuOpen(false);
+        simTriggerRef.current?.focus();
       }
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKeyDown);
+    const firstItem = simMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    firstItem?.focus();
     return () => {
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [simMenuOpen]);
-
-  const burstRefreshTimerRef = useRef<number | null>(null);
-  const dashboardMountedRef = useRef(true);
 
   useEffect(() => {
     dashboardMountedRef.current = true;
@@ -1006,6 +1019,7 @@ export function DashboardView({
           {canRunSimulator && (
             <div className="relative" ref={simMenuRef}>
               <button
+                ref={simTriggerRef}
                 type="button"
                 aria-expanded={simMenuOpen}
                 aria-haspopup="menu"
@@ -1020,6 +1034,26 @@ export function DashboardView({
                 <div
                   role="menu"
                   aria-label="Simulator tools"
+                  onKeyDown={(e) => {
+                    const items = Array.from(
+                      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+                    );
+                    if (items.length === 0) return;
+                    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      items[(idx + 1) % items.length].focus();
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      items[(idx - 1 + items.length) % items.length].focus();
+                    } else if (e.key === 'Home') {
+                      e.preventDefault();
+                      items[0].focus();
+                    } else if (e.key === 'End') {
+                      e.preventDefault();
+                      items[items.length - 1].focus();
+                    }
+                  }}
                   className="absolute right-0 mt-1.5 w-56 glass-panel p-1.5 z-30 shadow-lg space-y-1"
                 >
                   <button
@@ -1098,13 +1132,17 @@ export function DashboardView({
                         ? 'text-slate-600 dark:text-slate-300'
                         : heroDelta.startsWith('+')
                           ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
+                          : heroDelta.startsWith('-')
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     {heroDelta.startsWith('+') ? (
                       <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    ) : (
+                    ) : heroDelta.startsWith('-') ? (
                       <ArrowDownRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     )}
                     {heroDelta} vs prior half
                   </span>
@@ -1315,7 +1353,7 @@ export function DashboardView({
                 value={answeredCalls.toLocaleString()}
                 deltaLabel={answeredDelta ? `${answeredDelta} half/half` : hasEnoughTrendSample ? `${totalCalls.toLocaleString()} total` : 'n/a'}
                 deltaTone={answeredDelta?.startsWith('+') ? 'positive' : answeredDelta?.startsWith('-') ? 'negative' : 'neutral'}
-                deltaDirection={answeredDelta ? (answeredDelta.startsWith('+') ? 'up' : 'down') : undefined}
+                deltaDirection={getDeltaDirection(answeredDelta)}
                 deltaTitle={hasEnoughTrendSample ? `${answeredCalls} answered of ${totalCalls} calls` : lowSampleHint}
                 series={spark.answered}
                 labels={spark.labels}
@@ -1330,7 +1368,7 @@ export function DashboardView({
                 value={`${asrPct.toFixed(1)}%`}
                 deltaLabel={asrDelta ? `${asrDelta} vs prior` : hasEnoughTrendSample ? `${data.kpis.unansweredCalls} missed` : 'n/a'}
                 deltaTone={asrDelta?.startsWith('+') ? 'positive' : asrDelta?.startsWith('-') ? 'negative' : 'neutral'}
-                deltaDirection={asrDelta ? (asrDelta.startsWith('+') ? 'up' : 'down') : undefined}
+                deltaDirection={getDeltaDirection(asrDelta)}
                 deltaTitle={hasEnoughTrendSample ? `${data.kpis.unansweredCalls} unanswered of ${totalCalls} calls` : lowSampleHint}
                 series={spark.asr}
                 labels={spark.labels}
@@ -1345,7 +1383,7 @@ export function DashboardView({
                 value={formatPhp(avgCallCostCentavos)}
                 deltaLabel={avgCostDelta ? `${avgCostDelta} vs prior` : hasEnoughTrendSample ? `Avg ${formatDuration(data.kpis.avgDurationSec ?? 0)}` : 'n/a'}
                 deltaTone={avgCostDelta?.startsWith('-') ? 'positive' : avgCostDelta?.startsWith('+') ? 'negative' : 'neutral'}
-                deltaDirection={avgCostDelta ? (avgCostDelta.startsWith('+') ? 'up' : 'down') : undefined}
+                deltaDirection={getDeltaDirection(avgCostDelta)}
                 deltaTitle={hasEnoughTrendSample ? `Lower average cost is highlighted green` : lowSampleHint}
                 series={spark.avgCostCentavos}
                 labels={spark.labels}

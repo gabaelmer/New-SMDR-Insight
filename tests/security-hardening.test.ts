@@ -47,14 +47,14 @@ import {
   validateWebhookUrl,
 } from '../src/server/notifications.ts';
 import { deriveCallLocalBusinessDate, hasLockedReferencesForEntity, isLogicalCallLocked, isRateEntityLocked, OPEN_PERIOD_CALL_PREDICATE } from '../src/server/periodLocks.ts';
-import { assignExtensionToEmployee, ExtensionAssignmentConflictError, getActiveExtensionAssignment, resolveExtensionOwner, unassignExtension } from '../src/server/extensionResolver.ts';
+import { assignExtensionToEmployee, ExtensionAssignmentConflictError, getActiveExtensionAssignment, isInternalExtensionToken, resolveExtensionOwner, unassignExtension } from '../src/server/extensionResolver.ts';
 import { parseCsvTable, parseInvoiceDate, runCarrierReconciliation } from '../src/server/reconciliation.ts';
 import { buildReportDataset, escapeCsvCell, normalizeReportFilters, queryReportDrilldownCalls, writeReportExportFile } from '../src/server/reports.ts';
 import { processDueReportSchedules, resolveSafeReportPath } from '../src/server/reportScheduler.ts';
 import { isRetentionInProgress, listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt, resolveExistingContainedFile, resolveUploadedImportFile } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
-import { classifyCallLeg } from '../src/server/smdr/classifier.ts';
+import { classifyCallLeg, isTrunkIdentifier } from '../src/server/smdr/classifier.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
 import { appendToDiskSpool, smdrCollector, splitSmdrStreamChunk } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
@@ -5748,7 +5748,7 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     expect(acctSrc).toMatch(/onMouseDown=\{\(e\) => \{\s*if \(e\.target === e\.currentTarget && !savingVersion\) setShowSaveTariffModal\(false\);/);
 
     const deliverySrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DeliverySettingsPanel.tsx'), 'utf8');
-    expect((deliverySrc.match(/if \(!options\?\.preserveError\) \{\s*setErrorMsg\(''\);\s*\}/g) ?? []).length).toBe(2);
+    expect((deliverySrc.match(/if \(!options\?\.preserveError\) \{\s*setErrorMsg\(''\);\s*\}/g) ?? []).length).toBe(1);
     expect(deliverySrc).toContain('await loadSettings({ summaryOnly: true, preserveError: !res.ok });');
     expect(deliverySrc).toContain('await loadSettings({ summaryOnly: true, preserveError: true });');
     expect((deliverySrc.match(/await loadDeliveries\(\{ preserveError: !res\.ok \}\);/g) ?? []).length).toBe(2);
@@ -7973,7 +7973,7 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
     // F-314: HelpView MODULE_GUIDE sub-tabs match actual UI tabs and remove stale wording
     const helpSrc = fs.readFileSync(path.resolve('src/views/HelpView.tsx'), 'utf8');
     expect(helpSrc).toContain("subTabs: ['All Calls', 'Unknown Extensions', 'Unknown Trunks', 'Unknown Codes', 'Zero Usage']");
-    expect(helpSrc).toContain("subTabs: ['Chargebacks & Periods', 'Carrier Reconciliation']");
+    expect(helpSrc).toContain("subTabs: ['Chargebacks & Periods', 'Carrier Reconciliation', 'Volume Trends']");
     expect(helpSrc).toContain("subTabs: ['Alert Feed', 'Call Accounting Rules', 'Delivery Log & Retries']");
     expect(helpSrc).toContain("subTabs: ['Raw vs Parsed', 'Quarantine', 'Collector Stream', 'Import Capture', 'Field Offset Map']");
     expect(helpSrc).not.toContain('Quarantine Queue');
@@ -8168,6 +8168,146 @@ describe('Security Review Regressions (Findings 1, 3, 5, 6, 10)', () => {
       }
       if (empId !== null) db.prepare('DELETE FROM employees WHERE id = ?').run(empId);
     }
+  });
+
+  it('enforces canonical trunk identifier matching and advances next_run_at after NULL/invalid backfill (Pass 66 F-321..F-322)', async () => {
+    // F-321: canonical isTrunkIdentifier across classifier, parser, correlator, and extensionResolver
+    for (const trunk of ['T001', ' t001 ', 'X010', 'CO12', 'co1', 'C1']) {
+      expect(isTrunkIdentifier(trunk)).toBe(true);
+      expect(isInternalExtensionToken(trunk)).toBe(false);
+    }
+    for (const nonTrunk of ['CONF', 'TEMP', 'CAFE', 'TOLL', '2001', '', '   ', null, undefined]) {
+      expect(isTrunkIdentifier(nonTrunk)).toBe(false);
+    }
+    expect(isInternalExtensionToken('2001')).toBe(true);
+    expect(resolveExtensionOwner(1, 'CO12', '2029-06-15')).toBeNull();
+
+    const confClassification = classifyCallLeg({
+      callingParty: '2001',
+      calledParty: 'CONF',
+      dialedDigits: null,
+      ani: null,
+      completionStatus: 'A',
+      durationSec: 60,
+      homeAreaCode: '2',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: [],
+    });
+    expect(confClassification.direction).toBe('UNKNOWN');
+
+    const correlatorSrc = fs.readFileSync(path.resolve('src/server/smdr/correlator.ts'), 'utf8');
+    expect(correlatorSrc).toContain('!isTrunkIdentifier(parsed.calledParty)');
+    expect(correlatorSrc).toContain('isTrunkIdentifier(parsed.callingParty)');
+    expect(correlatorSrc).not.toMatch(/\^\[TXC\]\/i/);
+
+    const parserSrc = fs.readFileSync(path.resolve('src/server/smdr/parser.ts'), 'utf8');
+    expect(parserSrc).toContain('isTrunkIdentifier(fieldMap.called_party)');
+
+    // F-322: processDueReportSchedules advances next_run_at on first run when starting from NULL or invalid string
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const now = new Date('2029-07-02T07:00:00.000Z');
+    const createdAtPast = '2029-07-01T00:00:00.000Z';
+    const createdIds: number[] = [];
+    const createdFiles: string[] = [];
+    const reportJobIds: number[] = [];
+    try {
+      const insertStmt = db.prepare(
+        `INSERT INTO report_schedules (name, report_type, frequency, recipients, format, timezone, enabled, next_run_at, delivery_channel, filters_verified, filters_json, created_at)
+         VALUES (?, 'department_summary', 'daily 06:00', 'ops@example.com', 'csv', 'UTC', 1, ?, 'email', 1, '{}', ?)`
+      );
+      const nullSchedId = Number(insertStmt.run(`P66 Null ${suffix}`, null, createdAtPast).lastInsertRowid);
+      const invalidSchedId = Number(insertStmt.run(`P66 Invalid ${suffix}`, 'not-a-valid-date', createdAtPast).lastInsertRowid);
+      createdIds.push(nullSchedId, invalidSchedId);
+
+      const outcome = await processDueReportSchedules({
+        now,
+        transport: {
+          name: 'p66-test-transport',
+          isConfigured: true,
+          deliver: async ({ fileName }) => {
+            createdFiles.push(fileName);
+            return { delivered: true, mode: 'delivered', message: 'OK' };
+          },
+        },
+      });
+      expect(outcome.succeeded).toBeGreaterThanOrEqual(2);
+
+      for (const id of createdIds) {
+        const row = db.prepare('SELECT next_run_at, last_run_status FROM report_schedules WHERE id = ?').get(id) as {
+          next_run_at: string | null;
+          last_run_status: string | null;
+        };
+        expect(row.last_run_status).toBe('completed');
+        expect(row.next_run_at).toBe('2029-07-03T06:00:00.000Z');
+
+        const runs = db.prepare('SELECT report_job_id FROM report_schedule_runs WHERE schedule_id = ?').all(id) as Array<{
+          report_job_id: number | null;
+        }>;
+        for (const r of runs) {
+          if (r.report_job_id !== null) reportJobIds.push(r.report_job_id);
+        }
+      }
+    } finally {
+      for (const fileName of createdFiles) {
+        try {
+          const safePath = resolveSafeReportPath(fileName);
+          if (fs.existsSync(safePath)) fs.unlinkSync(safePath);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      for (const id of createdIds) {
+        db.prepare('DELETE FROM report_schedule_runs WHERE schedule_id = ?').run(id);
+        db.prepare('DELETE FROM report_schedules WHERE id = ?').run(id);
+        db.prepare("DELETE FROM audit_logs WHERE entity_type = 'report_schedules' AND entity_id = ?").run(String(id));
+      }
+      for (const jobId of reportJobIds) {
+        db.prepare('DELETE FROM report_jobs WHERE id = ?').run(jobId);
+      }
+    }
+  });
+
+  it('guards flat deltas, menu keyboard navigation, stream scroll position, unmount safety, and stale previews (Pass 67 F-324..F-328)', () => {
+    const dashSrc = fs.readFileSync(path.resolve('src/views/DashboardView.tsx'), 'utf8');
+    // F-324: flat 0.0% deltas use ArrowRight / neutral tone and normalize -0.0
+    expect(dashSrc).toContain('if (rounded === 0) return `0.0${suffix}`;');
+    expect(dashSrc).toContain("function getDeltaDirection(formatted: string | null): 'up' | 'down' | 'flat' | undefined");
+    expect(dashSrc).toContain('deltaDirection={getDeltaDirection(answeredDelta)}');
+    expect(dashSrc).toContain('deltaDirection={getDeltaDirection(asrDelta)}');
+    expect(dashSrc).toContain('deltaDirection={getDeltaDirection(avgCostDelta)}');
+    expect(dashSrc).toContain('<ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />');
+
+    // F-325: simulator menu supports Arrow/Home/End and Escape restores focus to trigger
+    expect(dashSrc).toContain('ref={simTriggerRef}');
+    expect(dashSrc).toContain('simTriggerRef.current?.focus();');
+    expect(dashSrc).toContain("if (e.key === 'ArrowDown')");
+    expect(dashSrc).toContain("else if (e.key === 'Home')");
+    expect(dashSrc).toContain("else if (e.key === 'End')");
+    expect(dashSrc.indexOf('const dashboardMountedRef = useRef(true);')).toBeLessThan(
+      dashSrc.indexOf('const loadDashboard = useCallback(')
+    );
+
+    // F-326: SmdrInspectorView only auto-scrolls on incremental polls when near bottom
+    const inspectorSrc = fs.readFileSync(path.resolve('src/views/SmdrInspectorView.tsx'), 'utf8');
+    expect(inspectorSrc).toContain('const shouldStickToBottom = el');
+    expect(inspectorSrc).toContain('el.scrollHeight - el.scrollTop - el.clientHeight < 64');
+    expect(inspectorSrc.indexOf('const mountedRef = useRef<boolean>(true);')).toBeLessThan(
+      inspectorSrc.indexOf('async function loadData()')
+    );
+
+    // F-327: CallRecordsView guards all five loaders on mountedRef and auto-closes export panel when 0 rows
+    const callsSrc = fs.readFileSync(path.resolve('src/views/CallRecordsView.tsx'), 'utf8');
+    const unguardedMatches = callsSrc.match(/if \(seq !== loadSeqRef\.current\) return;/g) ?? [];
+    expect(unguardedMatches.length).toBe(0);
+    expect(callsSrc).toContain('if (calls.length === 0 && exportOpen)');
+    expect(callsSrc).toContain("viewMode === 'calls' && exportOpen && calls.length > 0");
+
+    // F-328: AccountingTariffsView clears stale live preview states on fetch errors
+    const acctSrc = fs.readFileSync(path.resolve('src/views/AccountingTariffsView.tsx'), 'utf8');
+    expect(acctSrc).toContain('if (!cancelled) setMarkupPreview(null);');
+    expect(acctSrc).toContain('if (!cancelled) setClsResult(null);');
+    expect(acctSrc).toContain('if (!cancelled) setSimResult(null);');
   });
 });
 
